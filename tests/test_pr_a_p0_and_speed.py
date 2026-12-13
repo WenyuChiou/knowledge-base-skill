@@ -654,11 +654,13 @@ def test_p1_mcp_main_rejects_invalid_root_and_resolve_fails_closed(tmp_path: Pat
 
 
 # ---------------------------------------------------------------------------
-# P1-QW1: WritingAdapter verified cache hit & fail-closed invalidation + discovery skip
+# P1-QW1: WritingAdapter always verifies SHA-256 + verify_file() before execution
 # ---------------------------------------------------------------------------
 
 
-def test_p1_qw1_writing_adapter_cache_hit_and_fail_closed_invalidation(tmp_path: Path, monkeypatch):
+def test_p1_qw1_writing_adapter_verifies_every_init_and_rejects_mtime_preserving_tamper(
+    tmp_path: Path, monkeypatch
+):
     bundle_dir = tmp_path / "bundle_v2"
     _build_inspecting_adapter(bundle_dir, skill_version="2.0.0")
 
@@ -671,72 +673,88 @@ def test_p1_qw1_writing_adapter_cache_hit_and_fail_closed_invalidation(tmp_path:
 
     monkeypatch.setattr(writing_mod, "file_hash", _counting_hash)
 
-    # Clear cache entry if present from construction above
-    writing_mod._VERIFIED_ADAPTER_CACHE.pop(bundle_dir.resolve(), None)
+    # 1. Every WritingAdapter(root) hashes all manifest files + adapter.json (no mtime/size bypass)
+    adapter = WritingAdapter(bundle_dir)
+    first_count = len(hash_calls)
+    assert first_count > 0
 
-    # 1. Cold init hashes manifest files + adapter.json
-    WritingAdapter(bundle_dir)
-    cold_count = len(hash_calls)
-    assert cold_count > 0
-
-    # 2. Warm cache hit does zero file_hash calls
     hash_calls.clear()
     WritingAdapter(bundle_dir)
-    assert hash_calls == []
+    assert len(hash_calls) == first_count
 
-    # 3. Editing a verified script invalidates cache fail-closed -> adapter_changed
+    # 2. Equal-length + restored st_mtime_ns tampering is rejected at WritingAdapter(root)
     target_script = bundle_dir / PREFIX / "scripts" / SCRIPTS["state"]
+    sibling_script = bundle_dir / PREFIX / "scripts" / SCRIPTS["consistency"]
     original_bytes = target_script.read_bytes()
-    target_script.write_bytes(original_bytes + b"# tampered-size-change\n")
+    orig_stat = target_script.stat()
+    assert b"PASS" in original_bytes
+    tampered_bytes = original_bytes.replace(b"PASS", b"FAIL", 1)
+    assert len(tampered_bytes) == len(original_bytes)
+    target_script.write_bytes(tampered_bytes)
+    os.utime(target_script, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+
     with pytest.raises(WorkspaceError) as exc_edit:
         WritingAdapter(bundle_dir)
     assert exc_edit.value.code == "adapter_changed"
 
-    # Restore and re-cache
+    # Restore original bytes & mtime; construct a verified adapter, then tamper right before _run_verified_script
     target_script.write_bytes(original_bytes)
-    WritingAdapter(bundle_dir)
-    hash_calls.clear()
-    WritingAdapter(bundle_dir)
-    assert hash_calls == []
+    os.utime(target_script, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+    verified = WritingAdapter(bundle_dir)
 
-    # 4. Adding an unverified .py file in scripts/ invalidates cache fail-closed -> adapter_invalid
+    ws = Workspace(tmp_path / "ws")
+    ws.create_project(id="p-sec", title="Sec Check", archetype="empirical")
+
+    subproc_calls: list[list[str]] = []
+    orig_subproc_run = writing_mod.subprocess.run
+
+    def _spy_run(*args, **kwargs):
+        subproc_calls.append(list(args[0]))
+        return orig_subproc_run(*args, **kwargs)
+
+    monkeypatch.setattr(writing_mod.subprocess, "run", _spy_run)
+
+    # Tamper target script with equal length + restored mtime_ns after init
+    target_script.write_bytes(tampered_bytes)
+    os.utime(target_script, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+    with pytest.raises(WorkspaceError) as exc_run:
+        verified._run_verified_script(verified, ws, SCRIPTS["state"], ["--help"], label="State check")
+    assert exc_run.value.code == "adapter_changed"
+    assert subproc_calls == []
+
+    # Restore target script, tamper sibling script with equal length + restored mtime_ns
+    target_script.write_bytes(original_bytes)
+    os.utime(target_script, ns=(orig_stat.st_atime_ns, orig_stat.st_mtime_ns))
+    sib_bytes = sibling_script.read_bytes()
+    sib_stat = sibling_script.stat()
+    sib_tampered = sib_bytes.replace(b"PASS", b"FAIL", 1)
+    assert len(sib_tampered) == len(sib_bytes)
+    sibling_script.write_bytes(sib_tampered)
+    os.utime(sibling_script, ns=(sib_stat.st_atime_ns, sib_stat.st_mtime_ns))
+    with pytest.raises(WorkspaceError) as exc_sib:
+        verified._run_verified_script(verified, ws, SCRIPTS["state"], ["--help"], label="State check")
+    assert exc_sib.value.code == "adapter_changed"
+    assert subproc_calls == []
+    sibling_script.write_bytes(sib_bytes)
+    os.utime(sibling_script, ns=(sib_stat.st_atime_ns, sib_stat.st_mtime_ns))
+
+    # 3. Adding an unverified .py file in scripts/ fails closed -> adapter_invalid (both init and _run_verified_script)
     rogue_script = bundle_dir / PREFIX / "scripts" / "rogue_unverified.py"
     rogue_script.write_text("print('rogue')\n", encoding="utf-8")
     with pytest.raises(WorkspaceError) as exc_add:
         WritingAdapter(bundle_dir)
     assert exc_add.value.code == "adapter_invalid"
+    with pytest.raises(WorkspaceError) as exc_add_run:
+        verified._run_verified_script(verified, ws, SCRIPTS["state"], ["--help"], label="State check")
+    assert exc_add_run.value.code == "adapter_invalid"
 
-    # Remove rogue and re-cache
     rogue_script.unlink()
-    WritingAdapter(bundle_dir)
-    hash_calls.clear()
-    WritingAdapter(bundle_dir)
-    assert hash_calls == []
-
-    # 5. Deleting a verified script invalidates cache fail-closed -> missing_file
+    # 4. Deleting a verified script fails closed -> missing_file
     target_script.unlink()
     with pytest.raises(WorkspaceError) as exc_del:
         WritingAdapter(bundle_dir)
     assert exc_del.value.code == "missing_file"
-
-
-def test_p2_verified_adapter_cache_is_bounded(tmp_path: Path):
-    writing_mod._VERIFIED_ADAPTER_CACHE.clear()
-    limit = writing_mod._VERIFIED_ADAPTER_CACHE_MAX_SIZE
-    assert limit == 16
-    roots: list[Path] = []
-    for i in range(limit + 4):
-        bdir = tmp_path / f"bundle_{i:02d}"
-        _build_inspecting_adapter(bdir, skill_version=f"2.0.{i}")
-        adapter = WritingAdapter(bdir)
-        roots.append(adapter.root)
-
-    assert len(writing_mod._VERIFIED_ADAPTER_CACHE) == limit
-    # Oldest 4 entries evicted; newest entries retained
-    for evicted in roots[:4]:
-        assert evicted not in writing_mod._VERIFIED_ADAPTER_CACHE
-    for retained in roots[4:]:
-        assert retained in writing_mod._VERIFIED_ADAPTER_CACHE
+    assert adapter.template_path
 
 
 def test_p1_qw1_discover_local_writing_adapter_skips_hashing_older_versions(tmp_path: Path, monkeypatch):
@@ -745,9 +763,6 @@ def test_p1_qw1_discover_local_writing_adapter_skips_hashing_older_versions(tmp_
     v205 = cache_root / "2.0.5"
     _build_inspecting_adapter(v180, skill_version="1.8.0")
     _build_inspecting_adapter(v205, skill_version="2.0.5")
-
-    writing_mod._VERIFIED_ADAPTER_CACHE.pop(v180.resolve(), None)
-    writing_mod._VERIFIED_ADAPTER_CACHE.pop(v205.resolve(), None)
 
     hashed_paths: list[str] = []
     orig_file_hash = writing_mod.file_hash
@@ -1015,3 +1030,246 @@ def test_p1_qw6_search_records_fts5_and_fallback_and_cli_verify_order(tmp_path: 
     assert lines[1].startswith("Paper-1\t10.1000/d1\t") and lines[1].endswith("\tUNVERIFIED")
     assert lines[2].startswith("Paper-2\t10.1000/d2\t") and lines[2].endswith("\tUNVERIFIED")
     assert lines[3].startswith("Paper-3\t10.1000/d3\t") and lines[3].endswith("\tVERIFIED")
+
+
+# ---------------------------------------------------------------------------
+# Round 2 Regressions: Export preservation, single-snapshot atomicity,
+# NLM lookup error classification, and daemon abstract_recovery exit latency
+# ---------------------------------------------------------------------------
+
+
+def test_r2_export_preserves_human_edited_note_base_and_nlm_pack_while_refreshing_unedited(
+    tmp_path: Path,
+):
+    ws = Workspace(tmp_path / "ws")
+    ws.create_project(id="p-pres", title="Preserve Exports", archetype="review")
+    s1 = ws.add_record(
+        "p-pres",
+        kind="source",
+        data={"title": "Edited Paper", "locator": "https://doi.org/10.1000/ed1", "doi": "10.1000/ed1", "summary": "Initial A"},
+    )
+    s2 = ws.add_record(
+        "p-pres",
+        kind="source",
+        data={"title": "Fresh Paper", "locator": "https://doi.org/10.1000/fr2", "doi": "10.1000/fr2", "summary": "Initial B"},
+    )
+
+    cfg = tmp_path / "cfg" / "config.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text("{}", encoding="utf-8")
+    hooks = sync_hooks_mod.WorkspaceSyncHooks(ws, integrations_mod.LocalIntegrationsManager(cfg))
+
+    # 1. Obsidian: initial pack -> edit s1 note AND p-pres.base -> add curation to s2 -> re-pack
+    obs1 = hooks.pack_obsidian("p-pres")
+    assert obs1["preserved_files"] == []
+    obs_dir = ws.root / obs1["export_dir"]
+    s1_note = next(p for p in obs_dir.glob("*.md") if "edited-paper" in p.name)
+    s2_note = next(p for p in obs_dir.glob("*.md") if "fresh-paper" in p.name)
+    base_file = obs_dir / "p-pres.base"
+
+    edited_s1_text = s1_note.read_text(encoding="utf-8") + "\n## Human Margin Note\nDo not clobber!\n"
+    s1_note.write_text(edited_s1_text, encoding="utf-8")
+    edited_base_text = base_file.read_text(encoding="utf-8") + "\n# custom-view-comment\n"
+    base_file.write_text(edited_base_text, encoding="utf-8")
+
+    # Update s2 via curation (and s1 too, so Hub wants to rewrite s1_note)
+    ws.add_record("p-pres", kind="source_curation", data={"source_id": s1["id"], "summary": "Updated A"})
+    ws.add_record("p-pres", kind="source_curation", data={"source_id": s2["id"], "summary": "Updated B"})
+
+    obs2 = hooks.pack_obsidian("p-pres")
+    assert s1_note.read_text(encoding="utf-8") == edited_s1_text
+    assert base_file.read_text(encoding="utf-8") == edited_base_text
+    assert "Updated B" in s2_note.read_text(encoding="utf-8")
+    assert set(obs2["preserved_files"]) == {
+        s1_note.relative_to(ws.root).as_posix(),
+        base_file.relative_to(ws.root).as_posix(),
+    }
+
+    # Re-packing a third time STILL preserves human-edited files (even though excluded from manifest)
+    obs3 = hooks.pack_obsidian("p-pres")
+    assert s1_note.read_text(encoding="utf-8") == edited_s1_text
+    assert base_file.read_text(encoding="utf-8") == edited_base_text
+    assert set(obs3["preserved_files"]) == set(obs2["preserved_files"])
+
+    # 2. NotebookLM bundle: initial bundle -> edit 00-notebooklm-source-pack.md -> curate s2 -> re-bundle
+    nlm1 = hooks.bundle_notebooklm("p-pres")
+    assert nlm1["preserved_files"] == []
+    nlm_dir = ws.root / nlm1["export_dir"]
+    pack_file = nlm_dir / "00-notebooklm-source-pack.md"
+    s2_nlm_note = next(p for p in (nlm_dir / "sources").glob("*.md") if "fresh-paper" in p.name)
+    edited_pack_text = pack_file.read_text(encoding="utf-8") + "\n## Custom NLM Synthesis Prompt\nKeep!\n"
+    pack_file.write_text(edited_pack_text, encoding="utf-8")
+
+    ws.add_record("p-pres", kind="source_curation", data={"source_id": s2["id"], "summary": "Updated B2"})
+    nlm2 = hooks.bundle_notebooklm("p-pres")
+    assert pack_file.read_text(encoding="utf-8") == edited_pack_text
+    assert "Updated B2" in s2_nlm_note.read_text(encoding="utf-8")
+    assert nlm2["preserved_files"] == [pack_file.relative_to(ws.root).as_posix()]
+
+
+def test_r2_upload_notebooklm_single_snapshot_atomicity_and_nlm_lookup_error(tmp_path: Path, monkeypatch):
+    ws = Workspace(tmp_path / "ws")
+    ws.create_project(id="p-snap-up", title="Snapshot Upload", archetype="review")
+    s1 = ws.add_record("p-snap-up", kind="source", data={"title": "Snap One", "locator": "https://doi.org/10.1000/sn1", "doi": "10.1000/sn1", "summary": "S1"})
+
+    kb_root = tmp_path / "kb"
+    nlm_dir = kb_root / ".research_hub" / "nlm_sessions"
+    nlm_dir.mkdir(parents=True, exist_ok=True)
+    (nlm_dir / "state.json").write_text('{"cookies": [{"name": "SID", "value": "demo"}]}', encoding="utf-8")
+    cfg = tmp_path / "cfg" / "config.json"
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(json.dumps({"knowledge_base": {"root": str(kb_root)}}), encoding="utf-8")
+
+    monkeypatch.setattr(nlm_auth_mod, "ensure_session_health", lambda sf: {"ok": True})
+
+    list_mode = {"value": "ok"}
+
+    class _FakeClient:
+        def __init__(self, sf, headless=True, timeout_sec=120):
+            pass
+
+        def resolve_project_notebook(self, title: str, locked_notebook_id: str = ""):
+            return SimpleNamespace(
+                notebook_id="nb-snap",
+                name=title,
+                url="https://notebooklm.google.com/notebook/nb-snap",
+            )
+
+        def list_sources(self, notebook_id: str):
+            if list_mode["value"] == "timeout":
+                raise nlm_client_mod.NotebookLMError("upstream timeout")
+            if list_mode["value"] == "auth":
+                raise nlm_client_mod.NotebookLMError("Session expired; please login")
+            return []
+
+        def upload_source(self, notebook_id: str, *, text: str, title: str):
+            return SimpleNamespace(ok=True, source_id="nlm-src-1", error="")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(nlm_client_mod, "NotebookLMClient", _FakeClient)
+
+    rev = ws.project_revision("p-snap-up")
+
+    # Verify upload_notebooklm opens db() once via snapshot and never reloads via ws.records/ws.artifacts
+    db_calls = {"count": 0}
+    orig_db = ws.db
+
+    def _counting_db(*args, **kwargs):
+        db_calls["count"] += 1
+        return orig_db(*args, **kwargs)
+
+    monkeypatch.setattr(ws, "db", _counting_db)
+    monkeypatch.setattr(ws, "records", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not reload records")))
+    monkeypatch.setattr(ws, "artifacts", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not reload artifacts")))
+
+    hooks = sync_hooks_mod.WorkspaceSyncHooks(ws, integrations_mod.LocalIntegrationsManager(cfg))
+
+    res = hooks.upload_notebooklm(
+        "p-snap-up",
+        {"selected_source_ids": [s1["id"]], "expected_revision": rev, "expected_source_ids": [s1["id"]]},
+    )
+    assert res["ok"] is True
+    assert res["preserved_files"] == []
+    # 1 db() from _validate_project_id pre-lock check + 1 single read-transaction snapshot;
+    # _bundle_notebooklm_locked uses preloaded snapshot with 0 additional SQLite reads.
+    assert db_calls["count"] == 2
+    snapshot = hooks._snapshot_project_sources_for_upload("p-snap-up", [s1["id"]], expected_revision=rev)
+    db_calls["count"] = 0
+    hooks._bundle_notebooklm_locked("p-snap-up", [s1["id"]], preloaded=snapshot)
+    assert db_calls["count"] == 0
+
+    # Concurrent mutation changes revision -> HTTP 409 revision_conflict
+    monkeypatch.setattr(ws, "db", orig_db)
+    ws.add_record("p-snap-up", kind="source", data={"title": "Concurrent Two", "locator": "https://doi.org/10.1000/sn2"})
+
+    server = WorkspaceServer(ws.root, port=0, integrations_config=cfg)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        csrf = _fetch_csrf(base)
+        url = f"{base}/api/v1/projects/p-snap-up/integrations/notebooklm/upload"
+
+        code_409, body_409 = _post_json(
+            url,
+            {"selected_source_ids": [s1["id"]], "expected_revision": rev},
+            csrf=csrf,
+            origin=base,
+        )
+        assert code_409 == 409
+        assert body_409["code"] == "revision_conflict"
+
+        # Non-auth NotebookLMError in list_sources -> HTTP 502 nlm_lookup_failed
+        cur_rev = ws.project_revision("p-snap-up")
+        list_mode["value"] = "timeout"
+        code_502, body_502 = _post_json(
+            url,
+            {"selected_source_ids": [s1["id"]], "expected_revision": cur_rev},
+            csrf=csrf,
+            origin=base,
+        )
+        assert code_502 == 502
+        assert body_502["code"] == "nlm_lookup_failed"
+
+        # Auth NotebookLMError in list_sources -> HTTP 400 nlm_auth_expired
+        list_mode["value"] = "auth"
+        code_400, body_400 = _post_json(
+            url,
+            {"selected_source_ids": [s1["id"]], "expected_revision": cur_rev},
+            csrf=csrf,
+            origin=base,
+        )
+        assert code_400 == 400
+        assert body_400["code"] == "nlm_auth_expired"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_r2_recover_abstract_daemon_threads_do_not_block_subprocess_exit():
+    import subprocess
+    import sys
+
+    script = (
+        "import sys, time\n"
+        "import research_hub.search.abstract_recovery as ar\n"
+        "def fast(doi, timeout=10):\n"
+        "    time.sleep(0.02)\n"
+        "    return ar.RecoveredAbstract(text='This watershed modeling study evaluates multi-agent calibration accuracy across fifty river basins.', source='crossref')\n"
+        "def slow(doi, timeout=10):\n"
+        "    time.sleep(2.0)\n"
+        "    return ar.RecoveredAbstract(text='', source='')\n"
+        "ar._recover_from_crossref = fast\n"
+        "ar._recover_from_unpaywall = slow\n"
+        "ar._recover_from_openalex = slow\n"
+        "ar._recover_from_semantic_scholar = slow\n"
+        "sys.stdout.write('READY\\n')\n"
+        "sys.stdout.flush()\n"
+        "res = ar.recover_abstract('10.1000/daemon-exit', timeout=5)\n"
+        "assert res.source == 'crossref'\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        ready_line = proc.stdout.readline()
+        assert ready_line.strip() == "READY"
+        started = time.monotonic()
+        returncode = proc.wait(timeout=5)
+        elapsed = time.monotonic() - started
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if proc.stdout is not None:
+            proc.stdout.close()
+        if proc.stderr is not None:
+            proc.stderr.close()
+    assert returncode == 0
+    assert elapsed < 0.8

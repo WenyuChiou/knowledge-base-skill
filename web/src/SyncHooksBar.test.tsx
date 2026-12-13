@@ -604,4 +604,63 @@ describe("SyncHooksPanel", () => {
       expected_revision: "rev-abc-123",
     });
   });
+
+  it("retains sources with stale inline screening='exclude' when reinstated by newer screening records", () => {
+    const staleInlineExcluded: ResearchRecord[] = [
+      {
+        ...SAMPLE_SOURCES[0],
+        id: "src-reinstated-include",
+        data: { ...SAMPLE_SOURCES[0].data, screening: "exclude" },
+      },
+      {
+        ...SAMPLE_SOURCES[1],
+        id: "src-reinstated-unscreened",
+        data: { ...SAMPLE_SOURCES[1].data, screening: "exclude" },
+      },
+      {
+        id: "src-still-excluded",
+        kind: "source",
+        data: {
+          title: "Excluded Paper",
+          locator: "https://example.org/ex",
+          reading_scope: "abstract",
+        },
+      },
+    ];
+    const screeningRecords: ResearchRecord[] = [
+      {
+        id: "scr-1",
+        kind: "screening",
+        data: { source_id: "src-reinstated-include", decision: "include", rationale: "Reinstated include" },
+      },
+      {
+        id: "scr-2",
+        kind: "screening",
+        data: { source_id: "src-reinstated-unscreened", decision: "unscreened", rationale: "Reset to unscreened" },
+      },
+      {
+        id: "scr-3",
+        kind: "screening",
+        data: { source_id: "src-still-excluded", decision: "exclude", rationale: "Out of scope" },
+      },
+    ];
+
+    render(
+      <SyncHooksPanel
+        projectId="proj-1"
+        projectTitle="Hydrology Agents"
+        sources={staleInlineExcluded}
+        screeningRecords={screeningRecords}
+        workspace={ENABLED_WORKSPACE}
+        locale="en"
+      />,
+    );
+
+    expect(screen.getByText("2 project sources")).toBeTruthy();
+    expect(screen.getByText("Full-text 1 · Abstract/Meta 1")).toBeTruthy();
+    const buildBtn = screen.getByRole("button", { name: "Build NLM Pack" }) as HTMLButtonElement;
+    expect(buildBtn.disabled).toBe(false);
+    const zotPreviewBtn = screen.getByRole("button", { name: "Preview Sync (Dry-run)" }) as HTMLButtonElement;
+    expect(zotPreviewBtn.disabled).toBe(false);
+  });
 });

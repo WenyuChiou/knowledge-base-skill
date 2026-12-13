@@ -772,17 +772,19 @@ export default function App() {
     () => allCuratedSources.filter((r) => r.data.archived !== true),
     [allCuratedSources],
   );
+  const activeScreeningRecords = useMemo<ResearchRecord[]>(
+    () => (activeDetail ? activeDetail.records.filter((r) => r.kind === "screening") : []),
+    [activeDetail],
+  );
   const syncEligibleSources = useMemo<ResearchRecord[]>(() => {
     if (!activeDetail) return activeCuratedSources;
-    const latest = latestScreeningMap(
-      activeDetail.records.filter((r) => r.kind === "screening"),
-    );
+    const latest = latestScreeningMap(activeScreeningRecords);
     return activeCuratedSources.filter((record) => {
       const latestRec = latest.get(record.id);
       if (latestRec) return latestRec.data.decision !== "exclude";
       return record.data.screening !== "exclude";
     });
-  }, [activeDetail, activeCuratedSources]);
+  }, [activeDetail, activeCuratedSources, activeScreeningRecords]);
   const inspectorDocked = inspectorOpen && Boolean(projectId) && !compact && isWideDesktop;
   const pinnedSourceIds =
     projectId && Object.hasOwn(pinnedByProject, projectId) ? pinnedByProject[projectId] : [];
@@ -1211,6 +1213,7 @@ export default function App() {
                     projectTitle={activeDetail.project.title}
                     projectRevision={activeDetail.revision}
                     sources={syncEligibleSources}
+                    screeningRecords={activeScreeningRecords}
                     workspace={workspace}
                     liveIntegrations={liveIntegrations}
                     locale={locale}

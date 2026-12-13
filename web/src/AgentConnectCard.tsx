@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { detectWebMcpAvailability, useWebMcpBridgeStatus } from "./webmcp";
 import type { Translate } from "./i18n";
 import type { Locale } from "./types";
@@ -10,9 +10,11 @@ export interface AgentConnectCardProps {
   workspaceRoot?: string;
 }
 
+const DEFAULT_MCP_WORKSPACE_ROOT = "/path/to/your/workspace";
+
 export function buildMcpClientConfigSnippet(workspaceRoot?: string): string {
-  const rootArg = workspaceRoot?.trim();
-  const args = rootArg ? ["--root", rootArg] : [];
+  const rootArg = workspaceRoot?.trim() || DEFAULT_MCP_WORKSPACE_ROOT;
+  const args = ["--root", rootArg];
   return JSON.stringify(
     {
       mcpServers: {
@@ -32,11 +34,15 @@ export function AgentConnectCard({
   compact = false,
   workspaceRoot,
 }: AgentConnectCardProps) {
+  const rootInputId = useId();
   const availability = useMemo(() => detectWebMcpAvailability(), []);
   const bridgeStatus = useWebMcpBridgeStatus();
+  const [customRoot, setCustomRoot] = useState("");
+  const suppliedRoot = workspaceRoot?.trim() || "";
+  const effectiveRoot = suppliedRoot || customRoot.trim();
   const snippet = useMemo(
-    () => buildMcpClientConfigSnippet(workspaceRoot),
-    [workspaceRoot],
+    () => buildMcpClientConfigSnippet(effectiveRoot),
+    [effectiveRoot],
   );
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const resetTimerRef = useRef<number | null>(null);
@@ -142,6 +148,27 @@ export function AgentConnectCard({
           </p>
         </div>
       </div>
+
+      {!suppliedRoot && (
+        <div className="agent-connect-root">
+          <label className="agent-connect-root-label" htmlFor={rootInputId}>
+            {t("agentConnectRootLabel")}
+          </label>
+          <input
+            id={rootInputId}
+            type="text"
+            className="agent-connect-root-input"
+            value={customRoot}
+            onChange={(event) => setCustomRoot(event.target.value)}
+            placeholder={t("agentConnectRootPlaceholder")}
+            spellCheck={false}
+            autoComplete="off"
+          />
+          {!effectiveRoot && (
+            <p className="agent-connect-root-hint">{t("agentConnectRootHint")}</p>
+          )}
+        </div>
+      )}
 
       <pre className="agent-connect-code" aria-label={t("agentConnectConfigLabel")}>
         <code>{snippet}</code>

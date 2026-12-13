@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-import copy
+import hmac
 import json
 import os
 from pathlib import Path
@@ -12,7 +12,6 @@ import subprocess
 import sys
 import stat
 import tempfile
-import threading
 import uuid
 
 from research_hub.locks import file_lock
@@ -83,25 +82,18 @@ def check_alignment(workspace, project_id: str, state: dict) -> None:
             raise WorkspaceError("Manuscript .paper/ authority changed; review and rebind manuscript state.", "stale_alignment")
 
 
-_VERIFIED_ADAPTER_CACHE_LOCK = threading.Lock()
-_VERIFIED_ADAPTER_CACHE_MAX_SIZE = 16
-_VERIFIED_ADAPTER_CACHE: dict[Path, tuple[tuple[object, ...], dict, str, str]] = {}
 
-
-def _collect_scripts_py_stats(root: Path) -> tuple[tuple[str, int, int], ...]:
+def _verify_scripts_directory(root: Path, files: dict) -> None:
     scripts_dir = safe_path(root, PREFIX + "scripts")
     if not scripts_dir.is_dir():
         raise WorkspaceError("Missing writing script directory", "adapter_invalid")
-    entries: list[tuple[str, int, int]] = []
-    for script in scripts_dir.rglob("*.py"):
+    for script in sorted(scripts_dir.rglob("*.py")):
         rel = script.relative_to(root).as_posix()
         checked = safe_path(root, rel, exists=True)
-        st = checked.lstat()
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(checked.lstat().st_mode):
             raise WorkspaceError("Writing script must be a regular file", "adapter_invalid")
-        entries.append((rel, st.st_mtime_ns, st.st_size))
-    entries.sort()
-    return tuple(entries)
+        if rel not in files:
+            raise WorkspaceError("Unverified Python file in writing script directory", "adapter_invalid")
 
 
 class WritingAdapter:
@@ -118,43 +110,6 @@ class WritingAdapter:
         if not stat.S_ISREG(manifest_stat.st_mode):
             raise WorkspaceError("Writing adapter manifest must be a regular file", "adapter_invalid")
 
-        with _VERIFIED_ADAPTER_CACHE_LOCK:
-            cached = _VERIFIED_ADAPTER_CACHE.get(self.root)
-        if cached is not None:
-            cached_key, cached_manifest, cached_template_path, cached_sha256 = cached
-            if (
-                cached_key[0] == self.root
-                and cached_key[1] == manifest_stat.st_mtime_ns
-                and cached_key[2] == manifest_stat.st_size
-            ):
-                try:
-                    cached_files = cached_manifest.get("files", {})
-                    file_stats: list[tuple[str, int, int]] = []
-                    for relative in sorted(cached_files):
-                        fpath = safe_path(self.root, relative, exists=True)
-                        st = fpath.lstat()
-                        if not stat.S_ISREG(st.st_mode):
-                            raise WorkspaceError("Adapter file must be a regular file", "adapter_invalid")
-                        file_stats.append((relative, st.st_mtime_ns, st.st_size))
-                    scripts_stats = _collect_scripts_py_stats(self.root)
-                    current_key = (
-                        self.root,
-                        manifest_stat.st_mtime_ns,
-                        manifest_stat.st_size,
-                        tuple(file_stats),
-                        scripts_stats,
-                    )
-                    if current_key == cached_key:
-                        self.manifest = copy.deepcopy(cached_manifest)
-                        self.template_path = cached_template_path
-                        self.sha256 = cached_sha256
-                        return
-                except (WorkspaceError, OSError, ValueError):
-                    pass
-            with _VERIFIED_ADAPTER_CACHE_LOCK:
-                if _VERIFIED_ADAPTER_CACHE.get(self.root) is cached:
-                    _VERIFIED_ADAPTER_CACHE.pop(self.root, None)
-
         self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if (not isinstance(self.manifest, dict) or self.manifest.get("schema_version") != 1
                 or self.manifest.get("id") != "academic-writing-skills"
@@ -168,15 +123,13 @@ class WritingAdapter:
             raise WorkspaceError("Writing adapter has no verified files", "adapter_invalid")
         if any(not isinstance(relative, str) or Path(relative).is_absolute() or "\\" in relative for relative in files):
             raise WorkspaceError("Adapter paths must be relative portable paths", "adapter_invalid")
-        verified_file_stats: list[tuple[str, int, int]] = []
         for relative, expected in sorted(files.items()):
             fpath = safe_path(self.root, relative, exists=True)
             st = fpath.lstat()
             if not stat.S_ISREG(st.st_mode):
                 raise WorkspaceError("Adapter file must be a regular file", "adapter_invalid")
-            if file_hash(fpath) != expected:
+            if not isinstance(expected, str) or not hmac.compare_digest(file_hash(fpath), expected):
                 raise WorkspaceError(f"Writing bundle changed: {relative}", "adapter_changed")
-            verified_file_stats.append((relative, st.st_mtime_ns, st.st_size))
         for name, script in SCRIPTS.items():
             expected = PREFIX + "scripts/" + script
             if self.manifest.get("operations", {}).get(name, {}).get("script") != expected or expected not in files:
@@ -185,29 +138,24 @@ class WritingAdapter:
         if self.manifest.get("entrypoints", {}).get("state_template") != self.template_path or self.template_path not in files:
             raise WorkspaceError("Missing public manuscript state template", "adapter_invalid")
         self.sha256 = file_hash(manifest_path)
-        scripts_stats = _collect_scripts_py_stats(self.root)
-        for relative, _, _ in scripts_stats:
-            if relative not in files:
-                raise WorkspaceError("Unverified Python file in writing script directory", "adapter_invalid")
-        verified_key = (
-            self.root,
-            manifest_stat.st_mtime_ns,
-            manifest_stat.st_size,
-            tuple(verified_file_stats),
-            scripts_stats,
-        )
-        with _VERIFIED_ADAPTER_CACHE_LOCK:
-            if self.root in _VERIFIED_ADAPTER_CACHE:
-                _VERIFIED_ADAPTER_CACHE.pop(self.root, None)
-            _VERIFIED_ADAPTER_CACHE[self.root] = (
-                verified_key,
-                copy.deepcopy(self.manifest),
-                self.template_path,
-                self.sha256,
-            )
-            while len(_VERIFIED_ADAPTER_CACHE) > _VERIFIED_ADAPTER_CACHE_MAX_SIZE:
-                oldest_key = next(iter(_VERIFIED_ADAPTER_CACHE))
-                _VERIFIED_ADAPTER_CACHE.pop(oldest_key, None)
+        _verify_scripts_directory(self.root, files)
+
+    def verify_file(self, relative: str) -> Path:
+        if not isinstance(relative, str) or Path(relative).is_absolute() or "\\" in relative:
+            raise WorkspaceError("Adapter paths must be relative portable paths", "adapter_invalid")
+        manifest = getattr(self, "manifest", None)
+        files = manifest.get("files") if isinstance(manifest, dict) else None
+        if not isinstance(files, dict) or relative not in files:
+            raise WorkspaceError(f"Writing bundle lacks verified file {relative}", "adapter_invalid")
+        expected = files[relative]
+        if not isinstance(expected, str):
+            raise WorkspaceError("Malformed writing adapter file digest", "adapter_invalid")
+        fpath = safe_path(self.root, relative, exists=True)
+        if not stat.S_ISREG(fpath.lstat().st_mode):
+            raise WorkspaceError("Adapter file must be a regular file", "adapter_invalid")
+        if not hmac.compare_digest(file_hash(fpath), expected):
+            raise WorkspaceError(f"Writing bundle changed: {relative}", "adapter_changed")
+        return fpath
 
     def instructions(self, skill: str) -> dict[str, str]:
         if skill not in {"academic-writing-skills", "paper-review"}:
@@ -222,12 +170,17 @@ class WritingAdapter:
         for path in paths:
             if path not in self.manifest["files"]:
                 raise WorkspaceError("Writing bundle lacks required instructions", "adapter_invalid")
-            result[path] = safe_path(self.root, path, exists=True).read_text(encoding="utf-8")
+            result[path] = self.verify_file(path).read_text(encoding="utf-8")
         return result
 
     def _initial_state(self, workspace, project_id: str) -> dict:
         project = workspace.project(project_id)
-        state = json.loads(safe_path(self.root, self.template_path, exists=True).read_text(encoding="utf-8"))
+        template_file = (
+            self.verify_file(self.template_path)
+            if hasattr(self, "manifest")
+            else safe_path(self.root, self.template_path, exists=True)
+        )
+        state = json.loads(template_file.read_text(encoding="utf-8"))
         artifacts = workspace.artifacts(project_id)
         state["project"].update(id=project_id, title=project["title"], archetype=project["archetype"])
         if project.get("contribution_type") is not None:
@@ -521,7 +474,8 @@ class WritingAdapter:
             before_checked = before
         for artifact in document.get("artifacts", []):
             safe_path(workspace.root, artifact["path"])
-        script = safe_path(self.root, PREFIX + "scripts/" + SCRIPTS[operation], exists=True)
+        rel_script = PREFIX + "scripts/" + SCRIPTS[operation]
+        script = self._verify_script_and_siblings(verified, rel_script)
         # Isolated mode omits even the script directory. Restore ONLY the
         # verified public helper directory so sibling audit imports work.
         bootstrap = "import runpy,sys; sys.path.insert(0,sys.argv[1]); sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name='__main__')"
@@ -545,6 +499,7 @@ class WritingAdapter:
             if docx_mode is not None:
                 args += ["--mode", docx_mode]
             args.append("--json")
+        script = self._verify_script_and_siblings(verified, rel_script)
         try:
             result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=90, cwd=workspace.root, shell=False)
         except subprocess.TimeoutExpired as exc:
@@ -578,11 +533,22 @@ class WritingAdapter:
             raise WorkspaceError("No registered main_manuscript artifact", "missing_file")
         return safe_path(workspace.root, main_arts[0]["path"], exists=True)
 
+    @staticmethod
+    def _verify_script_and_siblings(verified: WritingAdapter, rel_script: str) -> Path:
+        script = verified.verify_file(rel_script)
+        files = verified.manifest.get("files", {})
+        for sibling in sorted(script.parent.rglob("*.py")):
+            rel_sibling = sibling.relative_to(verified.root).as_posix()
+            if rel_sibling not in files:
+                raise WorkspaceError("Unverified Python file in writing script directory", "adapter_invalid")
+            verified.verify_file(rel_sibling)
+        return script
+
     def _run_verified_script(self, verified: WritingAdapter, workspace, script_name: str, script_args: list[str], *, label: str) -> tuple[int, dict | list]:
         rel_script = PREFIX + "scripts/" + script_name
         if rel_script not in verified.manifest.get("files", {}):
             raise WorkspaceError(f"Writing bundle lacks required script {script_name}", "adapter_invalid")
-        script = safe_path(verified.root, rel_script, exists=True)
+        script = self._verify_script_and_siblings(verified, rel_script)
         bootstrap = "import runpy,sys; sys.path.insert(0,sys.argv[1]); sys.argv=sys.argv[2:]; runpy.run_path(sys.argv[0],run_name='__main__')"
         args = [sys.executable, "-I", "-c", bootstrap, str(script.parent), str(script), *script_args]
         try:

@@ -767,14 +767,23 @@ class WorkspaceSyncHooks:
             raise WorkspaceError("Invalid project identifier", "invalid_request")
         return self.workspace.project(project_id)
 
-    def _load_curated_sources(
-        self,
-        project_id: str,
-    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, str]]:
-        project = self._validate_project_id(project_id)
-        from .native_summary import snapshot_records
+    @staticmethod
+    def _validate_selected_source_ids(selected_source_ids: object) -> None:
+        if selected_source_ids is not None:
+            if not isinstance(selected_source_ids, list):
+                raise WorkspaceError("selected_source_ids must be a list of strings", "invalid_request")
+            if not selected_source_ids:
+                raise WorkspaceError("selected_source_ids cannot be empty when provided", "invalid_request")
+            if len(selected_source_ids) > _MAX_SELECTED_IDS:
+                raise WorkspaceError(f"selected_source_ids exceeds maximum of {_MAX_SELECTED_IDS}", "invalid_request")
+            for sid in selected_source_ids:
+                if not isinstance(sid, str) or not sid.strip():
+                    raise WorkspaceError("selected_source_ids must contain non-empty strings", "invalid_request")
 
-        raw_records = snapshot_records(self.workspace.records(project_id))
+    @staticmethod
+    def _curate_and_resolve(
+        raw_records: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, str]]:
         overlays: dict[str, dict[str, Any]] = {}
         screenings: dict[str, str] = {}
         reset_ids: set[str] = set()
@@ -840,26 +849,15 @@ class WorkspaceSyncHooks:
                 if isinstance(inline_screening, str) and inline_screening in {"include", "exclude"}:
                     screenings[sid] = inline_screening
 
-        return project, curated_sources, curated_by_id, screenings
+        return curated_sources, curated_by_id, screenings
 
-    def _resolve_project_sources(
-        self,
-        project_id: str,
+    @staticmethod
+    def _select_curated_sources(
+        curated_sources: list[dict[str, Any]],
+        curated_by_id: dict[str, dict[str, Any]],
+        screenings: dict[str, str],
         selected_source_ids: object,
-    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, str]]:
-        if selected_source_ids is not None:
-            if not isinstance(selected_source_ids, list):
-                raise WorkspaceError("selected_source_ids must be a list of strings", "invalid_request")
-            if not selected_source_ids:
-                raise WorkspaceError("selected_source_ids cannot be empty when provided", "invalid_request")
-            if len(selected_source_ids) > _MAX_SELECTED_IDS:
-                raise WorkspaceError(f"selected_source_ids exceeds maximum of {_MAX_SELECTED_IDS}", "invalid_request")
-            for sid in selected_source_ids:
-                if not isinstance(sid, str) or not sid.strip():
-                    raise WorkspaceError("selected_source_ids must contain non-empty strings", "invalid_request")
-
-        project, curated_sources, curated_by_id, screenings = self._load_curated_sources(project_id)
-
+    ) -> list[dict[str, Any]]:
         if selected_source_ids is not None:
             deduped: list[dict[str, Any]] = []
             seen_ids: set[str] = set()
@@ -878,15 +876,37 @@ class WorkspaceSyncHooks:
                 if sid not in seen_ids:
                     seen_ids.add(sid)
                     deduped.append(curated_by_id[sid])
-            return project, deduped, screenings
+            return deduped
 
-        active_sources = [
+        return [
             s
             for s in curated_sources
             if s["data"].get("archived") is not True
             and screenings.get(s["id"]) != "exclude"
         ]
-        return project, active_sources, screenings
+
+    def _load_curated_sources(
+        self,
+        project_id: str,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, str]]:
+        project = self._validate_project_id(project_id)
+        from .native_summary import snapshot_records
+
+        raw_records = snapshot_records(self.workspace.records(project_id))
+        curated_sources, curated_by_id, screenings = self._curate_and_resolve(raw_records)
+        return project, curated_sources, curated_by_id, screenings
+
+    def _resolve_project_sources(
+        self,
+        project_id: str,
+        selected_source_ids: object,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, str]]:
+        self._validate_selected_source_ids(selected_source_ids)
+        project, curated_sources, curated_by_id, screenings = self._load_curated_sources(project_id)
+        selected = self._select_curated_sources(
+            curated_sources, curated_by_id, screenings, selected_source_ids
+        )
+        return project, selected, screenings
 
     @staticmethod
     def _is_linked_or_reparse(path: Path) -> bool:
@@ -930,12 +950,34 @@ class WorkspaceSyncHooks:
                 out[rel_name.strip()] = digest_hex.strip().lower()
         return out
 
+    def _write_managed_export_file(
+        self,
+        path: Path,
+        rel_key: str,
+        content: str,
+        prev_files: Mapping[str, str],
+    ) -> tuple[bool, str]:
+        if self._is_linked_or_reparse(path):
+            raise WorkspaceError("Linked paths are not allowed", "unsafe_path")
+        new_bytes = content.encode("utf-8")
+        new_sha = hashlib.sha256(new_bytes).hexdigest()
+        if path.is_file():
+            existing_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            if hmac.compare_digest(existing_sha, new_sha):
+                return True, new_sha
+            recorded_sha = prev_files.get(rel_key)
+            if recorded_sha is None or not hmac.compare_digest(existing_sha, recorded_sha):
+                return False, ""
+        _atomic_text(path, content)
+        return True, new_sha
+
     def _clean_stale_files(
         self,
         directory: Path,
         suffixes: tuple[str, ...],
         *,
         new_files: Mapping[str, str] | None = None,
+        preserved_keys: set[str] | None = None,
         extra_check_dirs: tuple[Path, ...] = (),
     ) -> None:
         if not directory.is_dir():
@@ -946,9 +988,10 @@ class WorkspaceSyncHooks:
         manifest_path = safe_path(self.workspace.root, directory / _EXPORT_MANIFEST_NAME)
         prev_files = self._read_export_manifest(manifest_path)
         new_file_set = set(new_files)
+        preserved_set = preserved_keys or set()
         base_resolved = directory.resolve()
         for rel_name, recorded_sha in prev_files.items():
-            if rel_name in new_file_set:
+            if rel_name in new_file_set or rel_name in preserved_set:
                 continue
             rel_posix = rel_name.replace("\\", "/")
             if (
@@ -1018,14 +1061,13 @@ class WorkspaceSyncHooks:
             pass
         return ""
 
-    def _resolve_source_artifacts(self, project_id: str, sources: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
-        lookup_failed = False
-        items: list[dict[str, Any]] = []
-        try:
-            items = self.workspace.artifacts(project_id)
-        except Exception:
-            lookup_failed = True
-
+    def _resolve_artifact_refs(
+        self,
+        sources: list[dict[str, Any]],
+        items: list[dict[str, Any]],
+        *,
+        lookup_failed: bool = False,
+    ) -> dict[str, dict[str, str]]:
         by_id: dict[str, dict[str, Any]] = {}
         by_source: dict[str, dict[str, Any]] = {}
         for item in items:
@@ -1097,8 +1139,94 @@ class WorkspaceSyncHooks:
                 }
         return resolved_map
 
+    def _resolve_source_artifacts(self, project_id: str, sources: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+        lookup_failed = False
+        items: list[dict[str, Any]] = []
+        try:
+            items = self.workspace.artifacts(project_id)
+        except Exception:
+            lookup_failed = True
+        return self._resolve_artifact_refs(sources, items, lookup_failed=lookup_failed)
+
+    def _snapshot_project_sources_for_upload(
+        self,
+        project_id: str,
+        selected_source_ids: object,
+        *,
+        expected_revision: object = None,
+        expected_source_ids: list[str] | None = None,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, str], dict[str, dict[str, str]]]:
+        if not isinstance(project_id, str) or not _PROJECT_ID_RE.fullmatch(project_id):
+            raise WorkspaceError("Invalid project identifier", "invalid_request")
+        self._validate_selected_source_ids(selected_source_ids)
+        from .core import file_hash
+        from .native_summary import snapshot_records
+        from ._source_storage import is_blob, row as blob_row
+
+        with self.workspace.db() as db:
+            db.execute("BEGIN")
+            try:
+                proj_row = db.execute("SELECT body FROM projects WHERE id=?", (project_id,)).fetchone()
+                if proj_row is None:
+                    raise WorkspaceError("Unknown project", "not_found")
+                project = json.loads(proj_row[0])
+
+                if expected_revision is not None:
+                    self.workspace.assert_revision(project_id, expected_revision, _db=db)
+
+                raw_records = snapshot_records([
+                    {"id": r[0], "kind": r[1], "data": json.loads(r[2])}
+                    for r in db.execute(
+                        "SELECT id,kind,body FROM records "
+                        "WHERE project=? AND kind IN ('source', 'source_curation', 'screening') ORDER BY rowid",
+                        (project_id,),
+                    )
+                ])
+                curated_sources, curated_by_id, screenings = self._curate_and_resolve(raw_records)
+                sources = self._select_curated_sources(
+                    curated_sources, curated_by_id, screenings, selected_source_ids
+                )
+                if expected_source_ids is not None and {s["id"] for s in sources} != set(expected_source_ids):
+                    raise WorkspaceError(
+                        "Selected NotebookLM sources changed; refresh before uploading",
+                        "revision_conflict",
+                    )
+
+                artifact_items = [
+                    json.loads(r[0])
+                    for r in db.execute(
+                        "SELECT body FROM artifacts WHERE project=? ORDER BY rowid",
+                        (project_id,),
+                    )
+                ]
+                artifact_items = [item for item in artifact_items if not item.get("superseded_by")]
+                for item in artifact_items:
+                    try:
+                        if is_blob(item):
+                            raw = blob_row(db, item)["content"]
+                            if hashlib.sha256(raw).hexdigest() != item["sha256"]:
+                                raise WorkspaceError("Saved-text bytes changed", "stale_input")
+                            text = raw.decode("utf-8")
+                            if not text.lstrip("\ufeff").strip() or "\x00" in text:
+                                raise WorkspaceError("Saved text is invalid", "invalid_source")
+                            item["current"] = True
+                        else:
+                            item["current"] = file_hash(safe_path(self.workspace.root, item["path"], exists=True)) == item["sha256"]
+                    except (WorkspaceError, OSError, KeyError, TypeError, ValueError, UnicodeError):
+                        item["current"] = False
+            finally:
+                if db.in_transaction:
+                    db.rollback()
+
+        artifact_refs = self._resolve_artifact_refs(sources, artifact_items)
+        return project, sources, screenings, artifact_refs
+
     def _bundle_notebooklm_locked(
-        self, project_id: str, selected_source_ids: Any
+        self,
+        project_id: str,
+        selected_source_ids: Any,
+        *,
+        preloaded: tuple[dict[str, Any], list[dict[str, Any]], dict[str, str], dict[str, dict[str, str]]] | None = None,
     ) -> dict[str, Any]:
         integrations = self._require_enabled()
         export_rel = f".research/exports/notebooklm-{project_id}"
@@ -1109,10 +1237,13 @@ class WorkspaceSyncHooks:
         source_files: list[str] = []
         manifest_sources: list[dict[str, Any]] = []
         prepared_entries: list[dict[str, Any]] = []
-        project, sources, screenings = self._resolve_project_sources(
-            project_id, selected_source_ids
-        )
-        artifact_refs = self._resolve_source_artifacts(project_id, sources)
+        if preloaded is not None:
+            project, sources, screenings, artifact_refs = preloaded
+        else:
+            project, sources, screenings = self._resolve_project_sources(
+                project_id, selected_source_ids
+            )
+            artifact_refs = self._resolve_source_artifacts(project_id, sources)
         full_text_count = sum(1 for s in sources if _is_full_text_scope(_reading_scope(s["data"])))
         abstract_only_count = len(sources) - full_text_count
         generated_at = _utc_now()
@@ -1132,7 +1263,10 @@ class WorkspaceSyncHooks:
         export_dir.mkdir(parents=True, exist_ok=True)
         sources_dir.mkdir(parents=True, exist_ok=True)
         self._assert_no_symlinks(export_dir, sources_dir)
+        prev_files = self._read_export_manifest(safe_path(self.workspace.root, export_dir / _EXPORT_MANIFEST_NAME))
         generated_manifest_files: dict[str, str] = {}
+        preserved_files: list[str] = []
+        preserved_keys: set[str] = set()
 
         for index, rec in enumerate(sources, start=1):
             slug = _slugify(_clean_line(rec["data"].get("title")), fallback=f"source-{index}")
@@ -1144,7 +1278,8 @@ class WorkspaceSyncHooks:
                 collision += 1
             used_names.add(candidate_name)
 
-            file_rel = f"{export_rel}/sources/{candidate_name}"
+            file_key = f"sources/{candidate_name}"
+            file_rel = f"{export_rel}/{file_key}"
             file_path = safe_path(self.workspace.root, file_rel)
             decision = screenings.get(rec["id"], "unscreened")
             art_ref = artifact_refs.get(rec["id"])
@@ -1156,10 +1291,14 @@ class WorkspaceSyncHooks:
                 screening=decision,
                 artifact_ref=art_ref,
             )
-            _atomic_text(file_path, rendered)
-            generated_manifest_files[f"sources/{candidate_name}"] = hashlib.sha256(
-                file_path.read_bytes()
-            ).hexdigest()
+            written, file_sha = self._write_managed_export_file(
+                file_path, file_key, rendered, prev_files
+            )
+            if written:
+                generated_manifest_files[file_key] = file_sha
+            else:
+                preserved_files.append(file_rel)
+                preserved_keys.add(file_key)
             source_files.append(file_rel)
             rev_sha = _source_revision_sha256(rec, decision, art_ref)
             title_val = _clean_line(rec["data"].get("title")) or f"Source {index}"
@@ -1193,8 +1332,10 @@ class WorkspaceSyncHooks:
                 "content": rendered,
             })
 
-        _atomic_text(
+        pack_key = "00-notebooklm-source-pack.md"
+        pack_written, pack_sha = self._write_managed_export_file(
             pack_path,
+            pack_key,
             _render_nlm_pack_markdown(
                 sources,
                 project_id=project_id,
@@ -1202,14 +1343,18 @@ class WorkspaceSyncHooks:
                 screenings=screenings,
                 artifact_refs=artifact_refs,
             ),
+            prev_files,
         )
-        generated_manifest_files["00-notebooklm-source-pack.md"] = hashlib.sha256(
-            pack_path.read_bytes()
-        ).hexdigest()
+        if pack_written:
+            generated_manifest_files[pack_key] = pack_sha
+        else:
+            preserved_files.append(pack_rel)
+            preserved_keys.add(pack_key)
         self._clean_stale_files(
             export_dir,
             (".md",),
             new_files=generated_manifest_files,
+            preserved_keys=preserved_keys,
             extra_check_dirs=(sources_dir,),
         )
         manifest["sources"] = manifest_sources
@@ -1230,6 +1375,7 @@ class WorkspaceSyncHooks:
                 "abstract_or_metadata_count": abstract_only_count,
                 "nlm_status": nlm_status,
                 "notebook_url": "https://notebooklm.google.com/",
+                "preserved_files": preserved_files,
             },
         }
 
@@ -1291,18 +1437,18 @@ class WorkspaceSyncHooks:
         receipt_path = safe_path(self.workspace.root, receipt_rel)
 
         with self._export_lock(f"notebooklm:{project_id}", f".notebooklm-{project_id}"):
-            if raw_expected_revision is not None:
-                self.workspace.assert_revision(project_id, raw_expected_revision)
-            if expected_source_ids is not None:
-                _, resolved_check_sources, _ = self._resolve_project_sources(
-                    project_id, body.get("selected_source_ids")
-                )
-                if {s["id"] for s in resolved_check_sources} != set(expected_source_ids):
-                    raise WorkspaceError(
-                        "Selected NotebookLM sources changed; refresh before uploading",
-                        "revision_conflict",
-                    )
-            bundled = self._bundle_notebooklm_locked(project_id, body.get("selected_source_ids"))
+            snapshot = self._snapshot_project_sources_for_upload(
+                project_id,
+                body.get("selected_source_ids"),
+                expected_revision=raw_expected_revision,
+                expected_source_ids=expected_source_ids,
+            )
+            bundled = self._bundle_notebooklm_locked(
+                project_id,
+                body.get("selected_source_ids"),
+                preloaded=snapshot,
+            )
+            preserved_files: list[str] = list(bundled["result"].get("preserved_files") or [])
             prepared_entries: list[dict[str, Any]] = bundled["prepared_entries"]
             custom_title = _clean_line(body.get("notebook_title"))
             notebook_title = custom_title or f"[Research Hub] {_clean_line(bundled['project_title']) or project_id}"
@@ -1388,6 +1534,7 @@ class WorkspaceSyncHooks:
                     "failed_count": len(failed_sources),
                     "uploaded_sources": retained_sources,
                     "failed_sources": failed_sources,
+                    "preserved_files": preserved_files,
                     "uploaded_at": _utc_now(),
                     "receipt_file": receipt_rel,
                 }
@@ -1426,8 +1573,16 @@ class WorkspaceSyncHooks:
                         sid_remote = _clean_line(getattr(src, "id", "") or getattr(src, "source_id", "") or (src.get("id") if isinstance(src, dict) else ""))
                         if sid_remote:
                             existing_ids.add(sid_remote)
-                except (WorkspaceError, NotebookLMError):
+                except WorkspaceError:
                     raise
+                except NotebookLMError as exc:
+                    low = str(exc).lower()
+                    if any(tok in low for tok in ("expired", "auth", "sign-in", "login")):
+                        raise
+                    raise WorkspaceError(
+                        "Could not verify existing NotebookLM sources before upload",
+                        "nlm_lookup_failed",
+                    ) from exc
                 except Exception as exc:
                     raise WorkspaceError(
                         f"Could not verify existing NotebookLM sources before upload ({type(exc).__name__})",
@@ -2219,7 +2374,10 @@ class WorkspaceSyncHooks:
             manifest_path = safe_path(self.workspace.root, manifest_rel)
             export_dir.mkdir(parents=True, exist_ok=True)
             self._assert_no_symlinks(export_dir)
+            prev_files = self._read_export_manifest(safe_path(self.workspace.root, export_dir / _EXPORT_MANIFEST_NAME))
             generated_manifest_files: dict[str, str] = {}
+            preserved_files: list[str] = []
+            preserved_keys: set[str] = set()
 
             for index, rec in enumerate(sources, start=1):
                 slug = _slugify(_clean_line(rec["data"].get("title")), fallback=f"note-{index}")
@@ -2235,18 +2393,20 @@ class WorkspaceSyncHooks:
                 note_path = safe_path(self.workspace.root, note_rel)
                 decision = screenings.get(rec["id"], "unscreened")
                 art_ref = artifact_refs.get(rec["id"])
-                _atomic_text(
-                    note_path,
-                    _render_obsidian_note(
-                        rec,
-                        project_id=project_id,
-                        screening=decision,
-                        artifact_ref=art_ref,
-                    ),
+                rendered = _render_obsidian_note(
+                    rec,
+                    project_id=project_id,
+                    screening=decision,
+                    artifact_ref=art_ref,
                 )
-                generated_manifest_files[candidate_name] = hashlib.sha256(
-                    note_path.read_bytes()
-                ).hexdigest()
+                written, note_sha = self._write_managed_export_file(
+                    note_path, candidate_name, rendered, prev_files
+                )
+                if written:
+                    generated_manifest_files[candidate_name] = note_sha
+                else:
+                    preserved_files.append(note_rel)
+                    preserved_keys.add(candidate_name)
                 note_files.append(note_rel)
                 manifest_notes.append({
                     "index": index,
@@ -2269,17 +2429,23 @@ class WorkspaceSyncHooks:
                     "note_file": note_rel,
                 })
 
-            _atomic_text(
+            base_key = f"{project_id}.base"
+            base_written, base_sha = self._write_managed_export_file(
                 base_path,
+                base_key,
                 _build_obsidian_base_yaml(project_id, project["title"]),
+                prev_files,
             )
-            generated_manifest_files[f"{project_id}.base"] = hashlib.sha256(
-                base_path.read_bytes()
-            ).hexdigest()
+            if base_written:
+                generated_manifest_files[base_key] = base_sha
+            else:
+                preserved_files.append(base_rel)
+                preserved_keys.add(base_key)
             self._clean_stale_files(
                 export_dir,
                 (".md", ".base"),
                 new_files=generated_manifest_files,
+                preserved_keys=preserved_keys,
             )
             atomic_json(
                 manifest_path,
@@ -2300,6 +2466,7 @@ class WorkspaceSyncHooks:
             "note_files": note_files,
             "note_count": len(sources),
             "obsidian_vault_name": self._resolve_vault_name(integrations),
+            "preserved_files": preserved_files,
         }
 
     def import_obsidian_notes(

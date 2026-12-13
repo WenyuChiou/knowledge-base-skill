@@ -2427,6 +2427,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
           selectedRecord={selected}
           filteredRecords={sortedVisible}
           screenings={new Map(allCuratedSources.map((record) => [record.id, screenedDecision(record)]))}
+          screeningRecords={screenings}
           projectId={projectId}
           projectTitle={projectTitle}
           projectRevision={projectRevision}

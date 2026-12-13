@@ -1230,6 +1230,36 @@
   color: var(--muted);
 }
 
+.agent-connect-root {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.agent-connect-root-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.agent-connect-root-input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.75rem;
+}
+
+.agent-connect-root-hint {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
 .agent-connect-code {
   margin: 0;
   padding: 12px 14px;

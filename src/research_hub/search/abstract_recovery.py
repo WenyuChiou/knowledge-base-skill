@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
 import logging
+import queue
 import re
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -331,53 +332,64 @@ def recover_abstract(doi: str, *, timeout: int = 10, pdf_path: Path | None = Non
     else:
         deadline = time.monotonic() + max(0.0, float(timeout))
         grace_deadline: float | None = None
-        executor = ThreadPoolExecutor(max_workers=len(providers))
-        futures = {
-            executor.submit(copy_context().run, fn, doi, timeout=timeout): idx
-            for idx, (_, fn) in enumerate(providers)
-        }
-        pending = set(futures.keys())
+        result_queue: queue.Queue[tuple[int, RecoveredAbstract]] = queue.Queue()
+        pending_indices = set(range(len(providers)))
         indexed_results: dict[int, RecoveredAbstract] = {}
-        try:
-            while pending:
-                now = time.monotonic()
-                wait_until = deadline if grace_deadline is None else min(deadline, grace_deadline)
-                remaining = wait_until - now
-                if remaining <= 0:
+
+        def _worker(idx: int, fn, ctx) -> None:
+            try:
+                res = ctx.run(fn, doi, timeout=timeout)
+            except Exception:
+                res = RecoveredAbstract(text="", source="")
+            result_queue.put((idx, res))
+
+        for idx, (_, fn) in enumerate(providers):
+            thread = threading.Thread(
+                target=_worker,
+                args=(idx, fn, copy_context()),
+                daemon=True,
+            )
+            thread.start()
+
+        while pending_indices:
+            now = time.monotonic()
+            wait_until = deadline if grace_deadline is None else min(deadline, grace_deadline)
+            remaining = wait_until - now
+            if remaining <= 0:
+                break
+            try:
+                idx, res = result_queue.get(timeout=remaining)
+            except queue.Empty:
+                break
+            pending_indices.discard(idx)
+            indexed_results[idx] = res
+            while True:
+                try:
+                    extra_idx, extra_res = result_queue.get_nowait()
+                except queue.Empty:
                     break
-                done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
-                if not done:
-                    break
-                for future in done:
-                    idx = futures[future]
-                    try:
-                        indexed_results[idx] = future.result()
-                    except Exception:
-                        indexed_results[idx] = RecoveredAbstract(text="", source="")
-                best_idx = next(
-                    (
-                        i
-                        for i in range(len(providers))
-                        if i in indexed_results and _is_substantive(indexed_results[i].text)
-                    ),
-                    None,
-                )
-                if best_idx is not None:
-                    pending_indices = {futures[f] for f in pending}
-                    if not any(i < best_idx for i in pending_indices):
-                        return indexed_results[best_idx]
-                    if grace_deadline is None:
-                        grace_deadline = min(deadline, time.monotonic() + 1.5)
-            for i in range(len(providers)):
-                if i in indexed_results and _is_substantive(indexed_results[i].text):
-                    return indexed_results[i]
-            for i, (name, _) in enumerate(providers):
-                if i in indexed_results:
-                    results[name] = indexed_results[i]
-        finally:
-            for future in pending:
-                future.cancel()
-            executor.shutdown(wait=False, cancel_futures=True)
+                pending_indices.discard(extra_idx)
+                indexed_results[extra_idx] = extra_res
+
+            best_idx = next(
+                (
+                    i
+                    for i in range(len(providers))
+                    if i in indexed_results and _is_substantive(indexed_results[i].text)
+                ),
+                None,
+            )
+            if best_idx is not None:
+                if not any(i < best_idx for i in pending_indices):
+                    return indexed_results[best_idx]
+                if grace_deadline is None:
+                    grace_deadline = min(deadline, time.monotonic() + 1.5)
+        for i in range(len(providers)):
+            if i in indexed_results and _is_substantive(indexed_results[i].text):
+                return indexed_results[i]
+        for i, (name, _) in enumerate(providers):
+            if i in indexed_results:
+                results[name] = indexed_results[i]
 
     # Last-resort: extract abstract from local PDF (only when all 4 online
     # sources returned non-substantive and a pdf_path was supplied).

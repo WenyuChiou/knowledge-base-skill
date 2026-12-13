@@ -408,12 +408,15 @@ describe("AgentConnectCard", () => {
     expect(screen.getByText(t("agentConnectStdioReady"))).toBeInTheDocument();
   });
 
-  it("emits research-hub-mcp config with optional --root argument", () => {
+  it("emits research-hub-mcp config with placeholder or typed/supplied --root argument without touching localStorage", async () => {
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const getItemSpy = vi.spyOn(Storage.prototype, "getItem");
+
     expect(JSON.parse(buildMcpClientConfigSnippet())).toEqual({
       mcpServers: {
         "research-hub": {
           command: "research-hub-mcp",
-          args: [],
+          args: ["--root", "/path/to/your/workspace"],
         },
       },
     });
@@ -431,6 +434,16 @@ describe("AgentConnectCard", () => {
     expect(
       screen.getByText(buildMcpClientConfigSnippet().trim(), { collapseWhitespace: false }),
     ).toBeInTheDocument();
+    expect(screen.getByText(t("agentConnectRootHint"))).toBeInTheDocument();
+
+    const rootInput = screen.getByLabelText(t("agentConnectRootLabel"));
+    await userEvent.type(rootInput, "D:\\research\\basin");
+    expect(
+      screen.getByText(buildMcpClientConfigSnippet("D:\\research\\basin").trim(), {
+        collapseWhitespace: false,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(t("agentConnectRootHint"))).not.toBeInTheDocument();
 
     rerender(<AgentConnectCard locale="en" t={t} workspaceRoot={"C:\\ws\\study"} />);
     expect(
@@ -438,5 +451,8 @@ describe("AgentConnectCard", () => {
         collapseWhitespace: false,
       }),
     ).toBeInTheDocument();
+    expect(screen.queryByLabelText(t("agentConnectRootLabel"))).not.toBeInTheDocument();
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(getItemSpy).not.toHaveBeenCalled();
   });
 });
