@@ -194,9 +194,15 @@ describe("Integrated Workstation: Theme, Settings SyncSlot, Visual Overview, Mat
     const matrixRegion = screen.getByRole("region", { name: "文獻 × 主題標籤與證據交叉矩陣" });
     expect(within(matrixRegion).getByText("證據已引用 1/2 篇")).toBeVisible();
 
-    // Clicking a paper in SynthesisMatrix opens it in Split Reader Desk
+    // Clicking a paper in SynthesisMatrix shows its in-place preview while keeping Matrix active,
+    // and clicking catalogOpenInSplit ("在分割閱讀檢視開啟") opens it in Split Reader Desk
     await user.click(within(matrixRegion).getByRole("button", { name: /Generative Agents: Interactive Simulacra/ }));
-    expect(within(readerDesk).getByRole("heading", { name: "Generative Agents: Interactive Simulacra" })).toHaveFocus();
+    const inlinePreview = screen.getByRole("region", { name: "已選文獻預覽" });
+    expect(within(inlinePreview).getByRole("heading", { name: "Generative Agents: Interactive Simulacra" })).toHaveFocus();
+    expect(screen.getByRole("region", { name: "文獻 × 主題標籤與證據交叉矩陣" })).toBeVisible();
+    await user.click(within(inlinePreview).getByRole("button", { name: "在分割閱讀檢視開啟" }));
+    const reopenedReaderDesk = screen.getByRole("complementary", { name: "所選文獻" });
+    expect(within(reopenedReaderDesk).getByRole("heading", { name: "Generative Agents: Interactive Simulacra" })).toHaveFocus();
 
     // 5. Open AgentHandoffModal -> switch to Connected Sync (同步至軟體) tab
     await user.click(screen.getByRole("button", { name: "匯出與同步" }));

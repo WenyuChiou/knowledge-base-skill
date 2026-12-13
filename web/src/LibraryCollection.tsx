@@ -97,11 +97,12 @@ export function LibraryCollection(props: {
       if (pending.current === controller) { setLoading(false); pending.current = null; }
     }
   }
-  const all = [...props.sources, ...(snapshot?.notes ?? [])];
+  const all = useMemo(() => [...props.sources, ...(snapshot?.notes ?? [])], [props.sources, snapshot?.notes]);
   const curatedAll = useMemo(
     () => [...applySourceCurations(props.sources, props.curations), ...(snapshot?.notes ?? [])],
     [props.sources, props.curations, snapshot?.notes],
   );
+  const matches = useMemo(() => identityMatches(curatedAll), [curatedAll]);
   const visible = scope === "obsidian" ? snapshot?.notes ?? [] : scope === "all" ? all : props.sources;
   return <>
     <section className="library-connection" aria-label={t("libraryConnection")}>
@@ -148,14 +149,14 @@ export function LibraryCollection(props: {
       </div>
     </section>
     <LiteratureLibrary
-      key={scope}
       {...props}
       curationState={curationState}
       onCurationStateChange={setCurationState}
+      libraryScope={scope}
       requestedView={scope !== "obsidian" ? pendingView : undefined}
       sources={visible}
       snapshotVaultLabel={snapshot?.vault_label ?? null}
-      matches={identityMatches(curatedAll)}
+      matches={matches}
     />
   </>;
 }

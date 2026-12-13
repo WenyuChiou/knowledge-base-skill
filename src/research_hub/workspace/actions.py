@@ -13,7 +13,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import threading
 import uuid
 import zipfile
@@ -42,6 +42,7 @@ _RESTRICTED_ABSTRACT_FILES = frozenset({
     "draft-response.json",
     "draft.md",
 })
+_MAX_ZIP_PREVIEW_ENTRIES = 200
 
 
 def _has_restricted_abstract_filename(rel_path: str) -> bool:
@@ -681,6 +682,64 @@ class ActionService:
             self._write_delivery_atomically(action_id, target, payload, expected)
             return self.reconcile(action_id)
 
+    @staticmethod
+    def _inspect_delivery_zip_entries(
+        zip_path: Path, *, max_entries: int = _MAX_ZIP_PREVIEW_ENTRIES
+    ) -> tuple[list[dict[str, object]], int]:
+        entries: list[dict[str, object]] = []
+        total_entries = 0
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    raw_name = str(info.filename or "")
+                    if not raw_name or "\\" in raw_name or raw_name.startswith("/") or ":" in raw_name:
+                        raise WorkspaceError("Delivery ZIP contains unsafe entry path", "unsafe_path")
+                    rel_parts = PurePosixPath(raw_name).parts
+                    if any(part in ("", ".", "..") for part in rel_parts):
+                        raise WorkspaceError("Delivery ZIP contains unsafe entry path", "unsafe_path")
+                    rel_name = "/".join(rel_parts)
+                    total_entries += 1
+                    if len(entries) < max_entries:
+                        entries.append({"name": rel_name, "size": int(info.file_size)})
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise WorkspaceError("Delivery archive is invalid or unreadable", "invalid_archive") from exc
+        return entries, total_entries
+
+    def preview_delivery(self, project_id: str, action_id: str) -> dict:
+        """Return bounded, relative-only ZIP entry metadata for a verified delivery action."""
+        self.workspace.project(project_id)
+        action = self.get(action_id)
+        if action.get("project_id") != project_id:
+            raise WorkspaceError("Unknown action for this project", "not_found")
+        output_rel = action.get("output_path")
+        expected = action.get("expected_sha256")
+        if (
+            action.get("status") != "completed"
+            or not isinstance(action.get("receipt"), dict)
+            or not isinstance(output_rel, str)
+            or not output_rel.endswith(".zip")
+            or not isinstance(expected, str)
+        ):
+            raise WorkspaceError(
+                "ZIP preview is available only for completed verified delivery actions",
+                "invalid_transition",
+            )
+        target = safe_path(self.workspace.root, output_rel)
+        if not target.is_file() or file_hash(target) != expected:
+            raise WorkspaceError(
+                "Delivery ZIP is missing or failed checksum verification",
+                "reconcile_required",
+            )
+        entries, total_entries = self._inspect_delivery_zip_entries(target)
+        return {
+            "ok": True,
+            "action_id": action_id,
+            "entries": entries,
+            "total_entries": total_entries,
+        }
+
     def reconcile(self, action_id):
         with self._action_lock(action_id):
             with self.workspace.db(write=True) as db:
@@ -692,7 +751,14 @@ class ActionService:
                     raise WorkspaceError("Delivery outcome is incomplete or changed; preserve files and investigate. No replay.", "reconcile_required")
                 action["status"] = "completed"
                 if action["receipt"] is None:
-                    action["receipt"] = {"path": action["output_path"], "sha256": action["expected_sha256"], "verified_at": now()}
+                    entries, total_entries = self._inspect_delivery_zip_entries(target)
+                    action["receipt"] = {
+                        "path": action["output_path"],
+                        "sha256": action["expected_sha256"],
+                        "verified_at": now(),
+                        "entries": entries,
+                        "total_entries": total_entries,
+                    }
                 self._save(db, action)
             return action
 

@@ -164,7 +164,7 @@ def _extract_frontmatter_incremental(path: Path) -> tuple[dict | None, str, os.s
         prefix_checked = False
         limit = min(MAX_FRONTMATTER_BYTES, opened.st_size)
         while len(buf) < limit:
-            chunk = os.read(fd, min(512, limit - len(buf)))
+            chunk = os.read(fd, min(8192, limit - len(buf)))
             if not chunk:
                 break
             buf.extend(chunk)

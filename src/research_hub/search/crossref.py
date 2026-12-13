@@ -78,7 +78,7 @@ class CrossrefBackend:
             "rows": min(limit, 100),
             "select": (
                 "DOI,title,author,issued,container-title,type,is-referenced-by-count,"
-                "volume,issue,page,event,publisher,archive"
+                "volume,issue,page,event,publisher,archive,abstract"
             ),
         }
         filters = []

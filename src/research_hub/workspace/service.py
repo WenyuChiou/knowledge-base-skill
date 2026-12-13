@@ -7,7 +7,7 @@ from pathlib import Path
 import uuid
 import sqlite3
 
-from .core import Workspace, WorkspaceError, encoded, now
+from .core import Workspace, WorkspaceError, digest, encoded, now
 from .analytics import (
     compute_project_blind_spots,
     compute_project_flow_summary,
@@ -60,10 +60,17 @@ class WorkspaceService:
             raise WorkspaceError("Selected source preview is unavailable", "source_unavailable") from exc
         return {"ok": True, "preview": preview}
 
-    def search(self, project_id, *, query: str, limit: int = 5) -> dict:
+    @staticmethod
+    def _serialize_task(task: dict) -> dict:
+        req = task.get("request")
+        if isinstance(req, dict) and "input_hash" not in task:
+            return {**task, "input_hash": digest(req)}
+        return task
+
+    def search(self, project_id, *, query: str, limit: int = 10) -> dict:
         self.workspace.project(project_id)
-        if not isinstance(query, str) or not query.strip() or len(query) > 2000 or type(limit) is not int or not 1 <= limit <= 20:
-            raise WorkspaceError("Search requires a query and limit between 1 and 20")
+        if not isinstance(query, str) or not query.strip() or len(query) > 2000 or type(limit) is not int or not 1 <= limit <= 25:
+            raise WorkspaceError("Search requires a query and limit between 1 and 25")
         from research_hub.search.crossref import CrossrefBackend
         import requests
         warnings = []
@@ -82,9 +89,35 @@ class WorkspaceService:
                 return response
         try:
             papers = ObservedCrossref(timeout=15).search(query, limit=limit)
-            results = [{"source_id": p.doi or str(index), "title": p.title,
+            results = []
+            for index, p in enumerate(papers):
+                if not p:
+                    continue
+                raw_abstract = getattr(p, "abstract", "") or ""
+                abstract = raw_abstract.strip() if isinstance(raw_abstract, str) else ""
+                raw_venue = getattr(p, "venue", None)
+                if not isinstance(raw_venue, str) or not raw_venue.strip():
+                    raw_venue = getattr(p, "journal", "") or ""
+                venue = raw_venue.strip() if isinstance(raw_venue, str) else ""
+                raw_authors = getattr(p, "authors", None) or []
+                authors = [a.strip() for a in raw_authors if isinstance(a, str) and a.strip()] if isinstance(raw_authors, (list, tuple)) else []
+                raw_year = getattr(p, "year", None)
+                year = raw_year if type(raw_year) is int else None
+                results.append(
+                    {
+                        "source_id": p.doi or str(index),
+                        "title": p.title,
                         "locator": "https://doi.org/" + p.doi if p.doi else p.url,
-                        "doi": p.doi, "identity_status": "unverified"} for index, p in enumerate(papers) if p]
+                        "doi": p.doi,
+                        "authors": authors,
+                        "year": year,
+                        "venue": venue,
+                        "journal": venue,
+                        "abstract": abstract,
+                        "reading_scope": "abstract-only" if abstract else "metadata-only",
+                        "identity_status": "unverified",
+                    }
+                )
         except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
             warnings.append(f"Search failed: {type(exc).__name__}")
             results = []
@@ -230,6 +263,16 @@ class WorkspaceService:
                     "dependencies": self.workspace.list_dependencies(project_id),
                     "stale_impact": self.workspace.compute_stale_impact(project_id),
                 }
+            if operation == "dependencies-relink":
+                dep_id = values.get("dependency_id")
+                if not isinstance(dep_id, str) or not dep_id.strip():
+                    raise WorkspaceError("dependency_id is required", "invalid_request")
+                res = self.workspace.relink_dependency(project_id, dep_id.strip())
+                return {
+                    **res,
+                    "dependencies": self.workspace.list_dependencies(project_id),
+                    "stale_impact": self.workspace.compute_stale_impact(project_id),
+                }
             if operation == "stale-impact":
                 return {"ok": True, "project_id": project_id, **self.workspace.compute_stale_impact(project_id)}
             if operation == "direction-review-check":
@@ -338,30 +381,39 @@ class WorkspaceService:
             if operation == "create":
                 project_id = values.pop("project_id")
                 if "prepare_request" in values:
-                    return self.tasks.prepare(project_id, **values)
-                return {"ok": True, "task": self.tasks.create(project_id, **values)}
+                    res = self.tasks.prepare(project_id, **values)
+                    if isinstance(res.get("task"), dict):
+                        res = {**res, "task": self._serialize_task(res["task"])}
+                    return res
+                return {"ok": True, "task": self._serialize_task(self.tasks.create(project_id, **values))}
             if operation == "reconcile_preparation":
                 project_id = values.pop("project_id")
-                return self.tasks.reconcile_preparation(project_id, **values)
+                res = self.tasks.reconcile_preparation(project_id, **values)
+                if isinstance(res.get("task"), dict):
+                    res = {**res, "task": self._serialize_task(res["task"])}
+                return res
             if operation == "list":
-                return {"ok": True, "tasks": self.tasks.list(values["project_id"])}
+                return {"ok": True, "tasks": [self._serialize_task(t) for t in self.tasks.list(values["project_id"])]}
             task_id = values.pop("task_id")
             if operation == "show":
-                return {"ok": True, "task": self.tasks.get(task_id)}
+                return {"ok": True, "task": self._serialize_task(self.tasks.get(task_id))}
             if operation == "preview":
                 return self.tasks.preview_candidates(task_id)
             if operation == "handoff":
-                return self.tasks.handoff(task_id)
+                res = self.tasks.handoff(task_id)
+                if isinstance(res.get("task"), dict):
+                    res = {**res, "task": self._serialize_task(res["task"])}
+                return res
             if operation == "run":
-                return {"ok": True, "task": (self.tasks.launch if background else self.tasks.start)(task_id)}
+                return {"ok": True, "task": self._serialize_task((self.tasks.launch if background else self.tasks.start)(task_id))}
             if operation == "import":
-                return {"ok": True, "task": self.tasks.import_result(task_id, **values)}
+                return {"ok": True, "task": self._serialize_task(self.tasks.import_result(task_id, **values))}
             if operation == "decide":
-                return {"ok": True, "task": self.tasks.decide(task_id, proof=proof, **values)}
+                return {"ok": True, "task": self._serialize_task(self.tasks.decide(task_id, proof=proof, **values))}
             if operation == "cancel":
-                return {"ok": True, "task": self.tasks.cancel(task_id)}
+                return {"ok": True, "task": self._serialize_task(self.tasks.cancel(task_id))}
             if operation == "recover":
-                return {"ok": True, "task": self.tasks.recover(task_id)}
+                return {"ok": True, "task": self._serialize_task(self.tasks.recover(task_id))}
         elif resource == "manuscript":
             project_id = values.pop("project_id")
             from .writing import WritingAdapter
@@ -402,6 +454,11 @@ class WorkspaceService:
                     raise WorkspaceError("include_restricted_sources must be a boolean", "invalid_request")
                 return {"ok": True, "action": actions.redact_action_for_read(actions.prepare_delivery(**values))}
             action_id = values.pop("action_id")
+            if operation == "preview":
+                project_id = values.pop("project_id", None)
+                if not isinstance(project_id, str) or not project_id.strip():
+                    raise WorkspaceError("project_id is required", "invalid_request")
+                return actions.preview_delivery(project_id, action_id)
             if operation == "show":
                 return {"ok": True, "action": actions.redact_action_for_read(actions.get(action_id))}
             if operation == "decide":

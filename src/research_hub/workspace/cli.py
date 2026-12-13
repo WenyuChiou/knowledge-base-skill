@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 import sys
@@ -10,11 +11,13 @@ from .core import SUPPORTED_ARCHETYPES, WorkspaceError
 from .service import WorkspaceService, call_workspace
 from .tasks import _LOCAL_HUMAN
 
+MAX_BATCH_BYTES = 2_100_000
+
 
 def add_workspace_parsers(subparsers):
     for resource, operations in {
         "project": (
-            "create", "demo", "list", "show", "paper-authority", "decision-preview",
+            "create", "demo", "list", "show", "bootstrap", "paper-authority", "decision-preview",
             "gates", "dependencies", "direction-review", "research-plan",
             "submission-readiness", "submission-waiver",
             "register", "record", "search", "discovery-check", "discovery-save", "discovery-replay",
@@ -100,12 +103,17 @@ def add_workspace_parsers(subparsers):
             if resource == "project" and operation == "search":
                 parser.add_argument("--query", required=True)
                 parser.add_argument("--limit", type=int, default=5)
+            if resource == "project" and operation == "bootstrap":
+                parser.add_argument("--topic", required=True, help="Research topic query for candidate literature retrieval")
+                parser.add_argument("--limit", type=int, default=8, help="Maximum candidate papers to retrieve (1..15, default: 8)")
+                parser.add_argument("--dry-run", action="store_true", help="Validate query and project without external search or writes")
             if resource == "task" and operation == "create":
                 parser.add_argument("--operation", required=True)
                 parser.add_argument("--mode", choices=["handoff", "connected"], default="handoff")
                 parser.add_argument("--instructions", default="")
                 parser.add_argument("--source-selection", help="Exact selected abstract range JSON (research profile only)")
                 parser.add_argument("--selected-source-ids", help="JSON array or comma-separated source record IDs for synthesize/frame scoping")
+                parser.add_argument("--skill", choices=["paper-summarize", "literature-triage-matrix"], default=None, help="Explicit skill target for synthesize handoff tasks")
             if resource == "task" and operation not in {"create", "list"}:
                 parser.add_argument("task_id")
             if resource == "action":
@@ -196,9 +204,28 @@ def add_workspace_parsers(subparsers):
                 parser.add_argument("--paths", nargs="*")
                 parser.add_argument("--min-width", type=int, default=900)
 
+    existing_source = getattr(subparsers, "_name_parser_map", {}).get("source")
+    if existing_source is not None:
+        source_children = next(
+            (action for action in existing_source._actions if isinstance(action, argparse._SubParsersAction)),
+            None,
+        )
+    else:
+        source_parent = subparsers.add_parser("source", help="Research workspace source batch operations")
+        source_children = source_parent.add_subparsers(dest="workspace_operation", required=True)
+    if source_children is not None:
+        for operation in ("curate-batch", "screen-batch"):
+            parser = source_children.add_parser(operation)
+            parser.add_argument("--root", required=True, help="Explicit local research workspace directory")
+            parser.add_argument("--project", required=True)
+            parser.add_argument("--file", required=True, help="JSON file with 1..50 items (array or {items, expected_revision})")
+            parser.add_argument("--expected-revision", default=None, help="Optional project revision digest")
+            parser.add_argument("--json", action="store_true")
+
 
 def dispatch_workspace(args) -> int:
-    resource, operation = args.command, args.workspace_operation
+    resource = args.command
+    operation = getattr(args, "workspace_operation", None) or getattr(args, "source_command", None)
     if resource == "task" and operation == "audit-batch":
         from .batch_audit import run
 
@@ -256,7 +283,9 @@ def dispatch_workspace(args) -> int:
                 values["data"] = parse_preview_array(args.data) if batch else parse_preview_data(args.data)
             else:
                 values["data"] = json.loads(args.data)
-        if getattr(args, "file", None):
+        if getattr(args, "skill", None) is not None:
+            values["skill"] = args.skill
+        if resource == "task" and operation == "import" and getattr(args, "file", None):
             raw = Path(args.file).read_text(encoding="utf-8")
             if len(raw) > 2_100_000:
                 raise WorkspaceError("Result file is too large")
@@ -380,6 +409,58 @@ def dispatch_workspace(args) -> int:
                     if val is not None:
                         values[key] = val
                 result = call_workspace(args.root, "project", "dependencies-add", values, proof=proof)
+        elif resource == "project" and operation == "bootstrap":
+            topic = getattr(args, "topic", None)
+            limit = getattr(args, "limit", 8)
+            if not isinstance(topic, str) or not topic.strip() or len(topic.strip()) > 500:
+                raise WorkspaceError("Bootstrap topic query must be 1 to 500 characters", "invalid_request")
+            if type(limit) is not int or not (1 <= limit <= 15):
+                raise WorkspaceError("Bootstrap limit must be an integer between 1 and 15", "invalid_request")
+            if getattr(args, "dry_run", False):
+                from .core import Workspace
+                Workspace(args.root).project(args.project)
+                result = {
+                    "ok": True,
+                    "dry_run": True,
+                    "project_id": args.project,
+                    "query": " ".join(topic.strip().split()),
+                    "limit": limit,
+                    "providers": ["openalex", "crossref"],
+                }
+            else:
+                result = call_workspace(
+                    args.root,
+                    "project",
+                    "bootstrap",
+                    {"project_id": args.project, "query": topic, "limit": limit},
+                    proof=proof,
+                )
+        elif resource == "source" and operation in {"curate-batch", "screen-batch"}:
+            batch_path = Path(args.file)
+            if batch_path.stat().st_size > MAX_BATCH_BYTES:
+                raise WorkspaceError("Batch file is too large", "invalid_request")
+            raw = batch_path.read_text(encoding="utf-8")
+            if len(raw.encode("utf-8")) > MAX_BATCH_BYTES:
+                raise WorkspaceError("Batch file is too large", "invalid_request")
+            loaded = json.loads(raw)
+            expected_rev = getattr(args, "expected_revision", None)
+            if isinstance(loaded, list):
+                batch_items = loaded
+            elif isinstance(loaded, dict):
+                extra = set(loaded) - {"items", "expected_revision"}
+                if extra:
+                    raise WorkspaceError(f"Unsupported batch JSON field(s): {', '.join(sorted(extra))}", "invalid_request")
+                batch_items = loaded.get("items")
+                if expected_rev is None:
+                    expected_rev = loaded.get("expected_revision")
+            else:
+                raise WorkspaceError("Batch file must be a JSON array or object with 'items'", "invalid_request")
+            if not isinstance(batch_items, list) or not (1 <= len(batch_items) <= 50):
+                raise WorkspaceError("items must be a list of 1 to 50 records", "invalid_request")
+            batch_payload = {"project_id": args.project, "items": batch_items}
+            if expected_rev is not None:
+                batch_payload["expected_revision"] = expected_rev
+            result = call_workspace(args.root, "project", operation, batch_payload, proof=proof)
         elif resource == "project" and operation == "direction-review":
             result = call_workspace(args.root, "project", "direction-review-check", values, proof=proof)
         elif resource == "project" and operation == "research-plan":

@@ -177,6 +177,8 @@ export interface Task {
   mode: "handoff" | "connected";
   status: string;
   action_hash: string;
+  input_hash?: string;
+  skill?: string;
   result?: unknown;
   request?: { research_draft?: { source_pack: DraftSourcePack } };
   error?: string;
@@ -212,6 +214,16 @@ export interface PriorRejectedAction {
   decided_at?: string;
   rationale?: string;
 }
+export interface DeliveryPreviewEntry {
+  name: string;
+  size: number;
+}
+export interface DeliveryPreviewResponse {
+  ok: true;
+  action_id: string;
+  entries: DeliveryPreviewEntry[];
+  total_entries: number;
+}
 export interface DeliveryAction {
   id: string;
   kind: "delivery_bundle";
@@ -224,7 +236,13 @@ export interface DeliveryAction {
     | "cancelled";
   action_hash: string;
   packet: unknown;
-  receipt?: { path: string; sha256: string; verified_at: string };
+  receipt?: {
+    path: string;
+    sha256: string;
+    verified_at: string;
+    entries?: DeliveryPreviewEntry[];
+    total_entries?: number;
+  };
   updated_at?: string;
   decided_at?: string;
   created_at?: string;
@@ -420,6 +438,18 @@ export interface SearchResult {
   title: string;
   locator?: string;
   doi?: string;
+  authors?: string[];
+  year?: string | number;
+  venue?: string;
+  journal?: string;
+  abstract?: string;
+  reading_scope?: string;
+}
+export interface HandoffTaskPayload {
+  operation: "synthesize" | "frame";
+  instructions: string;
+  selected_source_ids?: string[];
+  skill?: string;
 }
 
 export type DocxAuditMode =

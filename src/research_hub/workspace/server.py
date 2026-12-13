@@ -201,6 +201,12 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                     and segments[4] == "artifacts" and segments[6] == "text"):
                 return self._result(self.server._call("project", "preview_text",
                                                   {"project_id": segments[3], "artifact_id": segments[5]}))
+            if (len(segments) == 7 and segments[:3] == ["api", "v1", "projects"]
+                    and segments[4] == "actions" and segments[6] == "preview"):
+                if urlsplit(self.path).query:
+                    raise WorkspaceError("Action preview accepts no query parameters", "invalid_request")
+                return self._result(self.server._call("action", "preview",
+                    {"project_id": segments[3], "action_id": segments[5]}))
             if len(segments) == 5 and segments[:3] == ["api", "v1", "tasks"] and segments[4] == "preview":
                 return self._result(self.server._call("task", "preview", {"task_id": segments[3]}))
             if len(segments) == 4 and segments[:2] == ["api", "v1"]:
@@ -396,6 +402,15 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 resource, operation = "project", "create"
             elif parts == ["api", "v1", "workspace", "demo"]:
                 resource, operation = "project", "demo"
+            elif (len(parts) == 7 and parts[:3] == ["api", "v1", "projects"]
+                    and parts[4] == "dependencies" and parts[6] == "relink"):
+                extra = set(data) - {"dependency_id"}
+                if extra:
+                    raise WorkspaceError(f"Unsupported relink field(s): {', '.join(sorted(extra))}", "invalid_request")
+                if "dependency_id" in data and data["dependency_id"] != parts[5]:
+                    raise WorkspaceError("dependency_id does not match route", "invalid_request")
+                resource, operation = "project", "dependencies-relink"
+                data = {"project_id": parts[3], "dependency_id": parts[5]}
             elif len(parts) == 5 and parts[:2] == ["api", "v1"]:
                 if parts[2] == "projects":
                     data["project_id"] = parts[3]

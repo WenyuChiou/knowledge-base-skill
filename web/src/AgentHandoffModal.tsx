@@ -429,7 +429,12 @@ export function buildAgentHandoffPrompt({
   projectTitle?: string;
   locale: Locale;
   maxChars?: number;
-}): { operation: "synthesize" | "frame"; prompt: string; truncatedCount: number } {
+}): {
+  operation: "synthesize" | "frame";
+  skill?: string;
+  prompt: string;
+  truncatedCount: number;
+} {
   const pid = projectId || "<project-id>";
   const clusterSlug = (projectId || "selected-cluster").replace(/[^a-z0-9-]/gi, "-").toLowerCase();
   const fullTextCount = records.filter((r) => rawScope(r) === "full-text").length;
@@ -479,7 +484,7 @@ export function buildAgentHandoffPrompt({
         "2. Create or confirm the target cluster (`research-hub clusters new --query \"<topic>\" --slug <cluster-slug>`), prepare the ingest JSON, and run a **dry-run preview first**:",
         `   \`research-hub ingest --input <papers.json> --cluster ${clusterSlug} --dry-run\``,
         "3. Report the dry-run diff (adds / skips / categories / labels) and **wait for my explicit approval** before re-running without `--dry-run` to write to Zotero or Obsidian (if Obsidian v1.12+ official CLI or `obsidianmd/obsidian-skills` is enabled, use it after approval so Wikilinks and Obsidian Bases stay indexed).",
-        "4. After approval and ingest, refresh the read-only UI snapshot via `scripts/library_snapshot.py --vault <vault> --collection <cluster-slug> --output <snapshot.json>`.",
+        "4. After approval and ingest, inspect the updated workspace via `research-hub project show --root <workspace-root> --project " + pid + "` or MCP workspace tools.",
       ],
       notebooklmBrief: [
         "## Task: Prepare NotebookLM Bundle & Verify Brief",
@@ -493,8 +498,8 @@ export function buildAgentHandoffPrompt({
         "4. Check NotebookLM session health via `research-hub doctor`; after my approval, upload with `--create-if-missing`, generate the brief, and audit every citation with `notebooklm-brief-verifier`.",
       ],
       sevenSectionSummary: [
-        "## Task: Generate 7-Section Structured Summaries (`paper-summarize`)",
-        "1. Using each paper's true `reading_scope`, run `paper-summarize` to draft a 7-section structured summary with verbatim evidence quotes and `supported` / `inference` / `unknown` labels.",
+        "## Task: Generate Structured Summaries (`paper-summarize`)",
+        "1. Using each paper's true `reading_scope`, run `paper-summarize` to draft a structured summary (7-section format for empirical papers, or 5-section format—why, objective, core arguments/framework, conclusions, key points/limitations—for theoretical/conceptual papers) with verbatim evidence quotes and `supported` / `inference` / `unknown` labels.",
         "2. For `abstract` or `metadata` items, mark unstated methods/limitations honestly as `unknown`—never invent full-text claims.",
         `3. Write the authored summary envelope JSON (binding each target \`source_id\`) under the workspace root and import for human review via:`,
         `   \`research-hub project native-summary-import --root <workspace-root> --project ${pid} --path <relative-envelope.json>\``,
@@ -503,7 +508,7 @@ export function buildAgentHandoffPrompt({
         "## Task: Build Literature Triage Matrix & Research Gaps",
         "1. Run `literature-triage-matrix` over the filtered cohort below (question, method, dataset, limitations, reading scope, labels).",
         "2. Run `gap-to-topic` to assess evidence-grounded research gaps citing exact `source_id` entries (0 justified gaps is a valid outcome—do not force a quota or present `abstract-only` inferences as established conclusions).",
-        "3. Return the draft for human review before recording claims into the Research Hub evidence ledger.",
+        "3. Write the proposal output to `proposals/literature-matrix.md` (NEVER write to protected `.research/literature_matrix.md`) and return the draft for human review before recording claims into the Research Hub evidence ledger.",
       ],
       listHeading: "## Selected Sources",
       suffix: (omitted: number) =>
@@ -522,7 +527,7 @@ export function buildAgentHandoffPrompt({
         "2. 確認或建立目標群組（`research-hub clusters new --query \"<topic>\" --slug <cluster-slug>`），產出標準 ingest JSON 後**先執行 dry-run 預覽**：",
         `   \`research-hub ingest --input <papers.json> --cluster ${clusterSlug} --dry-run\``,
         "3. 將 dry-run 差異（新增／略過／標籤／分類）回報給我確認；**獲得明確核准後**才移除 `--dry-run` 寫入 Zotero 與 Obsidian Vault（若本機已啟用 Obsidian v1.12+ 官方 CLI 或 `obsidianmd/obsidian-skills`，亦可在核准後透過官方 CLI 更新索引與 Bases 檢視）。",
-        "4. 同步完成後，可協助執行 `scripts/library_snapshot.py --vault <vault> --collection <cluster-slug> --output <snapshot.json>` 更新唯讀快照。",
+        `4. 核准並同步完成後，可透過 \`research-hub project show --root <workspace-root> --project ${pid}\` 或 MCP 工作區工具檢視最新專案狀態。`,
       ],
       notebooklmBrief: [
         "## 任務目標：打包送進 NotebookLM 並驗證簡報",
@@ -536,8 +541,8 @@ export function buildAgentHandoffPrompt({
         "4. 檢查 NotebookLM 登入狀態（`research-hub doctor`）；經我確認後才加上 `--create-if-missing` 上傳並產生簡報，最後用 `notebooklm-brief-verifier` 核對每條引用。",
       ],
       sevenSectionSummary: [
-        "## 任務目標：精讀並產出 7 段結構化摘要（paper-summarize）",
-        "1. 依據每篇文獻的實際可讀範圍（`reading_scope`）使用 `paper-summarize` 產出 7 段結構化摘要（研究緣由／目的／方法／發現／結論／重點／限制），並附上原文引句與 `supported` / `inference` / `unknown` 標記。",
+        "## 任務目標：精讀並產出結構化摘要（paper-summarize）",
+        "1. 依據每篇文獻的實際可讀範圍（`reading_scope`）使用 `paper-summarize` 產出結構化摘要（實證論文採用 7 段式；理論／概念論文可採用 5 段式：研究緣由／目的／核心論點與理論架構／結論／重點與限制），並附上原文引句與 `supported` / `inference` / `unknown` 標記。",
         "2. 若文獻僅為 `abstract` 或 `metadata`，未提及的方法／限制必須誠實標記為 `unknown`，不可腦補。",
         `3. 產出符合規格的摘要封包 JSON（內含對應 \`source_id\`）後，透過以下指令匯入 Research Hub 供我人工審閱：`,
         `   \`research-hub project native-summary-import --root <workspace-root> --project ${pid} --path <relative-envelope.json>\``,
@@ -546,7 +551,7 @@ export function buildAgentHandoffPrompt({
         "## 任務目標：建立文獻比較矩陣並找出研究缺口",
         "1. 針對下列已篩選的文獻群組，使用 `literature-triage-matrix` 建立比較表（研究問題、方法、資料集、關鍵限制、閱讀範圍、標籤）。",
         "2. 使用 `gap-to-topic` 檢驗並歸納有證據支撐的研究缺口（標明支撐文獻 `source_id` 與證據限制；若現有證據顯示無缺口，0 個亦屬有效結論，切勿硬湊數量或將 `abstract-only` 推論寫成已驗證定論）。",
-        "3. 產出結果後交由我在 Research Hub 審查與納入研究問題／證據台帳。",
+        "3. 請將矩陣草稿輸出至 `proposals/literature-matrix.md`（切勿寫入受保護的 `.research/literature_matrix.md`），再交由我在 Research Hub 審查與納入研究問題／證據台帳。",
       ],
       listHeading: "## 文獻清單",
       suffix: (omitted: number) =>
@@ -565,7 +570,7 @@ export function buildAgentHandoffPrompt({
         "2. 确认或创建目标分组（`research-hub clusters new --query \"<topic>\" --slug <cluster-slug>`），生成标准 ingest JSON 后**先执行 dry-run 预览**：",
         `   \`research-hub ingest --input <papers.json> --cluster ${clusterSlug} --dry-run\``,
         "3. 将 dry-run 差异（新增／跳过／标签／分类）向我汇报确认；**获得明确批准后**再移除 `--dry-run` 写入 Zotero 与 Obsidian Vault（若本地已启用 Obsidian v1.12+ 官方 CLI 或 `obsidianmd/obsidian-skills`，也可在批准后通过官方 CLI 更新索引与 Bases 视图）。",
-        "4. 同步完成后，可协助执行 `scripts/library_snapshot.py --vault <vault> --collection <cluster-slug> --output <snapshot.json>` 更新只读快照。",
+        `4. 批准并同步完成后，可通过 \`research-hub project show --root <workspace-root> --project ${pid}\` 或 MCP 工作区工具查看最新项目状态。`,
       ],
       notebooklmBrief: [
         "## 任务目标：打包送入 NotebookLM 并核验简报",
@@ -579,8 +584,8 @@ export function buildAgentHandoffPrompt({
         "4. 检查 NotebookLM 登录状态（`research-hub doctor`）；经我确认后再添加 `--create-if-missing` 上传并生成简报，最后用 `notebooklm-brief-verifier` 核对每条引文。",
       ],
       sevenSectionSummary: [
-        "## 任务目标：精读并生成 7 段结构化摘要（paper-summarize）",
-        "1. 依据每篇文献的实际可读范围（`reading_scope`）使用 `paper-summarize` 生成 7 段结构化摘要（研究缘由／目的／方法／发现／结论／要点／局限），并附上原文引句与 `supported` / `inference` / `unknown` 标记。",
+        "## 任务目标：精读并生成结构化摘要（paper-summarize）",
+        "1. 依据每篇文献的实际可读范围（`reading_scope`）使用 `paper-summarize` 生成结构化摘要（实证论文采用 7 段式；理论／概念论文可采用 5 段式：研究缘由／目的／核心论点与理论框架／结论／要点与局限），并附上原文引句与 `supported` / `inference` / `unknown` 标记。",
         "2. 若文献仅为 `abstract` 或 `metadata`，未提及的方法／局限必须如实标记为 `unknown`，切勿臆测补全。",
         `3. 生成符合规范的摘要封包 JSON（内含对应 \`source_id\`）后，通过以下指令导入 Research Hub 供我人工审阅：`,
         `   \`research-hub project native-summary-import --root <workspace-root> --project ${pid} --path <relative-envelope.json>\``,
@@ -589,7 +594,7 @@ export function buildAgentHandoffPrompt({
         "## 任务目标：构建文献筛选矩阵并识别研究缺口",
         "1. 针对下列已筛选的文献队列，使用 `literature-triage-matrix` 构建对比表（研究问题、方法、数据集、关键局限、阅读范围、标签）。",
         "2. 使用 `gap-to-topic` 检验并归纳有证据支撑的研究缺口（标明支撑文献 `source_id` 与证据局限；若现有证据显示无缺口，0 个亦属有效结论，切勿硬凑数量或将 `abstract-only` 推论写成已验证定论）。",
-        "3. 输出草稿后交由我在 Research Hub 审阅并纳入研究问题／证据台账。",
+        "3. 请将矩阵草稿输出至 `proposals/literature-matrix.md`（切勿写入受保护的 `.research/literature_matrix.md`），再交由我在 Research Hub 审阅并纳入研究问题／证据台账。",
       ],
       listHeading: "## 文献清单",
       suffix: (omitted: number) =>
@@ -600,6 +605,7 @@ export function buildAgentHandoffPrompt({
   const header = promptCopy.header;
   let instructions: string[];
   let operation: "synthesize" | "frame" = "synthesize";
+  let skill: string | undefined;
 
   if (preset === "zotero-obsidian") {
     instructions = promptCopy.zoteroObsidian;
@@ -607,8 +613,10 @@ export function buildAgentHandoffPrompt({
     instructions = promptCopy.notebooklmBrief;
   } else if (preset === "seven-section-summary") {
     instructions = promptCopy.sevenSectionSummary;
+    skill = "paper-summarize";
   } else {
-    operation = "frame";
+    operation = "synthesize";
+    skill = "literature-triage-matrix";
     instructions = promptCopy.triageGap;
   }
 
@@ -618,6 +626,7 @@ export function buildAgentHandoffPrompt({
   if (maxChars === undefined) {
     return {
       operation,
+      ...(skill ? { skill } : {}),
       prompt: [prefix, ...paperLines].join("\n"),
       truncatedCount: 0,
     };
@@ -625,7 +634,12 @@ export function buildAgentHandoffPrompt({
 
   const fullText = [prefix, ...paperLines].join("\n");
   if (fullText.length <= maxChars) {
-    return { operation, prompt: fullText, truncatedCount: 0 };
+    return {
+      operation,
+      ...(skill ? { skill } : {}),
+      prompt: fullText,
+      truncatedCount: 0,
+    };
   }
 
   const reserve = 220;
@@ -640,7 +654,12 @@ export function buildAgentHandoffPrompt({
   const omitted = paperLines.length - kept.length;
   const suffix = promptCopy.suffix(omitted);
   const bounded = ([prefix, ...kept].join("\n") + suffix).slice(0, maxChars);
-  return { operation, prompt: bounded, truncatedCount: omitted };
+  return {
+    operation,
+    ...(skill ? { skill } : {}),
+    prompt: bounded,
+    truncatedCount: omitted,
+  };
 }
 
 function downloadTextFile(filename: string, content: string, mime: string) {
@@ -699,6 +718,7 @@ export function AgentHandoffModal({
     operation: "synthesize" | "frame";
     instructions: string;
     selected_source_ids?: string[];
+    skill?: string;
   }) => Promise<HandoffTaskResult>;
   onNavigateReview?: (taskId?: string) => void;
   onOpenSetup?: () => void;
@@ -891,6 +911,7 @@ export function AgentHandoffModal({
         operation: generated.operation,
         instructions,
         selected_source_ids: workspaceSourceIds,
+        ...(generated.skill ? { skill: generated.skill } : {}),
       });
       setCreatedTaskId(created.id);
       setStatusNote({ tone: "good", text: t("handoffTaskCreated") });

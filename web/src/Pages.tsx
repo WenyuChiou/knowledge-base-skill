@@ -16,11 +16,13 @@ import {
   api,
   getProjectDependencies,
   removeProjectDependency,
+  safeSourceUrl,
   segment,
 } from "./api";
 import {
   Disclosure,
   EmptyState,
+  ErrorMessage,
   InspectJson,
   MutationForm,
   Panel,
@@ -114,6 +116,589 @@ export interface PagesProps {
   } | null;
 }
 const textValue = (value: unknown) => String(value ?? "");
+
+export interface ParsedBibtexSource {
+  kind: "bibtex";
+  title: string;
+  authors: string;
+  year: string;
+  venue: string;
+  doi: string;
+  locator: string;
+  abstract: string;
+}
+
+export interface ParsedDoiQuickPaste {
+  kind: "doi";
+  doi: string;
+  locator: string;
+}
+
+export type QuickPasteResult = ParsedBibtexSource | ParsedDoiQuickPaste;
+
+function cleanBibtexValue(raw: string): string {
+  return raw
+    .replace(/\\([{}"'])/g, "$1")
+    .replace(/[{}]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function countChar(text: string, ch: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === ch) count++;
+  }
+  return count;
+}
+
+function unwrapOuterPair(text: string, open: string, close: string): string {
+  if (!text.startsWith(open) || !text.endsWith(close)) return text;
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === open) depth++;
+    else if (text[i] === close) depth--;
+    if (depth === 0) {
+      return i === text.length - 1 ? text.slice(1, -1).trim() : text;
+    }
+  }
+  return text;
+}
+
+function normalizeBareDoi(raw: string): string {
+  let doi = raw.trim().replace(/[.,;]+$/, "").trim();
+  while (
+    (doi.startsWith("(") && doi.endsWith(")")) ||
+    (doi.startsWith("[") && doi.endsWith("]"))
+  ) {
+    const next =
+      doi.startsWith("(") ? unwrapOuterPair(doi, "(", ")") : unwrapOuterPair(doi, "[", "]");
+    if (next === doi) break;
+    doi = next;
+  }
+  doi = doi
+    .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "")
+    .replace(/^doi:\s*/i, "")
+    .trim();
+  while (doi) {
+    const trimmed = doi.replace(/[.,;]+$/, "").trimEnd();
+    if (trimmed !== doi) {
+      doi = trimmed;
+      continue;
+    }
+    if (doi.endsWith(")") && countChar(doi, ")") > countChar(doi, "(")) {
+      doi = doi.slice(0, -1).trimEnd();
+      continue;
+    }
+    if (doi.endsWith("]") && countChar(doi, "]") > countChar(doi, "[")) {
+      doi = doi.slice(0, -1).trimEnd();
+      continue;
+    }
+    break;
+  }
+  return doi;
+}
+
+export function parseQuickPasteInput(rawInput: string): QuickPasteResult | null {
+  const input = rawInput.trim();
+  if (!input) return null;
+
+  const bibMatch = input.match(/^@([a-zA-Z]+)\s*([{(])/);
+  if (bibMatch) {
+    const openChar = bibMatch[2];
+    const closeChar = openChar === "{" ? "}" : ")";
+    const startIdx = bibMatch[0].length;
+    const fields: Record<string, string> = {};
+    let i = startIdx;
+    let depth = 0;
+    while (i < input.length) {
+      const ch = input[i];
+      if (ch === "{") depth++;
+      else if (ch === "}") depth = Math.max(0, depth - 1);
+      else if (ch === "," && depth === 0) {
+        i++;
+        break;
+      }
+      i++;
+    }
+
+    while (i < input.length) {
+      while (i < input.length && /[\s,]/.test(input[i])) i++;
+      if (i >= input.length || input[i] === closeChar) break;
+
+      const nameStart = i;
+      while (i < input.length && /[a-zA-Z0-9_-]/.test(input[i])) i++;
+      const fieldName = input.slice(nameStart, i).toLowerCase();
+      while (i < input.length && /\s/.test(input[i])) i++;
+      if (!fieldName || input[i] !== "=") {
+        while (i < input.length && input[i] !== "," && input[i] !== closeChar) i++;
+        continue;
+      }
+      i++;
+      while (i < input.length && /\s/.test(input[i])) i++;
+
+      let value = "";
+      if (input[i] === "{") {
+        const valStart = i + 1;
+        i++;
+        let braceDepth = 1;
+        while (i < input.length && braceDepth > 0) {
+          if (input[i] === "\\" && i + 1 < input.length) {
+            i += 2;
+            continue;
+          }
+          if (input[i] === "{") braceDepth++;
+          else if (input[i] === "}") braceDepth--;
+          i++;
+        }
+        value = input.slice(valStart, braceDepth === 0 ? i - 1 : i);
+      } else if (input[i] === '"') {
+        i++;
+        const valStart = i;
+        let braceDepth = 0;
+        while (i < input.length) {
+          if (input[i] === "\\" && i + 1 < input.length) {
+            i += 2;
+            continue;
+          }
+          if (input[i] === "{") braceDepth++;
+          else if (input[i] === "}") braceDepth = Math.max(0, braceDepth - 1);
+          else if (input[i] === '"' && braceDepth === 0) break;
+          i++;
+        }
+        value = input.slice(valStart, i);
+        if (input[i] === '"') i++;
+      } else {
+        const valStart = i;
+        while (i < input.length && input[i] !== "," && input[i] !== closeChar) i++;
+        value = input.slice(valStart, i);
+      }
+
+      if (fieldName) {
+        fields[fieldName] = value.trim();
+      }
+      while (i < input.length && input[i] !== "," && input[i] !== closeChar) i++;
+      if (input[i] === ",") i++;
+    }
+
+    const doi = fields.doi ? normalizeBareDoi(cleanBibtexValue(fields.doi)) : "";
+    const rawUrl = fields.url ? cleanBibtexValue(fields.url) : "";
+    const url = rawUrl && safeSourceUrl(rawUrl) ? rawUrl : "";
+    const rawAuthor = fields.author ? cleanBibtexValue(fields.author) : "";
+    const authors = rawAuthor
+      ? rawAuthor
+          .split(/\s+and\s+/i)
+          .map((a) => a.trim())
+          .filter(Boolean)
+          .join("; ")
+      : "";
+    const yearMatch = (fields.year ?? "").match(/\b(\d{4})\b/);
+    return {
+      kind: "bibtex",
+      title: fields.title ? cleanBibtexValue(fields.title) : "",
+      authors,
+      year: yearMatch ? yearMatch[1] : "",
+      venue: cleanBibtexValue(fields.journal || fields.booktitle || fields.publisher || ""),
+      doi,
+      locator: url || (doi ? `https://doi.org/${doi}` : ""),
+      abstract: fields.abstract ? cleanBibtexValue(fields.abstract) : "",
+    };
+  }
+
+  const candidateDoi = normalizeBareDoi(input);
+  if (/^10\.\d{4,9}\/\S+$/.test(candidateDoi)) {
+    return {
+      kind: "doi",
+      doi: candidateDoi,
+      locator: `https://doi.org/${candidateDoi}`,
+    };
+  }
+
+  return null;
+}
+
+function parseSourceListInput(raw: string, preferSemicolon = false): string[] {
+  const delimiter = preferSemicolon || /[;；\n]/.test(raw) ? /[;；\n]+/ : /[,，]+/;
+  return raw
+    .split(delimiter)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function parseTagsListInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,，;；\n]+/)) {
+    const cleaned = part.trim().replace(/^#+/, "").trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLocaleLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
+function normalizeReadingScopeOption(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const key = raw.trim().toLowerCase();
+  if (key === "full-text" || key === "fulltext") return "full-text";
+  if (key === "abstract" || key === "abstract-only" || key === "abstract_only") return "abstract";
+  if (key === "metadata" || key === "metadata-only" || key === "metadata_only") return "metadata";
+  return "";
+}
+
+function normalizeCanonicalScope(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  const key = trimmed.toLowerCase();
+  if (key === "abstract_only") return "abstract-only";
+  if (key === "metadata_only") return "metadata-only";
+  if (key === "fulltext") return "full-text";
+  return trimmed;
+}
+
+function ManualAddSourceForm({
+  projectId,
+  t,
+  onSave,
+}: {
+  projectId: string;
+  t: Translate;
+  onSave: (data: Record<string, unknown>) => Promise<void>;
+}) {
+  const [quickPaste, setQuickPaste] = useState("");
+  const [quickPasteNote, setQuickPasteNote] = useState<{
+    tone: "neutral" | "error";
+    text: string;
+  } | null>(null);
+  const [lookupBusy, setLookupBusy] = useState(false);
+
+  const [title, setTitle] = useState("");
+  const [locator, setLocator] = useState("");
+  const [doi, setDoi] = useState("");
+  const [readingScope, setReadingScope] = useState("");
+  const [category, setCategory] = useState("");
+  const [tags, setTags] = useState("");
+  const [year, setYear] = useState("");
+  const [authors, setAuthors] = useState("");
+  const [venue, setVenue] = useState("");
+  const [relevance, setRelevance] = useState("");
+  const [abstractText, setAbstractText] = useState("");
+  const [summary, setSummary] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [savedNote, setSavedNote] = useState(false);
+
+  async function handleQuickPasteApply() {
+    const parsed = parseQuickPasteInput(quickPaste);
+    setQuickPasteNote(null);
+    if (!parsed) {
+      setQuickPasteNote({ tone: "error", text: t("quickPasteInvalid") });
+      return;
+    }
+    if (parsed.kind === "bibtex") {
+      setTitle(parsed.title);
+      setLocator(parsed.locator);
+      setDoi(parsed.doi);
+      setYear(parsed.year);
+      setAuthors(parsed.authors);
+      setVenue(parsed.venue);
+      setAbstractText(parsed.abstract);
+      setReadingScope(parsed.abstract ? "abstract" : "metadata");
+      return;
+    }
+
+    setTitle("");
+    setDoi(parsed.doi);
+    setLocator(parsed.locator);
+    setAuthors("");
+    setYear("");
+    setVenue("");
+    setAbstractText("");
+    setReadingScope("metadata");
+    setLookupBusy(true);
+    try {
+      const value = await api<{
+        ok: true;
+        results: SearchResult[];
+      }>(`/projects/${segment(projectId)}/search`, {
+        query: parsed.doi,
+        limit: 5,
+      });
+      const normDoi = parsed.doi.toLowerCase();
+      const match = value.results.find(
+        (item) => normalizeBareDoi(item.doi ?? "").toLowerCase() === normDoi,
+      );
+      if (!match) {
+        setQuickPasteNote({ tone: "neutral", text: t("quickPasteLookupEmpty") });
+        return;
+      }
+      setTitle(match.title || "");
+      setLocator(match.locator || parsed.locator);
+      setDoi(match.doi ? normalizeBareDoi(match.doi) : parsed.doi);
+      setAuthors(
+        Array.isArray(match.authors) && match.authors.length > 0
+          ? match.authors.join("; ")
+          : "",
+      );
+      setYear(
+        match.year !== undefined && match.year !== null && String(match.year).trim()
+          ? String(match.year).trim()
+          : "",
+      );
+      setVenue((match.venue ?? match.journal ?? "").trim());
+      const abs = typeof match.abstract === "string" ? match.abstract.trim() : "";
+      setAbstractText(abs);
+      const normScope = normalizeReadingScopeOption(match.reading_scope);
+      setReadingScope(abs ? (normScope || "abstract") : (normScope || "metadata"));
+    } catch (failure) {
+      setQuickPasteNote({
+        tone: "error",
+        text: failure instanceof Error ? failure.message : String(failure),
+      });
+    } finally {
+      setLookupBusy(false);
+    }
+  }
+
+  return (
+    <form
+      className="record-form"
+      aria-busy={busy || lookupBusy}
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        setBusy(true);
+        setError(null);
+        setSavedNote(false);
+        try {
+          const payload: Record<string, unknown> = {
+            title: title.trim(),
+            locator: locator.trim(),
+            identity_status: "unverified",
+          };
+          if (doi.trim()) payload.doi = doi.trim();
+          if (category.trim()) payload.category = category.trim();
+          const parsedTags = parseTagsListInput(tags);
+          if (parsedTags.length) payload.tags = parsedTags;
+          if (year.trim()) payload.year = year.trim();
+          const parsedAuthors = parseSourceListInput(authors, true);
+          if (parsedAuthors.length) payload.authors = parsedAuthors;
+          if (venue.trim()) payload.venue = venue.trim();
+          if (relevance.trim()) payload.relevance = relevance.trim();
+          if (abstractText.trim()) payload.abstract = abstractText.trim();
+          if (summary.trim()) payload.summary = summary.trim();
+          if (readingScope.trim()) payload.reading_scope = readingScope.trim();
+          await onSave(payload);
+          setQuickPaste("");
+          setQuickPasteNote(null);
+          setTitle("");
+          setLocator("");
+          setDoi("");
+          setReadingScope("");
+          setCategory("");
+          setTags("");
+          setYear("");
+          setAuthors("");
+          setVenue("");
+          setRelevance("");
+          setAbstractText("");
+          setSummary("");
+          setSavedNote(true);
+        } catch (failure) {
+          setError(failure);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <div className="quick-paste-box">
+        <div className="field field-wide">
+          <label htmlFor={`quick-paste-${projectId}`}>{t("quickPasteLabel")}</label>
+          <textarea
+            id={`quick-paste-${projectId}`}
+            rows={2}
+            value={quickPaste}
+            placeholder={t("quickPastePlaceholder")}
+            disabled={busy || lookupBusy}
+            onChange={(e) => setQuickPaste(e.target.value)}
+          />
+        </div>
+        <div className="button-row">
+          <button
+            type="button"
+            className="button secondary small"
+            disabled={busy || lookupBusy || !quickPaste.trim()}
+            onClick={() => void handleQuickPasteApply()}
+          >
+            {lookupBusy ? t("quickPasteLookingUp") : t("quickPasteApply")}
+          </button>
+        </div>
+        {quickPasteNote && (
+          <p
+            role={quickPasteNote.tone === "error" ? "alert" : "status"}
+            className={quickPasteNote.tone === "error" ? "small bad-text" : "small muted"}
+          >
+            {quickPasteNote.text}
+          </p>
+        )}
+      </div>
+      <fieldset disabled={busy || lookupBusy}>
+        <div className="form-grid">
+          <div className="field">
+            <label htmlFor={`add-source-title-${projectId}`}>
+              {t("title")} <span aria-hidden="true" className="required-dot"> ·</span>
+            </label>
+            <input
+              id={`add-source-title-${projectId}`}
+              name="title"
+              required
+              maxLength={2000}
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor={`add-source-locator-${projectId}`}>
+              {t("locator")} <span aria-hidden="true" className="required-dot"> ·</span>
+            </label>
+            <input
+              id={`add-source-locator-${projectId}`}
+              name="locator"
+              required
+              maxLength={2000}
+              value={locator}
+              onChange={(e) => setLocator(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor={`add-source-doi-${projectId}`}>{t("doi")}</label>
+            <input
+              id={`add-source-doi-${projectId}`}
+              name="doi"
+              maxLength={2000}
+              value={doi}
+              onChange={(e) => setDoi(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor={`add-source-scope-${projectId}`}>{t("catalogDeclareScope")}</label>
+            <select
+              id={`add-source-scope-${projectId}`}
+              name="reading_scope"
+              value={readingScope}
+              onChange={(e) => setReadingScope(e.target.value)}
+            >
+              <option value="">{t("catalogUnknownScope")}</option>
+              <option value="full-text">{t("catalogFullTextDeclared")}</option>
+              <option value="abstract">{t("catalogAbstractOnly")}</option>
+              <option value="metadata">{t("catalogMetadataOnly")}</option>
+            </select>
+          </div>
+          <div className="field">
+            <label htmlFor={`add-source-category-${projectId}`}>{t("catalogCategory")}</label>
+            <input
+              id={`add-source-category-${projectId}`}
+              name="category"
+              maxLength={2000}
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
+            />
+            <small>{t("catalogMetaCategoryHint")}</small>
+          </div>
+          <div className="field">
+            <label htmlFor={`add-source-tags-${projectId}`}>{t("catalogMetaTags")}</label>
+            <input
+              id={`add-source-tags-${projectId}`}
+              name="tags"
+              maxLength={2000}
+              value={tags}
+              onChange={(e) => setTags(e.target.value)}
+            />
+            <small>{t("catalogMetaTagsHint")}</small>
+          </div>
+          <div className="field">
+            <label htmlFor={`add-source-year-${projectId}`}>{t("catalogYear")}</label>
+            <input
+              id={`add-source-year-${projectId}`}
+              name="year"
+              pattern="[0-9]{4}"
+              maxLength={2000}
+              value={year}
+              onChange={(e) => setYear(e.target.value)}
+            />
+            <small>{t("catalogMetaYearHint")}</small>
+          </div>
+          <div className="field">
+            <label htmlFor={`add-source-authors-${projectId}`}>{t("catalogMetaAuthors")}</label>
+            <input
+              id={`add-source-authors-${projectId}`}
+              name="authors"
+              maxLength={2000}
+              value={authors}
+              onChange={(e) => setAuthors(e.target.value)}
+            />
+            <small>{t("catalogMetaAuthorsHint")}</small>
+          </div>
+          <div className="field">
+            <label htmlFor={`add-source-venue-${projectId}`}>{t("catalogMetaVenue")}</label>
+            <input
+              id={`add-source-venue-${projectId}`}
+              name="venue"
+              maxLength={2000}
+              value={venue}
+              onChange={(e) => setVenue(e.target.value)}
+            />
+          </div>
+          <div className="field field-wide">
+            <label htmlFor={`add-source-relevance-${projectId}`}>{t("catalogRelevance")}</label>
+            <textarea
+              id={`add-source-relevance-${projectId}`}
+              name="relevance"
+              rows={2}
+              maxLength={40000}
+              value={relevance}
+              onChange={(e) => setRelevance(e.target.value)}
+            />
+          </div>
+          <div className="field field-wide">
+            <label htmlFor={`add-source-abstract-${projectId}`}>{t("librarySavedAbstract")}</label>
+            <textarea
+              id={`add-source-abstract-${projectId}`}
+              name="abstract"
+              rows={3}
+              maxLength={40000}
+              value={abstractText}
+              onChange={(e) => setAbstractText(e.target.value)}
+            />
+          </div>
+          <div className="field field-wide">
+            <label htmlFor={`add-source-summary-${projectId}`}>{t("catalogMetaSummary")}</label>
+            <textarea
+              id={`add-source-summary-${projectId}`}
+              name="summary"
+              rows={3}
+              maxLength={40000}
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+            />
+          </div>
+        </div>
+        <button className="button primary" type="submit">
+          {busy ? t("saving") : t("addSource")}
+        </button>
+      </fieldset>
+      {error !== null && <ErrorMessage error={error} t={t} />}
+      {savedNote && (
+        <p role="status" className="saved-note">
+          ✓ {t("saved")}
+        </p>
+      )}
+    </form>
+  );
+}
 
 export function ProjectPages({
   discoveryArtifact = null,
@@ -402,17 +987,25 @@ export function ProjectPages({
       label: t(labels?.[index] ?? (name as MessageKey)),
       textarea: true,
     }));
-  async function saveRecord(kind: string, data: Record<string, unknown>) {
-    await api(`/projects/${segment(detail.project.id)}/records`, {
-      kind,
-      data,
-    });
+  async function saveRecord(
+    kind: string,
+    data: Record<string, unknown>,
+  ): Promise<ResearchRecord | undefined> {
+    const res = await api<{ ok: true; record?: ResearchRecord }>(
+      `/projects/${segment(detail.project.id)}/records`,
+      {
+        kind,
+        data,
+      },
+    );
     await onSaved(t("saved"));
+    return res?.record;
   }
   async function createHandoffTask(payload: {
     operation: "synthesize" | "frame";
     instructions: string;
     selected_source_ids?: string[];
+    skill?: string;
   }) {
     const body: Record<string, unknown> = {
       operation: payload.operation,
@@ -421,6 +1014,9 @@ export function ProjectPages({
     };
     if (payload.selected_source_ids?.length) {
       body.selected_source_ids = payload.selected_source_ids;
+    }
+    if (payload.skill) {
+      body.skill = payload.skill;
     }
     const response = await api<{ ok: true; task: Task }>(
       `/projects/${segment(detail.project.id)}/tasks`,
@@ -439,9 +1035,9 @@ export function ProjectPages({
       t={t}
       fields={fields}
       submit={t(submit)}
-      onSubmit={async (data) =>
-        saveRecord(kind, { ...Object.fromEntries(data), ...extra })
-      }
+      onSubmit={async (data) => {
+        await saveRecord(kind, { ...Object.fromEntries(data), ...extra });
+      }}
     />
   );
   function recordList(
@@ -906,9 +1502,19 @@ export function ProjectPages({
           pageSuspended={page !== "literature"}
           onWorkingSummarySaved={() => onSaved(t("workingSummarySaved"))}
           observationRead={{projectId:detail.project.id, artifacts:detail.artifacts, active:page === "literature", revision:observationRevision}}
-          onScreen={(sourceId, decision, rationale) => saveRecord("screening", {source_id:sourceId, decision, rationale})}
-          onCurate={(sourceId, curation) => saveRecord("source_curation", {source_id:sourceId, ...curation})}
-          onAddSource={(source) => saveRecord("source", {...source, identity_status: "unverified"})}
+          onScreen={async (sourceId, decision, rationale) => {
+            await saveRecord("screening", {source_id:sourceId, decision, rationale});
+          }}
+          onCurate={async (sourceId, curation) => {
+            await saveRecord("source_curation", {source_id:sourceId, ...curation});
+          }}
+          onAddSource={async (source) => {
+            const created = await saveRecord("source", {
+              ...source,
+              identity_status: "unverified",
+            });
+            if (created) openLiteratureSource(created);
+          }}
           onCreateHandoffTask={createHandoffTask}
           onNavigateReview={(taskId) => navigate("review", taskId ? `review-task-${taskId}` : undefined)}
           onOpenSetup={onOpenSetup}
@@ -950,7 +1556,7 @@ export function ProjectPages({
                 warnings: string[];
               }>(`/projects/${segment(detail.project.id)}/search`, {
                 query: data.get("query"),
-                limit: 5,
+                limit: 10,
               });
               setResults(value.results);
               setAddedSearchIds([]);
@@ -998,15 +1604,47 @@ export function ProjectPages({
                         fields={[]}
                         submit={t("addSource")}
                         onSubmit={async () => {
-                          await saveRecord("source", {
+                          const sourceData: Record<string, unknown> = {
                             title: result.title,
                             locator: result.locator ?? "",
                             doi: result.doi ?? "",
                             identity_status: "unverified",
-                          });
+                          };
+                          if (Array.isArray(result.authors) && result.authors.length > 0) {
+                            sourceData.authors = result.authors;
+                          }
+                          if (
+                            result.year !== undefined &&
+                            result.year !== null &&
+                            String(result.year).trim()
+                          ) {
+                            sourceData.year = String(result.year).trim();
+                          }
+                          const resolvedVenue = (result.venue ?? result.journal ?? "").trim();
+                          if (resolvedVenue) {
+                            sourceData.venue = resolvedVenue;
+                          }
+                          if (typeof result.journal === "string" && result.journal.trim()) {
+                            sourceData.journal = result.journal.trim();
+                          }
+                          if (typeof result.abstract === "string" && result.abstract.trim()) {
+                            sourceData.abstract = result.abstract.trim();
+                          }
+                          if (
+                            typeof result.reading_scope === "string" &&
+                            result.reading_scope.trim()
+                          ) {
+                            sourceData.reading_scope = normalizeCanonicalScope(result.reading_scope);
+                          } else if (sourceData.abstract) {
+                            sourceData.reading_scope = "abstract-only";
+                          }
+                          const created = await saveRecord("source", sourceData);
                           setAddedSearchIds((prev) =>
                             prev.includes(result.source_id) ? prev : [...prev, result.source_id],
                           );
+                          if (created) {
+                            openLiteratureSource(created);
+                          }
                         }}
                       />
                     )}
@@ -1146,23 +1784,14 @@ export function ProjectPages({
               </>
             ))}
             <Disclosure title={t("addSource")}>
-              {genericForm(
-                "source",
-                [
-                  { name: "title", label: t("title") },
-                  { name: "locator", label: t("locator") },
-                  { name: "doi", label: t("doi"), required: false },
-                  { name: "category", label: t("catalogCategory"), hint: t("catalogMetaCategoryHint"), required: false },
-                  { name: "tags", label: t("catalogMetaTags"), hint: t("catalogMetaTagsHint"), required: false },
-                  { name: "year", label: t("catalogYear"), hint: t("catalogMetaYearHint"), pattern: "[0-9]{4}", required: false },
-                  { name: "authors", label: t("catalogMetaAuthors"), hint: t("catalogMetaAuthorsHint"), required: false },
-                  { name: "venue", label: t("catalogMetaVenue"), required: false },
-                  { name: "relevance", label: t("catalogRelevance"), textarea: true, required: false },
-                  { name: "summary", label: t("catalogMetaSummary"), textarea: true, required: false },
-                ],
-                "addSource",
-                { identity_status: "unverified" },
-              )}
+              <ManualAddSourceForm
+                projectId={detail.project.id}
+                t={t}
+                onSave={async (data) => {
+                  const created = await saveRecord("source", data);
+                  if (created) openLiteratureSource(created);
+                }}
+              />
             </Disclosure>
           </Panel>
         </div>
@@ -1233,9 +1862,9 @@ export function ProjectPages({
                   },
                   { name: "rationale", label: t("rationale"), textarea: true },
                 ]}
-                onSubmit={async (data) =>
-                  saveRecord("screening", Object.fromEntries(data))
-                }
+                onSubmit={async (data) => {
+                  await saveRecord("screening", Object.fromEntries(data));
+                }}
               />
             </Disclosure>
         </Panel>
@@ -1455,13 +2084,13 @@ export function ProjectPages({
                         textarea: true,
                       },
                     ]}
-                    onSubmit={async (data) =>
-                      saveRecord("claim", {
+                    onSubmit={async (data) => {
+                      await saveRecord("claim", {
                         text: data.get("text"),
                         source_ids: data.getAll("source_ids"),
                         uncertainty: data.get("uncertainty"),
-                      })
-                    }
+                      });
+                    }}
                   >
                     <div className="field field-wide">
                       <span className="evidence-picker-label">{t("sourceIds")}</span>
@@ -1631,9 +2260,47 @@ export function ProjectPages({
                               </span>
                               <span className="p1-dep-actions">
                                 {isStale && (
-                                  <span className="badge stale-amber">
-                                    {t("dependenciesStaleNode")}
-                                  </span>
+                                  <>
+                                    <span className="badge stale-amber">
+                                      {t("dependenciesStaleNode")}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="button secondary small"
+                                      disabled={depBusy}
+                                      onClick={async () => {
+                                        setDepError(null);
+                                        setDepBusy(true);
+                                        try {
+                                          const res = await api<{
+                                            ok: true;
+                                            dependency?: import("./types").ArtifactDependency;
+                                            dependencies?: import("./types").ArtifactDependency[];
+                                          }>(
+                                            `/projects/${segment(detail.project.id)}/dependencies/${segment(dep.id)}/relink`,
+                                            {},
+                                          );
+                                          if (Array.isArray(res?.dependencies)) {
+                                            setDependencies(res.dependencies);
+                                          } else if (res?.dependency) {
+                                            const updated = res.dependency;
+                                            setDependencies((prev) =>
+                                              prev.map((item) =>
+                                                item.id === dep.id ? updated : item,
+                                              ),
+                                            );
+                                          }
+                                          await onSaved(t("dependenciesRelinked"));
+                                        } catch (err) {
+                                          setDepError(err instanceof Error ? err.message : String(err));
+                                        } finally {
+                                          setDepBusy(false);
+                                        }
+                                      }}
+                                    >
+                                      {t("staleRelinkLatest")}
+                                    </button>
+                                  </>
                                 )}
                                 <button
                                   type="button"
@@ -1991,6 +2658,7 @@ export function ProjectPages({
         <div id="review-submission-readiness" tabIndex={-1}>
           <SubmissionReadinessPanel
             projectId={detail.project.id}
+            projectRevision={detail.revision}
             t={t}
             onSaved={onSaved}
           />

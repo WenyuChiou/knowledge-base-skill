@@ -1,3 +1,4 @@
+import { memo, useMemo, useState } from "react";
 import { classifyLabelTone, GitHubLabelText } from "./BrandIcons";
 import { pickLocale } from "./i18n";
 import {
@@ -61,7 +62,12 @@ interface MatrixCopy {
   hasTagAria: (paperTitle: string, tag: string) => string;
   emptyState: string;
   untitled: string;
+  showingCount: (shown: number, total: number) => string;
+  showMore: (step: number) => string;
+  showAll: (total: number) => string;
 }
+
+const MATRIX_PAGE_SIZE = 50;
 
 const MATRIX_COPY: Record<Locale, MatrixCopy> = {
   "zh-TW": {
@@ -84,6 +90,9 @@ const MATRIX_COPY: Record<Locale, MatrixCopy> = {
     hasTagAria: (paperTitle: string, tag: string) => `${paperTitle} 標記有 #${tag}`,
     emptyState: "目前篩選條件下無文獻可顯示交叉矩陣",
     untitled: "未命名文獻",
+    showingCount: (shown, total) => `顯示前 ${shown} / ${total} 篇文獻`,
+    showMore: (step) => `顯示更多 ${step} 篇`,
+    showAll: (total) => `顯示全部 (${total})`,
   },
   "zh-CN": {
     ariaLabel: "文献 × 主题标签与证据交叉矩阵",
@@ -105,6 +114,9 @@ const MATRIX_COPY: Record<Locale, MatrixCopy> = {
     hasTagAria: (paperTitle: string, tag: string) => `${paperTitle} 标记有 #${tag}`,
     emptyState: "当前筛选条件下无文献可显示交叉矩阵",
     untitled: "未命名文献",
+    showingCount: (shown, total) => `显示前 ${shown} / ${total} 篇文献`,
+    showMore: (step) => `显示更多 ${step} 篇`,
+    showAll: (total) => `显示全部 (${total})`,
   },
   en: {
     ariaLabel: "Literature × Theme Labels & Evidence Synthesis Matrix",
@@ -126,6 +138,9 @@ const MATRIX_COPY: Record<Locale, MatrixCopy> = {
     hasTagAria: (paperTitle: string, tag: string) => `${paperTitle} carries #${tag}`,
     emptyState: "No papers match the current filter to build the synthesis matrix",
     untitled: "Untitled source",
+    showingCount: (shown, total) => `Showing ${shown} of ${total} papers`,
+    showMore: (step) => `Show ${step} more`,
+    showAll: (total) => `Show all (${total})`,
   },
 };
 
@@ -140,7 +155,7 @@ export interface SynthesisMatrixProps {
   selectedTags?: string[];
 }
 
-export function SynthesisMatrix({
+export const SynthesisMatrix = memo(function SynthesisMatrix({
   sources,
   screenings,
   claims = [],
@@ -150,7 +165,58 @@ export function SynthesisMatrix({
   onToggleTag,
   selectedTags = [],
 }: SynthesisMatrixProps) {
-  const c = pickLocale(locale, MATRIX_COPY);
+  const c = useMemo(() => pickLocale(locale, MATRIX_COPY), [locale]);
+  const screeningMap = useMemo(() => latestScreeningMap(screenings), [screenings]);
+  const claimCounts = useMemo(() => buildClaimCitationCounts(claims), [claims]);
+  const { rowTagSets, topTags, citedPaperCount } = useMemo(() => {
+    const tagFreq = new Map<string, { label: string; count: number }>();
+    const nextRowTagSets = new Map<string, Set<string>>();
+    let citedCount = 0;
+
+    for (const record of sources) {
+      if ((claimCounts.get(record.id) ?? 0) > 0) citedCount++;
+      const tags = sourceTags(record);
+      const lowerSet = new Set<string>();
+      for (const tag of tags) {
+        const key = tag.toLocaleLowerCase();
+        lowerSet.add(key);
+        const existing = tagFreq.get(key);
+        if (existing) existing.count++;
+        else tagFreq.set(key, { label: tag, count: 1 });
+      }
+      nextRowTagSets.set(record.id, lowerSet);
+    }
+
+    const sortedTopTags = [...tagFreq.values()]
+      .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+      .slice(0, 6);
+
+    return { rowTagSets: nextRowTagSets, topTags: sortedTopTags, citedPaperCount: citedCount };
+  }, [sources, claimCounts]);
+  const selectedTagSet = useMemo(
+    () => new Set(selectedTags.map((t) => t.toLocaleLowerCase())),
+    [selectedTags],
+  );
+  const [visibleLimit, setVisibleLimit] = useState(MATRIX_PAGE_SIZE);
+  const sourcesKey = useMemo(
+    () => `${sources.length}:${sources[0]?.id ?? ""}:${sources[sources.length - 1]?.id ?? ""}`,
+    [sources],
+  );
+  const [prevSourcesKey, setPrevSourcesKey] = useState(sourcesKey);
+  if (sourcesKey !== prevSourcesKey) {
+    setPrevSourcesKey(sourcesKey);
+    setVisibleLimit(MATRIX_PAGE_SIZE);
+  }
+  const selectedIndex = useMemo(
+    () => (selectedId ? sources.findIndex((record) => record.id === selectedId) : -1),
+    [sources, selectedId],
+  );
+  const effectiveLimit =
+    selectedIndex >= visibleLimit ? selectedIndex + 1 : visibleLimit;
+  const displayedSources = useMemo(
+    () => sources.slice(0, effectiveLimit),
+    [sources, effectiveLimit],
+  );
 
   if (sources.length === 0) {
     return (
@@ -159,32 +225,6 @@ export function SynthesisMatrix({
       </section>
     );
   }
-
-  const screeningMap = latestScreeningMap(screenings);
-  const claimCounts = buildClaimCitationCounts(claims);
-
-  const tagFreq = new Map<string, { label: string; count: number }>();
-  const rowTagSets = new Map<string, Set<string>>();
-
-  for (const record of sources) {
-    const tags = sourceTags(record);
-    const lowerSet = new Set<string>();
-    for (const tag of tags) {
-      const key = tag.toLocaleLowerCase();
-      lowerSet.add(key);
-      const existing = tagFreq.get(key);
-      if (existing) existing.count++;
-      else tagFreq.set(key, { label: tag, count: 1 });
-    }
-    rowTagSets.set(record.id, lowerSet);
-  }
-
-  const topTags = [...tagFreq.values()]
-    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
-    .slice(0, 6);
-
-  const selectedTagSet = new Set(selectedTags.map((t) => t.toLocaleLowerCase()));
-  const citedPaperCount = sources.filter((s) => (claimCounts.get(s.id) ?? 0) > 0).length;
 
   return (
     <section className="vr-matrix-section" aria-label={c.ariaLabel}>
@@ -244,7 +284,7 @@ export function SynthesisMatrix({
             </tr>
           </thead>
           <tbody>
-            {sources.map((record) => {
+            {displayedSources.map((record) => {
               const title = asText(record.data.title).trim() || c.untitled;
               const year = asText(record.data.year).trim();
               const author = firstAuthorShort(record.data.authors);
@@ -367,6 +407,31 @@ export function SynthesisMatrix({
           </tbody>
         </table>
       </div>
+      {sources.length > displayedSources.length && (
+        <div className="vr-matrix-footer">
+          <span className="vr-matrix-footer-count">
+            {c.showingCount(displayedSources.length, sources.length)}
+          </span>
+          <div className="vr-matrix-footer-actions">
+            <button
+              type="button"
+              className="button secondary small"
+              onClick={() =>
+                setVisibleLimit((limit) => Math.max(limit, effectiveLimit) + MATRIX_PAGE_SIZE)
+              }
+            >
+              {c.showMore(Math.min(MATRIX_PAGE_SIZE, sources.length - displayedSources.length))}
+            </button>
+            <button
+              type="button"
+              className="button secondary small"
+              onClick={() => setVisibleLimit(sources.length)}
+            >
+              {c.showAll(sources.length)}
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
-}
+});
