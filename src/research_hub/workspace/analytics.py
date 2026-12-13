@@ -52,8 +52,6 @@ def _curated_sources(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             merged_data = {**rec["data"], **overlay}
             if "category" in overlay and not _text(overlay.get("category")).strip():
                 merged_data["sub_category"] = ""
-            if "summary" in overlay and not _text(overlay.get("summary")).strip():
-                merged_data["abstract"] = ""
             if "venue" in overlay and not _text(overlay.get("venue")).strip():
                 merged_data["journal"] = ""
             if "tags" in overlay:

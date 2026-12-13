@@ -213,6 +213,7 @@ _MCP_TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
         nm: _WRITE_DESTRUCTIVE
         for nm in (
             "workspace_project",
+            "workspace_hygiene",
             "remove_paper",
             "move_paper",
             "merge_clusters",
@@ -4180,6 +4181,25 @@ def workspace_action(
     ZIP without overwriting original documents; not publication authorization.
     """
     return _call_mcp_workspace(root, "action", operation, data)
+
+
+@mcp.tool()
+def workspace_hygiene(
+    root: str,
+    operation: Literal["inspect", "cleanup"] = "inspect",
+    data: dict[str, Any] | None = None,
+) -> dict:
+    """Inspect or safely clean reclaimable workspace accumulation (locks, old packets/ZIPs, search history, SQLite VACUUM).
+
+    Dry-run by default; pass ``operation='cleanup'`` and ``data={'dry_run': False, 'categories': [...]}``
+    to delete only verified reclaimable items without touching active evidence, manuscripts, or user edits.
+    """
+    payload = dict(data or {})
+    if operation == "inspect":
+        return _call_mcp_workspace(root, "workspace", "hygiene-inspect", payload)
+    if "dry_run" not in payload:
+        payload["dry_run"] = True
+    return _call_mcp_workspace(root, "workspace", "hygiene-cleanup", payload)
 
 
 if __name__ == "__main__":

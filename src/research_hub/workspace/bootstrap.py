@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from contextvars import copy_context
-import time
+import threading
 import uuid
 from typing import Any
 
@@ -111,40 +110,48 @@ def bootstrap_project_topic(
     providers_failed: list[str] = []
 
     provider_list = tuple(dict.fromkeys(providers))
-    if provider_list:
-        deadline = time.monotonic() + _BOOTSTRAP_PROVIDER_TIMEOUT_S
-        executor = ThreadPoolExecutor(max_workers=min(2, len(provider_list)))
-        futures = {
-            provider: executor.submit(copy_context().run, _search_backend, provider, cleaned_query, limit)
-            for provider in provider_list
-        }
-        try:
-            for provider in provider_list:
-                future = futures[provider]
-                remaining = max(0.0, deadline - time.monotonic())
-                try:
-                    raw_papers = future.result(timeout=remaining)
-                except FuturesTimeoutError:
-                    future.cancel()
-                    providers_failed.append(provider)
-                    warnings.append(f"{provider} search timed out after {_BOOTSTRAP_PROVIDER_TIMEOUT_S:.0f}s.")
-                    continue
-                except Exception as exc:
-                    providers_failed.append(provider)
-                    warnings.append(f"{provider} search failed: {type(exc).__name__}")
-                    continue
+    for provider in provider_list:
+        done = threading.Event()
+        outcome: dict[str, Any] = {"papers": None, "error": None}
+        ctx = copy_context()
 
-                providers_succeeded.append(provider)
-                candidate_papers = [p for p in raw_papers if p and getattr(p, "title", "")]
-                if candidate_papers:
-                    papers = candidate_papers[:limit]
-                    provider_used = provider
-                    break
-                warnings.append(f"{provider} returned 0 matching records.")
-        finally:
-            for future in futures.values():
-                future.cancel()
-            executor.shutdown(wait=False, cancel_futures=True)
+        def _run_provider(
+            prov: str = provider,
+            context=ctx,
+            done_ev: threading.Event = done,
+            result_box: dict[str, Any] = outcome,
+        ) -> None:
+            try:
+                result_box["papers"] = context.run(_search_backend, prov, cleaned_query, limit)
+            except Exception as exc:  # pragma: no cover - captured via outcome
+                result_box["error"] = exc
+            finally:
+                done_ev.set()
+
+        worker = threading.Thread(
+            target=_run_provider,
+            name=f"bootstrap-{provider}",
+            daemon=True,
+        )
+        worker.start()
+        if not done.wait(timeout=_BOOTSTRAP_PROVIDER_TIMEOUT_S):
+            providers_failed.append(provider)
+            warnings.append(f"{provider} search timed out after {_BOOTSTRAP_PROVIDER_TIMEOUT_S:.0f}s.")
+            continue
+        if outcome["error"] is not None:
+            exc = outcome["error"]
+            providers_failed.append(provider)
+            warnings.append(f"{provider} search failed: {type(exc).__name__}")
+            continue
+
+        providers_succeeded.append(provider)
+        raw_papers = outcome["papers"] or []
+        candidate_papers = [p for p in raw_papers if p and getattr(p, "title", "")]
+        if candidate_papers:
+            papers = candidate_papers[:limit]
+            provider_used = provider
+            break
+        warnings.append(f"{provider} returned 0 matching records.")
 
     lock_target = safe_path(workspace.root, f".research/projects/{project_id}/bootstrap")
     lock_target.parent.mkdir(parents=True, exist_ok=True)

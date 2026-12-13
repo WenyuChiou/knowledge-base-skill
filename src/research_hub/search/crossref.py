@@ -20,13 +20,18 @@ CROSSREF_BASE = "https://api.crossref.org/works"
 _USER_AGENT = user_agent("mailto:research-hub@example.invalid")
 _DEFAULT_TIMEOUT = 20
 _JATS_TAG_RE = re.compile(r"<[^>]+>")
+_JATS_BLOCK_TAG_RE = re.compile(
+    r"</?(?:jats:)?(?:title|p|sec|list|list-item|disp-formula|caption|br)\b[^>]*>",
+    re.IGNORECASE,
+)
 
 
 def _extract_crossref_abstract(work: dict) -> str:
     raw = work.get("abstract", "")
     if not raw:
         return ""
-    text = _JATS_TAG_RE.sub("", raw)
+    spaced = _JATS_BLOCK_TAG_RE.sub(" ", raw)
+    text = _JATS_TAG_RE.sub("", spaced)
     return " ".join(text.split())
 
 

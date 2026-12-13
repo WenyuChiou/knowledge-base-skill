@@ -97,6 +97,15 @@ creating one new delivery ZIP; MCP cannot self-approve. The action records a
 pending state before writing and verifies a hash-bound receipt afterwards.
 Unknown outcomes require reconciliation, not duplicate writes.
 
+### `workspace_hygiene(root: str, operation: str = "inspect", data: dict | None = None)`
+
+Inspect (`operation="inspect"`) or safely clean (`operation="cleanup"`, `dry_run=True`
+by default; pass `data={"dry_run": False, "categories": [...]}` to apply)
+reclaimable workspace accumulation across `stale_locks` (>24h), `superseded_deliveries`,
+`completed_task_packets` (>14d, never `proposals/*.md`), `stale_search_history` (keep 25),
+`orphan_exports` (respecting user edits), and `sqlite_optimize` (`records_fts` optimize,
+WAL truncate, `PRAGMA optimize`, `VACUUM`).
+
 This is an **accepted-proposal handoff**, not publication authorization, cloud
 upload, or certification that every manuscript release check passed. Legacy
 Zotero/Obsidian/NotebookLM direct-write tools are outside this workspace gate.

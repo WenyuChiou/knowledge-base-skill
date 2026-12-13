@@ -42,7 +42,7 @@ class WorkspaceService:
         from .writing import writing_capability
         from research_hub.setup_snapshot import read_setup_snapshot
         namespace = self.workspace.preparation_namespace()
-        return {"ok": True, "projects": self.workspace.list_projects(),
+        return {"ok": True, "workspace_root": str(self.workspace.root), "projects": self.workspace.list_projects(),
                 "capabilities": {"codex": codex_capability(), "writing": writing_capability(),
                     "text_intake": self._text_intake_capability(),
                     **({"prepare_reconciliation": {"version": 1, "workspace_instance_id": namespace}} if namespace else {}),
@@ -127,6 +127,182 @@ class WorkspaceService:
             db.execute("INSERT INTO records VALUES (?,?,?,?)", (uuid.uuid4().hex, project_id, "search", encoded(record)))
         return {"ok": not warnings, "results": results, "warnings": warnings,
                 **({"error": "Search provider is degraded", "code": "provider_unavailable"} if warnings else {})}
+
+    def lookup_doi(self, project_id: str, *, doi: str) -> dict:
+        """Read-only DOI metadata lookup via Crossref with OpenAlex fallback; writes zero DB records."""
+        self.workspace.project(project_id)
+        if not isinstance(doi, str) or not doi.strip() or len(doi) > 500:
+            raise WorkspaceError("Valid DOI string is required", "invalid_request")
+        from research_hub.utils.doi import normalize_doi
+
+        norm_doi = normalize_doi(doi)
+        if not norm_doi.startswith("10.") or "/" not in norm_doi:
+            raise WorkspaceError("DOI must start with '10.' and contain '/'", "invalid_request")
+
+        from research_hub.search.crossref import CrossrefBackend
+        from research_hub.search.openalex import OpenAlexBackend
+        import requests
+
+        warnings: list[str] = []
+        provider_failed = False
+        paper = None
+        provider_used = ""
+
+        class ObservedCrossref(CrossrefBackend):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.last_response = None
+                self.parse_failed = False
+
+            def _request(self, *args, **kwargs):
+                response = super()._request(*args, **kwargs)
+                self.last_response = response
+                if response is None:
+                    warnings.append("Crossref DOI lookup unavailable.")
+                elif response.status_code not in (200, 404):
+                    warnings.append(f"Crossref returned HTTP {response.status_code}.")
+                return response
+
+            def _parse_work(self, work):
+                try:
+                    return super()._parse_work(work)
+                except Exception as exc:
+                    self.parse_failed = True
+                    warnings.append(f"Crossref returned malformed metadata: {type(exc).__name__}")
+                    raise
+
+        class ObservedOpenAlex(OpenAlexBackend):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.last_response = None
+                self.parse_failed = False
+
+            def _request(self, *args, **kwargs):
+                response = super()._request(*args, **kwargs)
+                self.last_response = response
+                if response is None:
+                    warnings.append("OpenAlex DOI lookup unavailable.")
+                elif response.status_code not in (200, 404):
+                    warnings.append(f"OpenAlex returned HTTP {response.status_code}.")
+                return response
+
+            def _parse_work(self, work):
+                try:
+                    return super()._parse_work(work)
+                except Exception as exc:
+                    self.parse_failed = True
+                    warnings.append(f"OpenAlex returned malformed metadata: {type(exc).__name__}")
+                    raise
+
+        def _check_http_200_degraded(backend, label: str, *, require_message: bool) -> bool:
+            if backend.parse_failed:
+                return True
+            resp = backend.last_response
+            if resp is None or resp.status_code != 200:
+                return False
+            try:
+                payload = resp.json()
+            except (ValueError, TypeError, AttributeError) as exc:
+                warnings.append(f"{label} returned invalid JSON: {type(exc).__name__}")
+                return True
+            if not isinstance(payload, dict) or (require_message and not isinstance(payload.get("message"), dict)):
+                warnings.append(f"{label} returned unexpected JSON payload shape.")
+                return True
+            return False
+
+        cr_failed = False
+        cr_backend = ObservedCrossref(delay_seconds=0.0, timeout=15)
+        try:
+            cr_warnings_before = len(warnings)
+            paper = cr_backend.get_paper(norm_doi)
+            if paper is not None:
+                provider_used = "crossref"
+            elif len(warnings) > cr_warnings_before or _check_http_200_degraded(
+                cr_backend, "Crossref", require_message=True
+            ):
+                cr_failed = True
+        except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+            cr_failed = True
+            warnings.append(f"Crossref lookup failed: {type(exc).__name__}")
+
+        oa_failed = False
+        if paper is None:
+            oa_backend = ObservedOpenAlex(delay_seconds=0.0, timeout=15)
+            try:
+                oa_warnings_before = len(warnings)
+                paper = oa_backend.get_paper(norm_doi)
+                if paper is not None:
+                    provider_used = "openalex"
+                elif len(warnings) > oa_warnings_before or _check_http_200_degraded(
+                    oa_backend, "OpenAlex", require_message=False
+                ):
+                    oa_failed = True
+            except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
+                oa_failed = True
+                warnings.append(f"OpenAlex lookup failed: {type(exc).__name__}")
+
+        provider_failed = (paper is None) and (cr_failed or oa_failed)
+        if paper is None:
+            if provider_failed:
+                return {
+                    "ok": False,
+                    "found": False,
+                    "doi": norm_doi,
+                    "provider": None,
+                    "result": None,
+                    "results": [],
+                    "warnings": warnings,
+                    "error": "DOI lookup provider is degraded",
+                    "code": "provider_unavailable",
+                }
+            return {
+                "ok": True,
+                "found": False,
+                "doi": norm_doi,
+                "provider": None,
+                "result": None,
+                "results": [],
+                "warnings": warnings,
+            }
+
+        raw_abstract = getattr(paper, "abstract", "") or ""
+        abstract = raw_abstract.strip() if isinstance(raw_abstract, str) else ""
+        raw_venue = getattr(paper, "venue", None)
+        if not isinstance(raw_venue, str) or not raw_venue.strip():
+            raw_venue = getattr(paper, "journal", "") or ""
+        venue = raw_venue.strip() if isinstance(raw_venue, str) else ""
+        raw_authors = getattr(paper, "authors", None) or []
+        authors = (
+            [a.strip() for a in raw_authors if isinstance(a, str) and a.strip()]
+            if isinstance(raw_authors, (list, tuple))
+            else []
+        )
+        raw_year = getattr(paper, "year", None)
+        year = raw_year if type(raw_year) is int else None
+        out_doi = normalize_doi(getattr(paper, "doi", "") or "") or norm_doi
+        formatted = {
+            "source_id": out_doi,
+            "title": getattr(paper, "title", "") or "",
+            "locator": f"https://doi.org/{out_doi}",
+            "doi": out_doi,
+            "authors": authors,
+            "year": year,
+            "venue": venue,
+            "journal": venue,
+            "abstract": abstract,
+            "reading_scope": "abstract-only" if abstract else "metadata-only",
+            "identity_status": "unverified",
+            "provider": provider_used,
+        }
+        return {
+            "ok": True,
+            "found": True,
+            "doi": out_doi,
+            "provider": provider_used,
+            "result": formatted,
+            "results": [formatted],
+            "warnings": warnings,
+        }
 
     def dispatch(self, resource: str, operation: str, data: dict | None = None, *, proof=None, background=False) -> dict:
         """Explicit operations only. No dynamic command/function names from clients."""
@@ -366,6 +542,14 @@ class WorkspaceService:
                 return self.workspace.save_source_batch(project_id, **values)
             if operation == "search":
                 return self.search(project_id, **values)
+            if operation == "lookup-doi":
+                unknown = set(values) - {"doi"}
+                if unknown:
+                    raise WorkspaceError(
+                        f"Unsupported lookup-doi option(s): {', '.join(sorted(unknown))}",
+                        "invalid_request",
+                    )
+                return self.lookup_doi(project_id, doi=values.get("doi", ""))
             if operation == "bootstrap":
                 allowed = {"query", "limit"}
                 unknown = set(values) - allowed
@@ -469,6 +653,32 @@ class WorkspaceService:
                 return {"ok": True, "action": actions.redact_action_for_read(actions.reconcile(action_id))}
             if operation == "recover":
                 return {"ok": True, "action": actions.redact_action_for_read(actions.recover(action_id, **values))}
+        elif resource == "workspace":
+            from .hygiene import apply_workspace_hygiene, inspect_workspace_hygiene
+
+            if operation == "hygiene-inspect":
+                unknown = set(values) - {"categories"}
+                if unknown:
+                    raise WorkspaceError(
+                        f"Unsupported hygiene option(s): {', '.join(sorted(unknown))}",
+                        "invalid_request",
+                    )
+                return inspect_workspace_hygiene(self.workspace, categories=values.get("categories"))
+            if operation == "hygiene-cleanup":
+                unknown = set(values) - {"dry_run", "categories"}
+                if unknown:
+                    raise WorkspaceError(
+                        f"Unsupported hygiene cleanup option(s): {', '.join(sorted(unknown))}",
+                        "invalid_request",
+                    )
+                raw_dry_run = values.get("dry_run", False)
+                if type(raw_dry_run) is not bool:
+                    raise WorkspaceError("dry_run must be a boolean", "invalid_request")
+                return apply_workspace_hygiene(
+                    self.workspace,
+                    dry_run=raw_dry_run,
+                    categories=values.get("categories"),
+                )
         raise WorkspaceError("Unknown workspace operation", "not_found")
 
 

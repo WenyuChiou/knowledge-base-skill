@@ -537,7 +537,11 @@ def assess_project_gates(
         curated_sources=sources,
     )
 
-    proj_dir = workspace.project_dir(project_id)
+    proj_dir = (
+        safe_path(workspace.root, f".research/projects/{project_id}")
+        if records is not None
+        else workspace.project_dir(project_id)
+    )
     brief_path = safe_path(workspace.root, proj_dir / "design_brief.md")
     try:
         design_brief = check_design_brief_readiness(brief_path, target_stage="confirmatory")

@@ -102,6 +102,55 @@ def _confirm_human_approvals(parser) -> bool:
         return False
 
 
+def add_open_parser(subparsers):
+    """Register the shared `research-hub open` subparser."""
+    open_parser = subparsers.add_parser(
+        "open",
+        help="Open the local visual research workspace in your browser (no vault config required)",
+    )
+    open_parser.add_argument(
+        "--root",
+        "--dir",
+        dest="root",
+        default=None,
+        help="Workspace directory (defaults to ~/research-hub-workspace)",
+    )
+    open_parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Create the two offline sample projects if the workspace directory is new or empty",
+    )
+    open_parser.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Localhost port for the workspace UI (default: 8765)",
+    )
+    open_parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="Print the workspace URL without opening a browser tab automatically",
+    )
+    open_parser.add_argument(
+        "--obsidian-vault",
+        default=None,
+        help="Authorize metadata-only validation of this exact existing local vault; no configuration is saved",
+    )
+    open_parser.add_argument(
+        "--library-snapshot",
+        default=None,
+        help="Read this exact existing local Library metadata JSON; no vault scan or configuration save",
+    )
+    open_parser.add_argument(
+        "--human-approvals",
+        "--human-approve",
+        dest="human_approvals",
+        action="store_true",
+        help="Enable local UI decisions after an interactive operator confirmation",
+    )
+    return open_parser
+
+
 def run_open_workspace(args, parser) -> int:
     """Validate/prepare the workspace directory and start the local workspace UI."""
     port = getattr(args, "port", 8765)

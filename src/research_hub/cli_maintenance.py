@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import stat
 import sys
 import tempfile
 import time
@@ -524,12 +526,96 @@ def _atomic_write_text(path: Path, text: str) -> None:
             tmp_path.unlink(missing_ok=True)
 
 
-def _install_mcp_toml(config_path: Path, *, platform: str, dry_run: bool) -> int:
+def _resolve_mcp_workspace_root_arg(workspace_root: str | Path) -> str:
+    cleaned = str(workspace_root).strip()
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError("--workspace-root must be a non-empty local path.")
+    supplied = Path(cleaned).expanduser()
+    if ".." in supplied.parts or str(supplied).startswith(("\\\\", "//")):
+        raise ValueError("--workspace-root must be a local path without parent traversal.")
+    absolute = supplied.absolute()
+    for candidate in reversed((absolute, *absolute.parents)):
+        try:
+            st = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ValueError(f"Cannot inspect --workspace-root safely: {exc}") from exc
+        if stat.S_ISLNK(st.st_mode) or (getattr(st, "st_file_attributes", 0) & 0x400):
+            raise ValueError(f"--workspace-root must not be or traverse a symlink or reparse point: {cleaned}")
+    return str(absolute.resolve())
+
+
+def _rewrite_toml_mcp_section(section_text: str, *, command: str, toml_args: str) -> str:
+    """Update only `command` and `args` within a `[mcp_servers.research-hub]` section, keeping other keys intact."""
+    lines = section_text.splitlines(keepends=True)
+    header = lines[0] if lines else "[mcp_servers.research-hub]\n"
+    if not header.endswith("\n"):
+        header += "\n"
+    cmd_line = f"command = {json.dumps(command, ensure_ascii=False)}\n"
+    args_line = f"args = [{toml_args}]\n"
+
+    kept: list[str] = []
+    idx = 1
+    saw_cmd = False
+    saw_args = False
+    while idx < len(lines):
+        line = lines[idx]
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            kept.append(line)
+            idx += 1
+            continue
+        if re.match(r"^(?:command|args)\s*=", stripped):
+            key = "command" if stripped.startswith("command") else "args"
+            # Skip multi-line bracketed values like `args = [\n  ...\n]`
+            rhs = stripped.split("=", 1)[1]
+            depth = rhs.count("[") - rhs.count("]") + rhs.count("{") - rhs.count("}")
+            idx += 1
+            while depth > 0 and idx < len(lines):
+                part = lines[idx].split("#", 1)[0]
+                depth += part.count("[") - part.count("]") + part.count("{") - part.count("}")
+                idx += 1
+            if key == "command" and not saw_cmd:
+                kept.append(cmd_line)
+                saw_cmd = True
+            elif key == "args" and not saw_args:
+                kept.append(args_line)
+                saw_args = True
+            continue
+        kept.append(line)
+        idx += 1
+
+    if not saw_args:
+        kept.insert(0, args_line)
+    if not saw_cmd:
+        kept.insert(0, cmd_line)
+    return header + "".join(kept)
+
+
+def _install_mcp_toml(
+    config_path: Path,
+    *,
+    platform: str,
+    dry_run: bool,
+    command: str = "research-hub",
+    args_list: list[str] | None = None,
+    allow_update: bool = False,
+) -> int:
     if tomllib is None:
         print("Error: TOML parsing requires Python 3.11+.", file=sys.stderr)
         return 1
 
+    final_args = list(args_list) if args_list is not None else ["serve"]
+    toml_args = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in final_args)
+    snippet = (
+        f"[mcp_servers.research-hub]\n"
+        f"command = {json.dumps(command, ensure_ascii=False)}\n"
+        f"args = [{toml_args}]\n"
+    )
+
     existing_text = ""
+    replacing_existing = False
     if config_path.exists():
         try:
             existing_text = config_path.read_text(encoding="utf-8")
@@ -542,13 +628,36 @@ def _install_mcp_toml(config_path: Path, *, platform: str, dry_run: bool) -> int
             print(f"Error: Invalid [mcp_servers] table in {config_path}.", file=sys.stderr)
             return 1
         if isinstance(mcp_servers, dict) and "research-hub" in mcp_servers:
-            print(f"research-hub already configured in {config_path}")
-            print("  No changes made.")
-            return 0
+            existing_entry = mcp_servers["research-hub"]
+            same_cmd_args = (
+                isinstance(existing_entry, dict)
+                and existing_entry.get("command") == command
+                and existing_entry.get("args") == final_args
+            )
+            if not allow_update or same_cmd_args:
+                print(f"research-hub already configured in {config_path}")
+                print("  No changes made.")
+                return 0
+            replacing_existing = True
 
-    snippet = '[mcp_servers.research-hub]\ncommand = "research-hub"\nargs = ["serve"]\n'
-    sep = "\n\n" if existing_text.strip() else ""
-    new_text = (existing_text.rstrip() + sep + snippet) if existing_text.strip() else snippet
+    if replacing_existing:
+        pattern = re.compile(r"(?ms)^\[mcp_servers\.research-hub\]\s*\n.*?(?=^\[|\Z)")
+        match = pattern.search(existing_text)
+        if match:
+            updated_section = _rewrite_toml_mcp_section(
+                match.group(0),
+                command=command,
+                toml_args=toml_args,
+            )
+            if not updated_section.endswith("\n\n") and match.end() < len(existing_text):
+                updated_section = updated_section.rstrip("\n") + "\n\n"
+            new_text = pattern.sub(lambda _m: updated_section, existing_text, count=1)
+        else:
+            sep = "\n\n" if existing_text.strip() else ""
+            new_text = (existing_text.rstrip() + sep + snippet) if existing_text.strip() else snippet
+    else:
+        sep = "\n\n" if existing_text.strip() else ""
+        new_text = (existing_text.rstrip() + sep + snippet) if existing_text.strip() else snippet
     try:
         tomllib.loads(new_text)
     except Exception as exc:
@@ -574,8 +683,23 @@ def _install_mcp(
     *,
     platform: str = "claude-desktop",
     dry_run: bool = False,
+    workspace_root: str | Path | None = None,
 ) -> int:
     """Auto-write research-hub MCP server entry for the requested host (fail-closed on corrupt files)."""
+    if workspace_root is not None:
+        try:
+            resolved_root = _resolve_mcp_workspace_root_arg(workspace_root)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        command = "research-hub-mcp"
+        args_list = ["--root", resolved_root]
+        allow_update = True
+    else:
+        command = "research-hub"
+        args_list = ["serve"]
+        allow_update = False
+
     if config_path is None:
         try:
             target_path, fmt = _get_mcp_config_path(platform)
@@ -587,7 +711,14 @@ def _install_mcp(
         fmt = "toml" if target_path.suffix.lower() == ".toml" or platform.lower() == "codex" else "json"
 
     if fmt == "toml":
-        return _install_mcp_toml(target_path, platform=platform, dry_run=dry_run)
+        return _install_mcp_toml(
+            target_path,
+            platform=platform,
+            dry_run=dry_run,
+            command=command,
+            args_list=args_list,
+            allow_update=allow_update,
+        )
 
     config: dict = {}
     if target_path.exists():
@@ -609,15 +740,19 @@ def _install_mcp(
         print(f"Error: Expected object for 'mcpServers' in {target_path}.", file=sys.stderr)
         return 1
 
-    if "research-hub" in servers:
-        print(f"research-hub already configured in {target_path}")
-        print("  No changes made.")
-        return 0
-
-    servers["research-hub"] = {
-        "command": "research-hub",
-        "args": ["serve"],
+    existing_entry = servers.get("research-hub")
+    desired_entry = {
+        **(existing_entry if isinstance(existing_entry, dict) else {}),
+        "command": command,
+        "args": args_list,
     }
+    if "research-hub" in servers:
+        if not allow_update or existing_entry == desired_entry:
+            print(f"research-hub already configured in {target_path}")
+            print("  No changes made.")
+            return 0
+
+    servers["research-hub"] = desired_entry
     rendered = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
 
     if dry_run:
@@ -643,16 +778,21 @@ def _install_mcp(
 def _cmd_install(args, cfg=None) -> int:
     dry_run = bool(getattr(args, "dry_run", False))
     mcp_target = getattr(args, "mcp_target", None)
+    workspace_root = getattr(args, "workspace_root", None)
 
     if getattr(args, "mcp", False):
         return _install_mcp(
             config_path=mcp_target,
             platform=getattr(args, "platform", None) or "claude-desktop",
             dry_run=dry_run,
+            workspace_root=workspace_root,
         )
 
     if mcp_target is not None:
         print("Error: --mcp-target requires --mcp.", file=sys.stderr)
+        return 1
+    if workspace_root is not None:
+        print("Error: --workspace-root requires --mcp.", file=sys.stderr)
         return 1
 
     from research_hub.skill_installer import PLATFORMS, SKILL_PACK, install_skill, list_platforms

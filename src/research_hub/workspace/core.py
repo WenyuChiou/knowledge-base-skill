@@ -599,9 +599,12 @@ class Workspace:
             )
             if not had_fts:
                 connection.execute("INSERT INTO records_fts(records_fts) VALUES ('rebuild')")
-        except sqlite3.OperationalError:
-            # Gracefully degrade when SQLite is compiled without FTS5.
-            pass
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if "fts5" in msg or "no such module" in msg:
+                # Gracefully degrade when SQLite is compiled without FTS5.
+                return
+            raise
 
     @staticmethod
     def _fts5_match_query(query: str) -> str:
@@ -706,18 +709,53 @@ class Workspace:
         self.project(project_id)
         return safe_path(self.root, f".research/projects/{project_id}")
 
-    def artifacts(self, project_id: str, *, history: bool = False, source_record_ids: set[str] | frozenset[str] | None = None) -> list[dict]:
-        self.project(project_id)
-        with self.db() as db:
-            items = [json.loads(r[0]) for r in db.execute("SELECT body FROM artifacts WHERE project=? ORDER BY rowid", (project_id,))]
+    def artifacts(
+        self,
+        project_id: str,
+        *,
+        history: bool = False,
+        source_record_ids: set[str] | frozenset[str] | None = None,
+        _db: sqlite3.Connection | None = None,
+        _file_hashes: dict[str, tuple[str | None, str | None]] | None = None,
+    ) -> list[dict]:
+        if _db is not None:
+            items = [
+                json.loads(r[0])
+                for r in _db.execute(
+                    "SELECT body FROM artifacts WHERE project=? ORDER BY rowid", (project_id,)
+                )
+            ]
+        else:
+            self.project(project_id)
+            with self.db() as db:
+                items = [
+                    json.loads(r[0])
+                    for r in db.execute(
+                        "SELECT body FROM artifacts WHERE project=? ORDER BY rowid", (project_id,)
+                    )
+                ]
         if not history:
             items = [item for item in items if not item.get("superseded_by")]
         if source_record_ids is not None:
             items = [item for item in items if item.get("source_record_id") in source_record_ids]
+        from ._source_storage import current_hash, is_blob
+
         for item in items:
             try:
-                from ._source_storage import current_hash
-                item["current"] = current_hash(self, item) == item["sha256"]
+                if _file_hashes is not None and not is_blob(item):
+                    rel_path = item["path"]
+                    cached = _file_hashes.get(rel_path)
+                    if cached is None:
+                        try:
+                            observed = file_hash(safe_path(self.root, rel_path, exists=True))
+                            cached = (observed, None)
+                        except (WorkspaceError, OSError, TypeError, ValueError) as exc:
+                            cached = (None, type(exc).__name__)
+                        _file_hashes[rel_path] = cached
+                    observed, err_name = cached
+                    item["current"] = (err_name is None) and (observed == item["sha256"])
+                else:
+                    item["current"] = current_hash(self, item, _db=_db) == item["sha256"]
             except (WorkspaceError, OSError, KeyError, TypeError, ValueError):
                 item["current"] = False
         return items
@@ -825,6 +863,9 @@ class Workspace:
         with self.db() as db:
             return self._records_from_db(db, project_id)
 
+    _DOI_QUERY_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*|10\.)", re.IGNORECASE)
+    _CJK_QUERY_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+
     def search_records(
         self,
         project_id: str,
@@ -833,7 +874,7 @@ class Workspace:
         kind: str | None = None,
         limit: int = 50,
     ) -> list[dict]:
-        """Search project records using FTS5 when available, falling back to an indexed scan."""
+        """Search project records with DOI exact matching, CJK literal scan, or FTS5."""
         self.project(project_id)
         if not isinstance(query, str):
             raise WorkspaceError("Search query must be a string", "invalid_request")
@@ -845,7 +886,15 @@ class Workspace:
         if not cleaned:
             return []
 
-        fts_query = self._fts5_match_query(cleaned)
+        from research_hub.utils.doi import normalize_doi
+
+        is_doi_query = bool(self._DOI_QUERY_RE.match(cleaned) and "/" in cleaned)
+        norm_doi = normalize_doi(cleaned) if is_doi_query else ""
+        if not (norm_doi.startswith("10.") and "/" in norm_doi):
+            norm_doi = ""
+        is_cjk_query = bool(self._CJK_QUERY_RE.search(cleaned))
+
+        fts_query = "" if (norm_doi or is_cjk_query) else self._fts5_match_query(cleaned)
         rows: list[tuple[str, str, str]] = []
         used_fts = False
         with self.db() as db:
@@ -879,7 +928,6 @@ class Workspace:
                 except sqlite3.OperationalError:
                     used_fts = False
             if not used_fts:
-                needle = cleaned.casefold()
                 if kind is not None:
                     cursor = db.execute(
                         "SELECT id, kind, body FROM records WHERE project=? AND kind=? ORDER BY rowid",
@@ -890,11 +938,42 @@ class Workspace:
                         "SELECT id, kind, body FROM records WHERE project=? ORDER BY rowid",
                         (project_id,),
                     )
-                for r in cursor:
-                    if needle in r[2].casefold():
-                        rows.append((r[0], r[1], r[2]))
-                        if len(rows) >= limit:
-                            break
+                if norm_doi:
+                    doi_boundary_re = re.compile(
+                        rf"(?<![a-z0-9._/-]){re.escape(norm_doi)}(?![a-z0-9._/-])"
+                    )
+                    for r in cursor:
+                        matched = False
+                        try:
+                            parsed = json.loads(r[2])
+                        except (ValueError, TypeError):
+                            parsed = None
+                        if isinstance(parsed, dict):
+                            rec_doi = normalize_doi(str(parsed.get("doi") or ""))
+                            rec_loc = normalize_doi(str(parsed.get("locator") or ""))
+                            matched = (rec_doi == norm_doi) or (rec_loc == norm_doi)
+                            if not matched and r[1] not in {"source", "source_curation"}:
+                                matched = bool(doi_boundary_re.search(r[2].casefold()))
+                        else:
+                            matched = bool(doi_boundary_re.search(r[2].casefold()))
+                        if matched:
+                            rows.append((r[0], r[1], r[2]))
+                            if len(rows) >= limit:
+                                break
+                else:
+                    needle = cleaned.casefold()
+                    for r in cursor:
+                        body_text = r[2]
+                        matched = needle in body_text.casefold()
+                        if not matched and "\\u" in body_text:
+                            try:
+                                matched = needle in encoded(json.loads(body_text)).casefold()
+                            except (ValueError, TypeError):
+                                matched = False
+                        if matched:
+                            rows.append((r[0], r[1], r[2]))
+                            if len(rows) >= limit:
+                                break
         from .native_summary import snapshot_records
         return snapshot_records([{"id": r[0], "kind": r[1], "data": json.loads(r[2])} for r in rows])
 
@@ -1069,7 +1148,7 @@ class Workspace:
         )
         dep_rows = (
             db.execute(
-                "SELECT id,upstream_kind,upstream_id,downstream_kind,downstream_id,relation FROM artifact_dependencies WHERE project=? ORDER BY rowid",
+                "SELECT id,upstream_kind,upstream_id,upstream_sha256,downstream_kind,downstream_id,relation,note FROM artifact_dependencies WHERE project=? ORDER BY rowid",
                 (project_id,),
             ).fetchall()
             if has_deps
@@ -1535,10 +1614,13 @@ class Workspace:
                     seen_nodes.add(node)
                     stack.extend(adj.get(node, ()))
 
-            db.execute(
-                "UPDATE artifact_dependencies SET upstream_id=?, upstream_sha256=? WHERE project=? AND id=?",
-                (new_uid, new_sha, project_id, dep_id),
-            )
+            relinked = new_uid != uid
+            hash_updated = new_sha != recorded_sha
+            if relinked or hash_updated:
+                db.execute(
+                    "UPDATE artifact_dependencies SET upstream_id=?, upstream_sha256=? WHERE project=? AND id=?",
+                    (new_uid, new_sha, project_id, dep_id),
+                )
             updated_dep = {
                 "id": row["id"],
                 "project_id": row["project"],
@@ -1552,11 +1634,39 @@ class Workspace:
                 "created_at": row["created_at"],
             }
 
+        impact = self.compute_stale_impact(project_id)
+        stale_nodes = impact.get("stale_nodes") or []
+        up_node = next((n for n in stale_nodes if n.get("kind") == ukind and n.get("id") == new_uid), None)
+        remaining_stale_reasons: list[str] = list(up_node.get("triggers") or []) if up_node else []
+        if ukind in {"artifact", "figure", "table", "manuscript"} and new_uid in artifacts_by_id:
+            owner_sid = artifacts_by_id[new_uid].get("source_record_id")
+            if isinstance(owner_sid, str) and owner_sid:
+                src_node = next(
+                    (n for n in stale_nodes if n.get("kind") == "source" and n.get("id") == owner_sid),
+                    None,
+                )
+                for trig in (src_node.get("triggers") or []) if src_node else ():
+                    if trig == "upstream_archived" and trig not in remaining_stale_reasons:
+                        remaining_stale_reasons.append(trig)
+
+        if relinked or hash_updated:
+            noop_reason = None
+        elif "upstream_archived" in remaining_stale_reasons:
+            noop_reason = "upstream_archived"
+        elif ukind in {"claim", "run"}:
+            noop_reason = ukind
+        elif remaining_stale_reasons:
+            noop_reason = remaining_stale_reasons[0]
+        else:
+            noop_reason = "already_current"
+
         return {
             "ok": True,
             "dependency": updated_dep,
-            "relinked": new_uid != uid,
-            "hash_updated": new_sha != recorded_sha,
+            "relinked": relinked,
+            "hash_updated": hash_updated,
+            "noop_reason": noop_reason,
+            "remaining_stale_reasons": remaining_stale_reasons,
             "previous_upstream_id": uid,
             "previous_upstream_sha256": recorded_sha,
         }
@@ -1571,14 +1681,16 @@ class Workspace:
         run_verification: dict | None = None,
         manuscript_state: dict | None = None,
         alignment_stale: bool | None = None,
+        dependencies: list[dict] | None = None,
+        file_hashes: dict[str, tuple[str | None, str | None]] | None = None,
     ) -> dict:
         """Propagate staleness across explicit dependencies, claims, artifacts, runs, and manuscript."""
         from collections import deque
-        from ._source_storage import current_hash
+        from ._source_storage import current_hash, is_blob
 
-        deps = self.list_dependencies(project_id)
+        deps = dependencies if dependencies is not None else self.list_dependencies(project_id)
         if artifacts is None:
-            all_arts = self.artifacts(project_id, history=True)
+            all_arts = self.artifacts(project_id, history=True, _file_hashes=file_hashes)
             arts = [a for a in all_arts if not a.get("superseded_by")]
         else:
             arts = artifacts
@@ -1588,7 +1700,7 @@ class Workspace:
                 and e["upstream_id"] not in active_art_ids
                 for e in deps
             )
-            all_arts = self.artifacts(project_id, history=True) if needs_history else arts
+            all_arts = self.artifacts(project_id, history=True, _file_hashes=file_hashes) if needs_history else arts
         recs = records if records is not None else self.records(project_id)
         if curated_sources is None:
             from .stage_gates import _apply_source_curations
@@ -1607,10 +1719,11 @@ class Workspace:
             except ValueError as exc:
                 raise WorkspaceError(str(exc), "unsafe_path") from exc
 
+        proj_dir = safe_path(self.root, f".research/projects/{project_id}")
         if alignment_stale is None:
             state = manuscript_state
             if state is None:
-                state_path = safe_path(self.root, self.project_dir(project_id) / "manuscript_state.json")
+                state_path = safe_path(self.root, proj_dir / "manuscript_state.json")
                 if state_path.exists():
                     try:
                         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -1639,6 +1752,18 @@ class Workspace:
 
         def _safe_current_hash(art: dict) -> str | None:
             try:
+                if file_hashes is not None and not is_blob(art):
+                    rel_path = art["path"]
+                    cached = file_hashes.get(rel_path)
+                    if cached is None:
+                        try:
+                            observed = file_hash(safe_path(self.root, rel_path, exists=True))
+                            cached = (observed, None)
+                        except (WorkspaceError, OSError, TypeError, ValueError) as exc:
+                            cached = (None, type(exc).__name__)
+                        file_hashes[rel_path] = cached
+                    observed, err_name = cached
+                    return observed if err_name is None else None
                 return current_hash(self, art)
             except (WorkspaceError, OSError, KeyError, TypeError, ValueError):
                 return None
@@ -1742,18 +1867,30 @@ class Workspace:
             elif recorded_sha and up[0] == "manuscript" and up[1] in {"main_manuscript", "manuscript_state"}:
                 live_sha = None
                 try:
-                    ms_state_path = safe_path(self.root, self.project_dir(project_id) / "manuscript_state.json")
+                    ms_state_rel = f".research/projects/{project_id}/manuscript_state.json"
+                    ms_state_path = safe_path(self.root, ms_state_rel)
                     ms_art = next((a for a in arts if a.get("role") == "main_manuscript"), None)
+                    def _ms_state_hash() -> str | None:
+                        if file_hashes is not None:
+                            cached = file_hashes.get(ms_state_rel)
+                            if cached is None:
+                                try:
+                                    cached = (file_hash(safe_path(self.root, ms_state_rel, exists=True)), None)
+                                except (WorkspaceError, OSError, TypeError, ValueError) as exc:
+                                    cached = (None, type(exc).__name__)
+                                file_hashes[ms_state_rel] = cached
+                            return cached[0] if cached[1] is None else None
+                        return file_hash(ms_state_path) if ms_state_path.exists() else None
                     if up[1] == "manuscript_state":
                         if ms_state_path.exists():
-                            live_sha = file_hash(ms_state_path)
+                            live_sha = _ms_state_hash()
                         elif ms_art is not None:
                             live_sha = _safe_current_hash(ms_art)
                     else:
                         if ms_art is not None:
                             live_sha = _safe_current_hash(ms_art)
                         elif ms_state_path.exists():
-                            live_sha = file_hash(ms_state_path)
+                            live_sha = _ms_state_hash()
                 except (WorkspaceError, OSError):
                     live_sha = None
                 if live_sha is None or live_sha != recorded_sha:
@@ -1802,16 +1939,73 @@ class Workspace:
 
     def snapshot(self, project_id: str) -> dict:
         from .tasks import TaskService
-        project = self.project(project_id)
-        artifacts = self.artifacts(project_id)
-        state_path = safe_path(self.root, self.project_dir(project_id) / "manuscript_state.json")
+        from ._source_storage import reference as storage_reference
+        from .actions import ActionService
+        from research_hub.run_provenance import verify_run_receipts
+        from .stage_gates import _apply_source_curations, assess_project_gates
+        from .native_summary import project_records, snapshot_records
+
+        file_hashes: dict[str, tuple[str | None, str | None]] = {}
+        with self.db() as db:
+            db.execute("BEGIN DEFERRED")
+            try:
+                proj_row = db.execute("SELECT body FROM projects WHERE id=?", (project_id,)).fetchone()
+                if proj_row is None:
+                    raise WorkspaceError("Unknown project", "not_found")
+                project = json.loads(proj_row[0])
+                multi_project = (db.execute("SELECT COUNT(*) FROM projects").fetchone()[0] or 0) > 1
+                artifacts = self.artifacts(project_id, _db=db, _file_hashes=file_hashes)
+                records = self._records_from_db(db, project_id)
+                revision = self._project_revision_from_db(db, project_id)
+                actions = [
+                    ActionService.redact_action_for_read(json.loads(r[0]))
+                    for r in db.execute("SELECT body FROM actions WHERE project=? ORDER BY rowid DESC", (project_id,))
+                ]
+                has_deps = bool(
+                    db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifact_dependencies'"
+                    ).fetchone()
+                )
+                dependencies = (
+                    [
+                        {
+                            "id": row["id"],
+                            "project_id": row["project"],
+                            "upstream_kind": row["upstream_kind"],
+                            "upstream_id": row["upstream_id"],
+                            "upstream_sha256": row["upstream_sha256"],
+                            "downstream_kind": row["downstream_kind"],
+                            "downstream_id": row["downstream_id"],
+                            "relation": row["relation"],
+                            "note": row["note"],
+                            "created_at": row["created_at"],
+                        }
+                        for row in db.execute(
+                            "SELECT id, project, upstream_kind, upstream_id, upstream_sha256, "
+                            "downstream_kind, downstream_id, relation, note, created_at "
+                            "FROM artifact_dependencies WHERE project=? ORDER BY rowid",
+                            (project_id,),
+                        ).fetchall()
+                    ]
+                    if has_deps
+                    else []
+                )
+                raw_tasks = [
+                    json.loads(row[0])
+                    for row in db.execute("SELECT body FROM tasks WHERE project=? ORDER BY rowid DESC", (project_id,))
+                ]
+            finally:
+                if db.in_transaction:
+                    db.rollback()
+
+        proj_dir = safe_path(self.root, f".research/projects/{project_id}")
+        state_path = safe_path(self.root, proj_dir / "manuscript_state.json")
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else None
-        workflow_path = safe_path(self.root, self.project_dir(project_id) / "workflow_state.yml")
+        workflow_path = safe_path(self.root, proj_dir / "workflow_state.yml")
         workflow = None
         if workflow_path.exists():
             from research_hub.workflow_runtime import load_state
             workflow = load_state(workflow_path)
-        from ._source_storage import reference as storage_reference
         warnings = [f"Source changed or unavailable: {storage_reference(a)}" for a in artifacts if not a["current"]]
         alignment_stale = False
         if state is None:
@@ -1827,24 +2021,11 @@ class Workspace:
             self.root,
             project_id,
             project_meta=project,
-            multi_project=len(self.list_projects()) > 1,
+            multi_project=multi_project,
         )
         if paper_authority.get("warning"):
             warnings.append(paper_authority["warning"])
-        from .actions import ActionService
-        with self.db() as db:
-            db.execute("BEGIN DEFERRED")
-            try:
-                records = self._records_from_db(db, project_id)
-                revision = self._project_revision_from_db(db, project_id)
-                actions = [
-                    ActionService.redact_action_for_read(json.loads(r[0]))
-                    for r in db.execute("SELECT body FROM actions WHERE project=? ORDER BY rowid DESC", (project_id,))
-                ]
-            finally:
-                if db.in_transaction:
-                    db.rollback()
-        from research_hub.run_provenance import verify_run_receipts
+
         try:
             run_verification = verify_run_receipts(
                 getattr(self, "raw_root", self.root), project_id=project_id, strict=True
@@ -1852,7 +2033,6 @@ class Workspace:
         except ValueError as exc:
             raise WorkspaceError(str(exc), "unsafe_path") from exc
 
-        from .stage_gates import _apply_source_curations, assess_project_gates
         curated_sources = _apply_source_curations(records)
         stale_impact = self.compute_stale_impact(
             project_id,
@@ -1862,6 +2042,8 @@ class Workspace:
             run_verification=run_verification,
             manuscript_state=state,
             alignment_stale=alignment_stale,
+            dependencies=dependencies,
+            file_hashes=file_hashes,
         )
         if stale_impact["has_stale"]:
             warnings.append(
@@ -1875,14 +2057,25 @@ class Workspace:
             curated_sources=curated_sources,
             run_verification=run_verification,
         )
-        from .native_summary import snapshot_records
+        preloaded_tasks = {
+            "project_id": project_id,
+            "artifacts": artifacts,
+            "records": records,
+            "projected_records": project_records(records),
+            "file_hashes": file_hashes,
+        }
+        task_service = TaskService(self)
+        tasks_out = [
+            {**t, "input_hash": digest(t["request"])}
+            if isinstance(t.get("request"), dict) and "input_hash" not in t
+            else t
+            for t in (
+                task_service._with_freshness(raw_task, _preloaded=preloaded_tasks)
+                for raw_task in raw_tasks
+            )
+        ]
         return {"ok": True, "project": project, "revision": revision, "artifacts": artifacts, "records": snapshot_records(records), "actions": actions,
-                "tasks": [
-                    {**t, "input_hash": digest(t["request"])}
-                    if isinstance(t.get("request"), dict) and "input_hash" not in t
-                    else t
-                    for t in TaskService(self).list(project_id)
-                ], "manuscript": state, "workflow": workflow,
+                "tasks": tasks_out, "manuscript": state, "workflow": workflow,
                 "paper_authority": paper_authority,
                 "stale_impact": stale_impact,
                 "stage_gates": stage_gates,
@@ -1919,7 +2112,7 @@ def build_decision_preview(
     from research_hub.run_provenance import verify_run_receipts
 
     proj = project or workspace.project(project_id)
-    proj_dir = workspace.project_dir(project_id)
+    proj_dir = safe_path(workspace.root, f".research/projects/{project_id}")
     brief_path = safe_path(workspace.root, proj_dir / "design_brief.md")
     brief_warnings: list[str] = []
     try:

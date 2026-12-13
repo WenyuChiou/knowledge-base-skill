@@ -111,6 +111,10 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 if integrations is not None and integrations.enabled:
                     result["capabilities"]["local_integrations"] = integrations.capability()
                 return self._reply(200, result)
+            if path == "/api/v1/workspace/hygiene":
+                if urlsplit(self.path).query:
+                    return self._reply(400, {"ok": False, "code": "invalid_request", "error": "Workspace hygiene inspection accepts no query parameters."})
+                return self._result(self.server._call("workspace", "hygiene-inspect", {}))
             if path == "/api/v1/integrations/status":
                 integrations = getattr(self.server, "integrations", None)
                 if integrations is None:
@@ -402,6 +406,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 resource, operation = "project", "create"
             elif parts == ["api", "v1", "workspace", "demo"]:
                 resource, operation = "project", "demo"
+            elif parts == ["api", "v1", "workspace", "hygiene", "cleanup"]:
+                resource, operation = "workspace", "hygiene-cleanup"
             elif (len(parts) == 7 and parts[:3] == ["api", "v1", "projects"]
                     and parts[4] == "dependencies" and parts[6] == "relink"):
                 extra = set(data) - {"dependency_id"}
@@ -415,7 +421,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 if parts[2] == "projects":
                     data["project_id"] = parts[3]
                     operation = {
-                        "artifacts": "register", "records": "record", "search": "search", "bootstrap": "bootstrap", "tasks": "create",
+                        "artifacts": "register", "records": "record", "search": "search", "lookup-doi": "lookup-doi", "bootstrap": "bootstrap", "tasks": "create",
                         "bind": "bind", "rebind": "rebind", "audit": "audit", "impact": "impact",
                         "envelope": "envelope", "verify-numbers": "verify-numbers",
                         "ledger": "ledger", "triad": "triad", "scoped-pass": "scoped-pass",
