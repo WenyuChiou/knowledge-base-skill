@@ -559,4 +559,49 @@ describe("SyncHooksPanel", () => {
     });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
+
+  it("sends explicit selected_source_ids and expected_revision on NotebookLM upload", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          status: "uploaded",
+          notebook_id: "nb-1",
+          notebook_name: "[Research Hub] Hydrology Agents",
+          notebook_url: "https://notebooklm.google.com/notebook/nb-1",
+          uploaded_count: 1,
+          skipped_duplicates: 0,
+          failed_count: 0,
+          uploaded_sources: [{ source_id: "src-1", title: "Agentic Watershed Simulation" }],
+          failed_sources: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    render(
+      <SyncHooksPanel
+        projectId="proj-1"
+        projectTitle="Hydrology Agents"
+        projectRevision="rev-abc-123"
+        sources={SAMPLE_SOURCES}
+        selectedIds={["src-1"]}
+        workspace={ENABLED_WORKSPACE}
+        locale="en"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "☁ Upload to NotebookLM" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/✓ Uploaded 1 to NotebookLM/)).toBeTruthy();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [calledUrl, calledInit] = fetchSpy.mock.calls[0];
+    expect(calledUrl).toBe("/api/v1/projects/proj-1/integrations/notebooklm/upload");
+    expect(JSON.parse(String(calledInit?.body))).toEqual({
+      selected_source_ids: ["src-1"],
+      expected_revision: "rev-abc-123",
+    });
+  });
 });

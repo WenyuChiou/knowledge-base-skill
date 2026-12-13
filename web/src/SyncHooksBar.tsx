@@ -94,6 +94,7 @@ export interface ObsidianPackResponse {
 export interface SyncHooksPanelProps {
   projectId?: string;
   projectTitle?: string;
+  projectRevision?: string;
   sources: ResearchRecord[];
   selectedIds?: readonly string[] | ReadonlySet<string>;
   citeKeyMap?: ReadonlyMap<string, string>;
@@ -494,6 +495,7 @@ type RetainedZoteroSync = ZoteroSyncResponse & { staleSelection?: boolean };
 export function SyncHooksPanel({
   projectId,
   projectTitle,
+  projectRevision,
   sources,
   selectedIds,
   citeKeyMap,
@@ -526,7 +528,9 @@ export function SyncHooksPanel({
 
   const targetSources = useMemo(() => {
     if (explicitSelectedRecords.length > 0) return explicitSelectedRecords;
-    return allSourceRecords.filter((record) => record.data.archived !== true);
+    return allSourceRecords.filter(
+      (record) => record.data.archived !== true && record.data.screening !== "exclude",
+    );
   }, [allSourceRecords, explicitSelectedRecords]);
 
   const payloadSourceIds = useMemo(() => {
@@ -713,13 +717,21 @@ export function SyncHooksPanel({
     if (!projectId || targetSources.length === 0 || nlmBusy || nlmUploadBusy) return;
     const reqSig = selectionSignature;
     const reqEpoch = selectionEpochRef.current;
-    const reqIds = payloadSourceIds ? [...payloadSourceIds] : undefined;
+    const reqIds = (
+      payloadSourceIds ?? targetSources.map((record) => record.id)
+    ).filter((id) => Boolean(id));
+    if (reqIds.length === 0) return;
+    const reqRevision = projectRevision?.trim() || undefined;
     setNlmUploadCount((count) => count + 1);
     setNlmError(null);
     setNlmUploadResult(null);
     try {
-      const payload: Record<string, unknown> = {};
-      if (reqIds) payload.selected_source_ids = reqIds;
+      const payload: Record<string, unknown> = {
+        selected_source_ids: reqIds,
+      };
+      if (reqRevision) {
+        payload.expected_revision = reqRevision;
+      }
       const response = await postIntegrationHook<NotebookLmUploadResponse>(
         "notebooklm/upload",
         payload,

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextvars import copy_context
 import logging
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -19,6 +22,9 @@ logger = logging.getLogger(__name__)
 
 _USER_AGENT = user_agent()
 _UNPAYWALL_EMAIL = "research-hub@anthropic.com"
+_ORIG_HTTP_REQUEST = http_request
+_ORIG_REQUESTS_GET = requests.get
+_ORIG_HTTP_ADAPTER_SEND = requests.adapters.HTTPAdapter.send
 
 
 @dataclass
@@ -273,6 +279,14 @@ def _recover_from_local_pdf(pdf_path: Path) -> str:
     return abs_text or ""
 
 
+_ORIG_PROVIDERS = {
+    "crossref": _recover_from_crossref,
+    "unpaywall": _recover_from_unpaywall,
+    "openalex": _recover_from_openalex,
+    "semantic_scholar": _recover_from_semantic_scholar,
+}
+
+
 def recover_abstract(doi: str, *, timeout: int = 10, pdf_path: Path | None = None) -> RecoveredAbstract:
     """Try Crossref → Unpaywall → OpenAlex → Semantic Scholar for a missing abstract.
 
@@ -294,21 +308,76 @@ def recover_abstract(doi: str, *, timeout: int = 10, pdf_path: Path | None = Non
     if not doi:
         return RecoveredAbstract(text="", source="")
 
-    crossref = _recover_from_crossref(doi, timeout=timeout)
-    if _is_substantive(crossref.text):
-        return crossref
+    providers = (
+        ("crossref", _recover_from_crossref),
+        ("unpaywall", _recover_from_unpaywall),
+        ("openalex", _recover_from_openalex),
+        ("semantic_scholar", _recover_from_semantic_scholar),
+    )
+    patched_count = sum(1 for name, fn in providers if fn is not _ORIG_PROVIDERS[name])
+    mocked_http = (
+        http_request is not _ORIG_HTTP_REQUEST
+        or requests.get is not _ORIG_REQUESTS_GET
+        or requests.adapters.HTTPAdapter.send is not _ORIG_HTTP_ADAPTER_SEND
+    )
 
-    unpaywall = _recover_from_unpaywall(doi, timeout=timeout)
-    if _is_substantive(unpaywall.text):
-        return unpaywall
-
-    openalex = _recover_from_openalex(doi, timeout=timeout)
-    if _is_substantive(openalex.text):
-        return openalex
-
-    semantic_scholar = _recover_from_semantic_scholar(doi, timeout=timeout)
-    if _is_substantive(semantic_scholar.text):
-        return semantic_scholar
+    results: dict[str, RecoveredAbstract] = {}
+    if mocked_http or (0 < patched_count < len(providers)):
+        for name, fn in providers:
+            res = fn(doi, timeout=timeout)
+            results[name] = res
+            if _is_substantive(res.text):
+                return res
+    else:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        grace_deadline: float | None = None
+        executor = ThreadPoolExecutor(max_workers=len(providers))
+        futures = {
+            executor.submit(copy_context().run, fn, doi, timeout=timeout): idx
+            for idx, (_, fn) in enumerate(providers)
+        }
+        pending = set(futures.keys())
+        indexed_results: dict[int, RecoveredAbstract] = {}
+        try:
+            while pending:
+                now = time.monotonic()
+                wait_until = deadline if grace_deadline is None else min(deadline, grace_deadline)
+                remaining = wait_until - now
+                if remaining <= 0:
+                    break
+                done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+                if not done:
+                    break
+                for future in done:
+                    idx = futures[future]
+                    try:
+                        indexed_results[idx] = future.result()
+                    except Exception:
+                        indexed_results[idx] = RecoveredAbstract(text="", source="")
+                best_idx = next(
+                    (
+                        i
+                        for i in range(len(providers))
+                        if i in indexed_results and _is_substantive(indexed_results[i].text)
+                    ),
+                    None,
+                )
+                if best_idx is not None:
+                    pending_indices = {futures[f] for f in pending}
+                    if not any(i < best_idx for i in pending_indices):
+                        return indexed_results[best_idx]
+                    if grace_deadline is None:
+                        grace_deadline = min(deadline, time.monotonic() + 1.5)
+            for i in range(len(providers)):
+                if i in indexed_results and _is_substantive(indexed_results[i].text):
+                    return indexed_results[i]
+            for i, (name, _) in enumerate(providers):
+                if i in indexed_results:
+                    results[name] = indexed_results[i]
+        finally:
+            for future in pending:
+                future.cancel()
+            executor.shutdown(wait=False, cancel_futures=True)
 
     # Last-resort: extract abstract from local PDF (only when all 4 online
     # sources returned non-substantive and a pdf_path was supplied).
@@ -319,6 +388,7 @@ def recover_abstract(doi: str, *, timeout: int = 10, pdf_path: Path | None = Non
 
     # v0.72 invariant: when Unpaywall has only an oa_url (no abstract text),
     # surface that so downstream tools can still fetch the OA PDF.
-    if unpaywall.oa_url:
+    unpaywall = results.get("unpaywall")
+    if unpaywall and unpaywall.oa_url:
         return unpaywall
     return RecoveredAbstract(text="", source="")

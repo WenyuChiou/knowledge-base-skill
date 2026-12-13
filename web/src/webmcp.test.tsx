@@ -407,4 +407,36 @@ describe("AgentConnectCard", () => {
     expect(screen.getByText(t("agentConnectWebMcpStandby"))).toBeInTheDocument();
     expect(screen.getByText(t("agentConnectStdioReady"))).toBeInTheDocument();
   });
+
+  it("emits research-hub-mcp config with optional --root argument", () => {
+    expect(JSON.parse(buildMcpClientConfigSnippet())).toEqual({
+      mcpServers: {
+        "research-hub": {
+          command: "research-hub-mcp",
+          args: [],
+        },
+      },
+    });
+    expect(JSON.parse(buildMcpClientConfigSnippet("  C:\\ws\\study  "))).toEqual({
+      mcpServers: {
+        "research-hub": {
+          command: "research-hub-mcp",
+          args: ["--root", "C:\\ws\\study"],
+        },
+      },
+    });
+
+    const t = translator("en");
+    const { rerender } = render(<AgentConnectCard locale="en" t={t} />);
+    expect(
+      screen.getByText(buildMcpClientConfigSnippet().trim(), { collapseWhitespace: false }),
+    ).toBeInTheDocument();
+
+    rerender(<AgentConnectCard locale="en" t={t} workspaceRoot={"C:\\ws\\study"} />);
+    expect(
+      screen.getByText(buildMcpClientConfigSnippet("C:\\ws\\study").trim(), {
+        collapseWhitespace: false,
+      }),
+    ).toBeInTheDocument();
+  });
 });

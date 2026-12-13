@@ -672,11 +672,16 @@ def assess_submission_readiness(workspace, project_id: str) -> dict[str, Any]:
         elif dr.get("exists") and not dr.get("eligible_for_design"):
             plan_issues.append(f"direction_review disposition={dr.get('disposition')}")
         if rp.get("exists") and not rp.get("ready_for_execution_gate"):
-            plan_issues.extend(rp.get("blocking_reasons") or [])
+            rp_issues: list[str] = list(rp.get("blocking_reasons") or [])
             if rp.get("blocking_unknowns"):
-                plan_issues.append(f"{len(rp['blocking_unknowns'])} unresolved blocking unknown(s)")
+                rp_issues.append(f"{len(rp['blocking_unknowns'])} unresolved blocking unknown(s)")
             if rp.get("blocked_conditions"):
-                plan_issues.append(f"{len(rp['blocked_conditions'])} blocked condition(s)")
+                rp_issues.append(f"{len(rp['blocked_conditions'])} blocked condition(s)")
+            if rp.get("question_blockers"):
+                rp_issues.append(f"{len(rp['question_blockers'])} question blocker(s)")
+            if not rp_issues:
+                rp_issues.append("Research plan execution gate is blocked.")
+            plan_issues.extend(rp_issues)
         checks.append({
             "id": "stage_gates.design_and_plan",
             "category": "stage_gates",

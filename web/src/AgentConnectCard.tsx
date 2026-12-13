@@ -7,6 +7,7 @@ export interface AgentConnectCardProps {
   locale: Locale;
   t: Translate;
   compact?: boolean;
+  workspaceRoot?: string;
 }
 
 export function buildMcpClientConfigSnippet(workspaceRoot?: string): string {
@@ -29,10 +30,14 @@ export function buildMcpClientConfigSnippet(workspaceRoot?: string): string {
 export function AgentConnectCard({
   t,
   compact = false,
+  workspaceRoot,
 }: AgentConnectCardProps) {
   const availability = useMemo(() => detectWebMcpAvailability(), []);
   const bridgeStatus = useWebMcpBridgeStatus();
-  const snippet = useMemo(() => buildMcpClientConfigSnippet(), []);
+  const snippet = useMemo(
+    () => buildMcpClientConfigSnippet(workspaceRoot),
+    [workspaceRoot],
+  );
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const resetTimerRef = useRef<number | null>(null);
 

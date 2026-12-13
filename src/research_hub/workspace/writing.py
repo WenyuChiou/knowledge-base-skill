@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import copy
 import json
 import os
 from pathlib import Path
@@ -9,6 +11,8 @@ import re
 import subprocess
 import sys
 import stat
+import tempfile
+import threading
 import uuid
 
 from research_hub.locks import file_lock
@@ -79,6 +83,27 @@ def check_alignment(workspace, project_id: str, state: dict) -> None:
             raise WorkspaceError("Manuscript .paper/ authority changed; review and rebind manuscript state.", "stale_alignment")
 
 
+_VERIFIED_ADAPTER_CACHE_LOCK = threading.Lock()
+_VERIFIED_ADAPTER_CACHE_MAX_SIZE = 16
+_VERIFIED_ADAPTER_CACHE: dict[Path, tuple[tuple[object, ...], dict, str, str]] = {}
+
+
+def _collect_scripts_py_stats(root: Path) -> tuple[tuple[str, int, int], ...]:
+    scripts_dir = safe_path(root, PREFIX + "scripts")
+    if not scripts_dir.is_dir():
+        raise WorkspaceError("Missing writing script directory", "adapter_invalid")
+    entries: list[tuple[str, int, int]] = []
+    for script in scripts_dir.rglob("*.py"):
+        rel = script.relative_to(root).as_posix()
+        checked = safe_path(root, rel, exists=True)
+        st = checked.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            raise WorkspaceError("Writing script must be a regular file", "adapter_invalid")
+        entries.append((rel, st.st_mtime_ns, st.st_size))
+    entries.sort()
+    return tuple(entries)
+
+
 class WritingAdapter:
     def __init__(self, root=None):
         configured = str(root or os.environ.get("RESEARCH_HUB_WRITING_ADAPTER", "")).strip()
@@ -89,6 +114,47 @@ class WritingAdapter:
             raise WorkspaceError("Writing bundle root must not be a symlink", "unsafe_path")
         self.root = original.resolve()
         manifest_path = safe_path(self.root, "adapter.json", exists=True)
+        manifest_stat = manifest_path.lstat()
+        if not stat.S_ISREG(manifest_stat.st_mode):
+            raise WorkspaceError("Writing adapter manifest must be a regular file", "adapter_invalid")
+
+        with _VERIFIED_ADAPTER_CACHE_LOCK:
+            cached = _VERIFIED_ADAPTER_CACHE.get(self.root)
+        if cached is not None:
+            cached_key, cached_manifest, cached_template_path, cached_sha256 = cached
+            if (
+                cached_key[0] == self.root
+                and cached_key[1] == manifest_stat.st_mtime_ns
+                and cached_key[2] == manifest_stat.st_size
+            ):
+                try:
+                    cached_files = cached_manifest.get("files", {})
+                    file_stats: list[tuple[str, int, int]] = []
+                    for relative in sorted(cached_files):
+                        fpath = safe_path(self.root, relative, exists=True)
+                        st = fpath.lstat()
+                        if not stat.S_ISREG(st.st_mode):
+                            raise WorkspaceError("Adapter file must be a regular file", "adapter_invalid")
+                        file_stats.append((relative, st.st_mtime_ns, st.st_size))
+                    scripts_stats = _collect_scripts_py_stats(self.root)
+                    current_key = (
+                        self.root,
+                        manifest_stat.st_mtime_ns,
+                        manifest_stat.st_size,
+                        tuple(file_stats),
+                        scripts_stats,
+                    )
+                    if current_key == cached_key:
+                        self.manifest = copy.deepcopy(cached_manifest)
+                        self.template_path = cached_template_path
+                        self.sha256 = cached_sha256
+                        return
+                except (WorkspaceError, OSError, ValueError):
+                    pass
+            with _VERIFIED_ADAPTER_CACHE_LOCK:
+                if _VERIFIED_ADAPTER_CACHE.get(self.root) is cached:
+                    _VERIFIED_ADAPTER_CACHE.pop(self.root, None)
+
         self.manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if (not isinstance(self.manifest, dict) or self.manifest.get("schema_version") != 1
                 or self.manifest.get("id") != "academic-writing-skills"
@@ -100,11 +166,17 @@ class WritingAdapter:
         files = self.manifest.get("files")
         if not isinstance(files, dict) or not files:
             raise WorkspaceError("Writing adapter has no verified files", "adapter_invalid")
-        for relative, expected in files.items():
-            if not isinstance(relative, str) or Path(relative).is_absolute() or "\\" in relative:
-                raise WorkspaceError("Adapter paths must be relative portable paths", "adapter_invalid")
-            if file_hash(safe_path(self.root, relative, exists=True)) != expected:
+        if any(not isinstance(relative, str) or Path(relative).is_absolute() or "\\" in relative for relative in files):
+            raise WorkspaceError("Adapter paths must be relative portable paths", "adapter_invalid")
+        verified_file_stats: list[tuple[str, int, int]] = []
+        for relative, expected in sorted(files.items()):
+            fpath = safe_path(self.root, relative, exists=True)
+            st = fpath.lstat()
+            if not stat.S_ISREG(st.st_mode):
+                raise WorkspaceError("Adapter file must be a regular file", "adapter_invalid")
+            if file_hash(fpath) != expected:
                 raise WorkspaceError(f"Writing bundle changed: {relative}", "adapter_changed")
+            verified_file_stats.append((relative, st.st_mtime_ns, st.st_size))
         for name, script in SCRIPTS.items():
             expected = PREFIX + "scripts/" + script
             if self.manifest.get("operations", {}).get(name, {}).get("script") != expected or expected not in files:
@@ -113,10 +185,29 @@ class WritingAdapter:
         if self.manifest.get("entrypoints", {}).get("state_template") != self.template_path or self.template_path not in files:
             raise WorkspaceError("Missing public manuscript state template", "adapter_invalid")
         self.sha256 = file_hash(manifest_path)
-        for script in (self.root / PREFIX / "scripts").rglob("*.py"):
-            relative = script.relative_to(self.root).as_posix()
+        scripts_stats = _collect_scripts_py_stats(self.root)
+        for relative, _, _ in scripts_stats:
             if relative not in files:
                 raise WorkspaceError("Unverified Python file in writing script directory", "adapter_invalid")
+        verified_key = (
+            self.root,
+            manifest_stat.st_mtime_ns,
+            manifest_stat.st_size,
+            tuple(verified_file_stats),
+            scripts_stats,
+        )
+        with _VERIFIED_ADAPTER_CACHE_LOCK:
+            if self.root in _VERIFIED_ADAPTER_CACHE:
+                _VERIFIED_ADAPTER_CACHE.pop(self.root, None)
+            _VERIFIED_ADAPTER_CACHE[self.root] = (
+                verified_key,
+                copy.deepcopy(self.manifest),
+                self.template_path,
+                self.sha256,
+            )
+            while len(_VERIFIED_ADAPTER_CACHE) > _VERIFIED_ADAPTER_CACHE_MAX_SIZE:
+                oldest_key = next(iter(_VERIFIED_ADAPTER_CACHE))
+                _VERIFIED_ADAPTER_CACHE.pop(oldest_key, None)
 
     def instructions(self, skill: str) -> dict[str, str]:
         if skill not in {"academic-writing-skills", "paper-review"}:
@@ -556,7 +647,8 @@ class WritingAdapter:
             "--max-tokens", str(max_tokens),
             "--json",
         ]
-        if authority["status"] == "active" and authority.get("relative_path"):
+        has_active_paper_dir = bool(authority["status"] == "active" and authority.get("relative_path"))
+        if has_active_paper_dir:
             paper_dir = safe_path(workspace.root, authority["relative_path"])
             script_args += ["--paper-dir", str(paper_dir)]
         if target is not None:
@@ -577,9 +669,17 @@ class WritingAdapter:
                     checked_files[resolved_c.relative_to(workspace.root).as_posix()] = file_hash(resolved_c)
                     script_args.append(str(resolved_c))
 
-        returncode, report = self._run_verified_script(
-            verified, workspace, "build_context_envelope.py", script_args, label="Envelope builder"
+        paper_ctx = (
+            contextlib.nullcontext(None)
+            if has_active_paper_dir
+            else tempfile.TemporaryDirectory(prefix="rh-no-paper-")
         )
+        with paper_ctx as empty_paper_dir:
+            if empty_paper_dir is not None:
+                script_args += ["--paper-dir", empty_paper_dir]
+            returncode, report = self._run_verified_script(
+                verified, workspace, "build_context_envelope.py", script_args, label="Envelope builder"
+            )
         if file_hash(state) != state_hash or any(
             file_hash(safe_path(workspace.root, rel, exists=True)) != expected
             for rel, expected in checked_files.items()
@@ -941,7 +1041,8 @@ class WritingAdapter:
             "--max-tokens", str(max_tokens),
             "--json",
         ]
-        if authority["status"] == "active" and authority.get("relative_path"):
+        has_active_paper_dir = bool(authority["status"] == "active" and authority.get("relative_path"))
+        if has_active_paper_dir:
             paper_dir = safe_path(workspace.root, authority["relative_path"])
             script_args += ["--paper-dir", str(paper_dir)]
         if target is not None:
@@ -976,9 +1077,17 @@ class WritingAdapter:
             checked_files[reply_path.relative_to(workspace.root).as_posix()] = file_hash(reply_path)
             script_args += ["--verify-reply", str(reply_path)]
 
-        returncode, report = self._run_verified_script(
-            verified, workspace, "run_scoped_manuscript_pass.py", script_args, label="Scoped manuscript pass"
+        paper_ctx = (
+            contextlib.nullcontext(None)
+            if has_active_paper_dir
+            else tempfile.TemporaryDirectory(prefix="rh-no-paper-")
         )
+        with paper_ctx as empty_paper_dir:
+            if empty_paper_dir is not None:
+                script_args += ["--paper-dir", empty_paper_dir]
+            returncode, report = self._run_verified_script(
+                verified, workspace, "run_scoped_manuscript_pass.py", script_args, label="Scoped manuscript pass"
+            )
         if file_hash(state) != state_hash or any(
             file_hash(safe_path(workspace.root, rel, exists=True)) != expected
             for rel, expected in checked_files.items()
@@ -1297,23 +1406,31 @@ def discover_local_writing_adapter(
             except OSError:
                 continue
 
-    verified: list[tuple[tuple[tuple[int, ...], int, str, str], int, Path, "WritingAdapter"]] = []
-    for root_idx, candidate in candidates:
+    ordered: list[tuple[tuple[tuple[int, ...], int, str, str], int, int, Path]] = []
+    for order_idx, (root_idx, candidate) in enumerate(candidates):
+        if re.match(r"^v?\d+", candidate.name, re.IGNORECASE):
+            version_key = _version_sort_key(candidate.name)
+        else:
+            try:
+                manifest_file = candidate / "adapter.json"
+                if _is_reparse_or_symlink(manifest_file):
+                    continue
+                manifest_data = json.loads(manifest_file.read_text(encoding="utf-8"))
+                skill_ver = str(manifest_data.get("skill_version") or "") if isinstance(manifest_data, dict) else ""
+                version_key = _version_sort_key(skill_ver)
+            except (OSError, ValueError, TypeError):
+                continue
+        ordered.append((version_key, -root_idx, -order_idx, candidate))
+
+    ordered.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    for _, _, _, candidate in ordered:
         try:
             adapter = WritingAdapter(candidate)
             resolved = candidate.resolve()
         except (WorkspaceError, OSError, ValueError, TypeError):
             continue
-        if re.match(r"^v?\d+", candidate.name, re.IGNORECASE):
-            version_key = _version_sort_key(candidate.name)
-        else:
-            version_key = _version_sort_key(str(adapter.manifest.get("skill_version") or ""))
-        verified.append((version_key, -root_idx, resolved, adapter))
-
-    if not verified:
-        return None
-    _, _, best_path, best_adapter = max(verified, key=lambda item: (item[0], item[1]))
-    return best_path, best_adapter
+        return resolved, adapter
+    return None
 
 
 def ensure_writing_adapter_env(search_roots: list[Path] | None = None) -> dict[str, str] | None:

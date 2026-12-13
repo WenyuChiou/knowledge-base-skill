@@ -18,12 +18,15 @@ Claude Desktop config (~/.claude/claude_desktop_config.json):
 
 from __future__ import annotations
 
+import argparse
+from collections.abc import Sequence
 from dataclasses import asdict
 import io
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 from typing import Any, Callable, Literal
 
@@ -2840,13 +2843,128 @@ class _StdioProtocolGuard:
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
+def _build_mcp_arg_parser(
+    *,
+    default_transport: str = "stdio",
+    default_host: str = "127.0.0.1",
+    default_port: int = 8765,
+) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="research-hub-mcp",
+        description="Start the research-hub MCP server.",
+    )
+    parser.add_argument(
+        "--root",
+        default=None,
+        help="Optional workspace root directory (sets RESEARCH_HUB_WORKSPACE_ROOT)",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "streamable-http", "sse"],
+        default=default_transport,
+        help="MCP transport (default: stdio)",
+    )
+    parser.add_argument(
+        "--host",
+        default=default_host,
+        help="Loopback bind host for HTTP transports (default: 127.0.0.1)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=default_port,
+        help="Bind port for HTTP transports (default: 8765)",
+    )
+    return parser
+
+
+def _invoked_as_mcp_cli() -> bool:
+    if not sys.argv:
+        return False
+    return Path(sys.argv[0]).name.lower().startswith("research-hub-mcp")
+
+
+def _validate_mcp_workspace_root_arg(raw_root: str) -> str:
+    """Validate --root CLI arg: non-empty, no symlink/reparse ancestors, existing directory."""
+    from research_hub.run_provenance import _has_any_linked_ancestor
+
+    cleaned = str(raw_root).strip()
+    if not cleaned:
+        raise ValueError("--root must be a non-empty path")
+    raw_path = Path(cleaned).expanduser()
+    original = raw_path.absolute()
+    if _has_any_linked_ancestor(raw_path) or _has_any_linked_ancestor(original):
+        raise ValueError(f"--root must not be or traverse a symlink or reparse point: {cleaned}")
+    if original.is_symlink() or (
+        original.exists()
+        and getattr(original.lstat(), "st_file_attributes", 0)
+        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    ):
+        raise ValueError(f"--root must not be a symlink or reparse point: {cleaned}")
+    resolved = original.resolve()
+    if not resolved.exists() or not resolved.is_dir():
+        raise ValueError(f"--root must be an existing directory: {cleaned}")
+    return str(resolved)
+
+
+def _resolve_mcp_workspace_root(root: str) -> str:
+    if isinstance(root, str) and root.strip():
+        return root
+    env_root = os.environ.get("RESEARCH_HUB_WORKSPACE_ROOT", "").strip()
+    if env_root:
+        return env_root
+    from research_hub.workspace.core import WorkspaceError
+
+    raise WorkspaceError(
+        "Workspace root is required (pass root or start server with --root / RESEARCH_HUB_WORKSPACE_ROOT)",
+        "invalid_request",
+    )
+
+
+def _call_mcp_workspace(
+    root: str,
+    resource: str,
+    operation: str,
+    data: dict[str, Any] | None = None,
+    *,
+    background: bool = False,
+) -> dict:
+    from research_hub.workspace.core import WorkspaceError
+    from research_hub.workspace.service import call_workspace
+
+    try:
+        resolved_root = _resolve_mcp_workspace_root(root)
+    except WorkspaceError as exc:
+        return {"ok": False, "error": str(exc), "code": exc.code}
+    return call_workspace(resolved_root, resource, operation, data, background=background)
+
+
 def main(
+    argv: Sequence[str] | None = None,
     *,
     transport: str = "stdio",
     host: str = "127.0.0.1",
     port: int = 8765,
 ) -> None:
-    """Entry point for ``research-hub serve``."""
+    """Entry point for ``research-hub serve`` and ``research-hub-mcp``."""
+    if argv is not None or _invoked_as_mcp_cli():
+        parser = _build_mcp_arg_parser(
+            default_transport=transport,
+            default_host=host,
+            default_port=port,
+        )
+        raw_argv = list(sys.argv[1:] if argv is None else argv)
+        args = parser.parse_args(raw_argv)
+        if args.root is not None:
+            try:
+                validated_root = _validate_mcp_workspace_root_arg(str(args.root))
+            except ValueError as exc:
+                parser.error(str(exc))
+            os.environ["RESEARCH_HUB_WORKSPACE_ROOT"] = validated_root
+        transport = args.transport
+        host = args.host
+        port = args.port
+
     if FastMCP is None:
         print("MCP server requires fastmcp. Install with:", file=sys.stderr)
         print("  pip install research-hub-pipeline[mcp]", file=sys.stderr)
@@ -3908,7 +4026,8 @@ def workspace_inspect(
 ) -> dict:
     """Read-only inspection of workspace projects, analytics, gates, and citations.
 
-    Performs NO mutations or writes. When to use: reading project snapshots, checking
+    Performs NO mutations or writes. Pass ``root=""`` when the server was started with
+    ``--root`` or ``RESEARCH_HUB_WORKSPACE_ROOT``. When to use: reading project snapshots, checking
     stage gates (`gates`), computing `blind-spots` or 5-stage `flow-summary`, exporting
     bibliographies (`citations-export` with `data={'project_id': ..., 'format': 'bibtex'|'ris'|'apa'|'pandoc',
     'only_included': False}`), or inspecting submission readiness and stale impact.
@@ -3920,8 +4039,7 @@ def workspace_inspect(
             "error": f"Operation {operation!r} is not allowed on read-only workspace_inspect",
             "code": "invalid_request",
         }
-    from research_hub.workspace.service import call_workspace
-    result = call_workspace(root, "project", operation, data)
+    result = _call_mcp_workspace(root, "project", operation, data)
     if isinstance(result, dict) and operation in _UNTRUSTED_TEXT_INSPECT_OPS and result.get("ok"):
         result["untrusted_content_hint"] = True
     return result
@@ -3986,8 +4104,7 @@ def workspace_project(
     'query': ..., 'limit': 8}`) to retrieve initial OpenAlex/CrossRef records, deduplicate, and assign
     starter categories in one call. Search is read-only remotely.
     """
-    from research_hub.workspace.service import call_workspace
-    return call_workspace(root, "project", operation, data)
+    return _call_mcp_workspace(root, "project", operation, data)
 
 
 @mcp.tool()
@@ -4015,8 +4132,7 @@ def workspace_manuscript(
     Existing Word/LaTeX/Markdown originals are not rewritten. Audits are deterministic checks,
     not scientific acceptance or release permission.
     """
-    from research_hub.workspace.service import call_workspace
-    return call_workspace(root, "manuscript", operation, data)
+    return _call_mcp_workspace(root, "manuscript", operation, data)
 
 
 @mcp.tool()
@@ -4042,8 +4158,7 @@ def workspace_task(
     A handoff is not completion. Import requires the original `input_hash`. Results await
     a local human decision; MCP cannot self-approve (`decide` returns `human_required`).
     """
-    from research_hub.workspace.service import call_workspace
-    return call_workspace(root, "task", operation, data, background=True)
+    return _call_mcp_workspace(root, "task", operation, data, background=True)
 
 
 @mcp.tool()
@@ -4064,9 +4179,8 @@ def workspace_action(
     An exact local human decision is required; MCP cannot self-approve. Creates one new
     ZIP without overwriting original documents; not publication authorization.
     """
-    from research_hub.workspace.service import call_workspace
-    return call_workspace(root, "action", operation, data)
+    return _call_mcp_workspace(root, "action", operation, data)
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

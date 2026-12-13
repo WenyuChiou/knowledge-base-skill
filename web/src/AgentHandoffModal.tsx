@@ -666,6 +666,7 @@ export function AgentHandoffModal({
   screenings,
   projectId,
   projectTitle,
+  projectRevision,
   workspace,
   liveIntegrations,
   citeKeyMap,
@@ -685,6 +686,7 @@ export function AgentHandoffModal({
   screenings: Map<string, "include" | "exclude" | null>;
   projectId?: string;
   projectTitle?: string;
+  projectRevision?: string;
   workspace?: Workspace | null;
   liveIntegrations?: IntegrationLiveState;
   citeKeyMap?: ReadonlyMap<string, string>;
@@ -1203,6 +1205,7 @@ export function AgentHandoffModal({
             <SyncHooksPanel
               projectId={projectId}
               projectTitle={projectTitle}
+              projectRevision={projectRevision}
               sources={targetRecords}
               selectedIds={workspaceSourceIds}
               citeKeyMap={exportKeyMap}

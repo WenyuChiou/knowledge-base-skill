@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import asdict
 import json
 import os
@@ -176,14 +178,27 @@ def _search(
         else:
             print(json.dumps([asdict(r) for r in results], indent=2, ensure_ascii=False))
         return 0
+    verified_flags = [False] * len(results)
+    if verify:
+        doi_indices = [i for i, result in enumerate(results) if result.doi]
+        if doi_indices:
+            with ThreadPoolExecutor(max_workers=min(4, len(doi_indices))) as executor:
+                future_map = {
+                    executor.submit(copy_context().run, verify_doi, results[i].doi): i
+                    for i in doi_indices
+                }
+                for future, idx in future_map.items():
+                    try:
+                        verified_flags[idx] = bool(future.result().ok)
+                    except Exception:
+                        verified_flags[idx] = False
     for i, result in enumerate(results):
         line = (
             f"{result.title}\t{result.doi or result.arxiv_id}\t"
             f"{result.year or '????'}\t{result.citation_count}\t{result.source}"
         )
         if verify:
-            verified = bool(result.doi) and verify_doi(result.doi).ok
-            line += "\tVERIFIED" if verified else "\tUNVERIFIED"
+            line += "\tVERIFIED" if verified_flags[i] else "\tUNVERIFIED"
         if screen and verdicts is not None:
             verdict = verdicts[i]
             line += (

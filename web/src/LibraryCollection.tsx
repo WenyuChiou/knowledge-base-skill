@@ -37,6 +37,7 @@ export function LibraryCollection(props: {
   sources: ResearchRecord[]; screenings: ResearchRecord[]; curations?: ResearchRecord[]; claims?: ResearchRecord[]; locale?: Locale; t: Translate;
   projectId?: string;
   projectTitle?: string;
+  projectRevision?: string;
   onScreen: (sourceId: string, decision: string, rationale: string) => Promise<void>;
   onCurate?: (sourceId: string, curation: SourceCurationInput) => Promise<void>;
   onAddSource?: (source: QuickAddSourceInput) => Promise<void>;

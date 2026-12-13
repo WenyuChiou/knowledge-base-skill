@@ -228,6 +228,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             status = 403
         elif result.get("code") == "revision_conflict":
             status = 409
+        elif result.get("code") == "provider_unavailable":
+            status = 502
         else:
             status = 400
         self._reply(status, result)
@@ -378,7 +380,15 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                     try:
                         return self._reply(200, hook_fn(parts[3], data))
                     except WorkspaceError as exc:
-                        status = 403 if exc.code == "integrations_unavailable" else 400
+                        status = (
+                            403
+                            if exc.code == "integrations_unavailable"
+                            else 409
+                            if exc.code == "revision_conflict"
+                            else 502
+                            if exc.code in {"nlm_lookup_failed", "provider_unavailable"}
+                            else 400
+                        )
                         return self._reply(status, {"ok": False, "error": str(exc), "code": exc.code})
             resource = operation = None
             proof = None
@@ -435,7 +445,15 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                 raise WorkspaceError("Unknown workspace route", "not_found")
             self._result(self.server._call(resource, operation, data, proof=proof, background=True))
         except WorkspaceError as exc:
-            status = 403 if exc.code == "human_required" else 409 if exc.code == "revision_conflict" else 400
+            status = (
+                403
+                if exc.code == "human_required"
+                else 409
+                if exc.code == "revision_conflict"
+                else 502
+                if exc.code == "provider_unavailable"
+                else 400
+            )
             self._reply(status, {"ok": False, "error": str(exc), "code": exc.code})
         except (ValueError, OSError) as exc:
             self._reply(400, {"ok": False, "error": str(exc), "code": "invalid_request"})
