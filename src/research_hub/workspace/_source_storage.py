@@ -113,9 +113,12 @@ def row(db, artifact):
     return found
 
 
-def read_blob(workspace, artifact):
-    with workspace.db() as db:
-        raw = row(db, artifact)['content']
+def read_blob(workspace, artifact, *, _db=None):
+    if _db is not None:
+        raw = row(_db, artifact)['content']
+    else:
+        with workspace.db() as db:
+            raw = row(db, artifact)['content']
     if hashlib.sha256(raw).hexdigest() != artifact['sha256']:
         raise WorkspaceError('Saved-text bytes changed', 'stale_input')
     try:
@@ -127,9 +130,9 @@ def read_blob(workspace, artifact):
     return raw
 
 
-def current_hash(workspace, artifact):
+def current_hash(workspace, artifact, *, _db=None):
     if is_blob(artifact):
-        return hashlib.sha256(read_blob(workspace, artifact)).hexdigest()
+        return hashlib.sha256(read_blob(workspace, artifact, _db=_db)).hexdigest()
     return file_hash(safe_path(workspace.root, artifact['path'], exists=True))
 
 

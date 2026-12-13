@@ -581,6 +581,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Explicit MCP config file path override",
     )
+    install_parser.add_argument(
+        "--workspace-root",
+        default=None,
+        help="Optional workspace root directory passed to research-hub-mcp --root <path> when using --mcp",
+    )
 
     subparsers.add_parser(
         "where",
@@ -685,46 +690,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Answer detail level (default: gist)",
     )
 
-    open_parser = subparsers.add_parser(
-        "open",
-        help="Open the local visual research workspace in your browser (no vault config required)",
-    )
-    open_parser.add_argument(
-        "--root",
-        default=None,
-        help="Workspace directory (defaults to ~/research-hub-workspace)",
-    )
-    open_parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Create the two offline sample projects if the workspace directory is new or empty",
-    )
-    open_parser.add_argument(
-        "--port",
-        type=int,
-        default=8765,
-        help="Localhost port for the workspace UI (default: 8765)",
-    )
-    open_parser.add_argument(
-        "--no-browser",
-        action="store_true",
-        help="Print the workspace URL without opening a browser tab automatically",
-    )
-    open_parser.add_argument(
-        "--obsidian-vault",
-        default=None,
-        help="Authorize metadata-only validation of this exact existing local vault; no configuration is saved",
-    )
-    open_parser.add_argument(
-        "--library-snapshot",
-        default=None,
-        help="Read this exact existing local Library metadata JSON; no vault scan or configuration save",
-    )
-    open_parser.add_argument(
-        "--human-approvals",
-        action="store_true",
-        help="Enable local UI decisions after an interactive operator confirmation",
-    )
+    from research_hub.workspace.open_cli import add_open_parser
+    add_open_parser(subparsers)
 
     serve_parser = subparsers.add_parser(
         "serve",
@@ -2945,7 +2912,7 @@ def _main_dispatch(args, parser) -> int:
 
     _warn_cli_deprecated_alias_from_args(args)
 
-    if args.command in {"project", "manuscript", "task", "action"}:
+    if args.command in {"project", "manuscript", "task", "action", "workspace"}:
         from research_hub.workspace.cli import dispatch_workspace
         return dispatch_workspace(args)
     if args.command == "open":
@@ -2982,7 +2949,7 @@ def _main_dispatch(args, parser) -> int:
     if args.command == "paper" and getattr(args, "paper_command", None) == "direction-check":
         return _paper_command(args)
 
-    exempt_commands = {"init", "setup", "doctor", "workflow", "install", "examples", "where", "config", "ezproxy", "package-dxt", "describe", "context", "source"}
+    exempt_commands = {"init", "setup", "doctor", "workflow", "install", "examples", "where", "config", "ezproxy", "package-dxt", "describe", "context", "source", "serve"}
 
     if args.command not in exempt_commands and get_config is require_config.__globals__["get_config"]:
         require_config()
@@ -3153,6 +3120,9 @@ def _main_dispatch(args, parser) -> int:
             return _source_import_saved(args)
         if args.source_command == "validate":
             return _source_validate(args)
+        if args.source_command in {"curate-batch", "screen-batch"}:
+            from research_hub.workspace.cli import dispatch_workspace
+            return dispatch_workspace(args)
         parser.error("source requires a subcommand")
         return 2
     if args.command == "ask":
@@ -3163,6 +3133,8 @@ def _main_dispatch(args, parser) -> int:
         print(_json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result.get("ok") else 1
     if args.command == "serve":
+        if getattr(args, "dashboard", False) and get_config is require_config.__globals__["get_config"]:
+            require_config()
         cfg = get_config()
         return _cmd_serve(args, cfg)
     if args.command == "plan":

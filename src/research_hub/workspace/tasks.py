@@ -172,10 +172,25 @@ class TaskService:
     def __init__(self, workspace):
         self.workspace = workspace
 
-    def list(self, project_id: str) -> list[dict]:
+    def list(self, project_id: str, *, _preloaded: dict | None = None) -> list[dict]:
         with self.workspace.db() as db:
             tasks = [json.loads(row[0]) for row in db.execute("SELECT body FROM tasks WHERE project=? ORDER BY rowid DESC", (project_id,))]
-        return [self._with_freshness(task) for task in tasks]
+        if not tasks:
+            return []
+        preloaded = _preloaded
+        if preloaded is None:
+            from .native_summary import project_records
+            file_hashes: dict[str, tuple[str | None, str | None]] = {}
+            artifacts = self.workspace.artifacts(project_id, _file_hashes=file_hashes)
+            records = self.workspace.records(project_id)
+            preloaded = {
+                "project_id": project_id,
+                "artifacts": artifacts,
+                "records": records,
+                "projected_records": project_records(records),
+                "file_hashes": file_hashes,
+            }
+        return [self._with_freshness(task, _preloaded=preloaded) for task in tasks]
 
     def get(self, task_id: str, db=None) -> dict:
         if db is None:
@@ -192,9 +207,9 @@ class TaskService:
         with self.workspace.db() as connection:
             return self.get(task_id, connection)["status"]
 
-    def _with_freshness(self, task: dict) -> dict:
+    def _with_freshness(self, task: dict, *, _preloaded: dict | None = None) -> dict:
         """Attach a live, read-only projection without changing the task record."""
-        return {**task, "freshness": self.assess_freshness(task)}
+        return {**task, "freshness": self.assess_freshness(task, _preloaded=_preloaded)}
 
     @staticmethod
     def _reference(kind: str, ref: str, *, path: str | None = None,
@@ -211,16 +226,26 @@ class TaskService:
 
     def _file_reference(self, *, kind: str, ref: str, path_value: str,
                         expected_sha256: str, missing_message: str,
-                        changed_message: str, changed_code: str) -> tuple[dict, list[dict]]:
-        try:
-            path = safe_path(self.workspace.root, path_value, exists=True)
-            observed = file_hash(path)
-        except (WorkspaceError, OSError, TypeError, ValueError) as exc:
+                        changed_message: str, changed_code: str,
+                        _file_hashes: dict[str, tuple[str | None, str | None]] | None = None) -> tuple[dict, list[dict]]:
+        observed: str | None = None
+        err_name: str | None = None
+        if _file_hashes is not None and path_value in _file_hashes:
+            observed, err_name = _file_hashes[path_value]
+        else:
+            try:
+                path = safe_path(self.workspace.root, path_value, exists=True)
+                observed = file_hash(path)
+            except (WorkspaceError, OSError, TypeError, ValueError) as exc:
+                err_name = type(exc).__name__
+            if _file_hashes is not None:
+                _file_hashes[path_value] = (observed, err_name)
+        if err_name is not None or observed is None:
             message = missing_message
             reference = self._reference(kind, ref, path=path_value,
                                         expected_sha256=expected_sha256, status="unknown")
             return reference, [{"code": "source-unavailable", "message": message,
-                                "ref": ref, "detail": type(exc).__name__}]
+                                "ref": ref, "detail": err_name or "OSError"}]
         status = "current" if observed == expected_sha256 else "stale"
         reference = self._reference(kind, ref, path=path_value,
                                     expected_sha256=expected_sha256,
@@ -230,11 +255,13 @@ class TaskService:
                                 "ref": ref}]
         return reference, []
 
-    def _input_assessment(self, task: dict) -> tuple[list[dict], list[dict]]:
+    def _input_assessment(self, task: dict, *, _preloaded: dict | None = None) -> tuple[list[dict], list[dict]]:
         """Shared input checks for display and every execution/approval gate."""
         references: list[dict] = []
         reasons: list[dict] = []
         project_id = task.get("project_id", "")
+        preloaded = _preloaded if (_preloaded is not None and _preloaded.get("project_id") == project_id) else None
+        file_hashes = preloaded.get("file_hashes") if preloaded is not None else None
         request = task.get("request") if isinstance(task.get("request"), dict) else {}
         from .native_summary import contains_native
         if contains_native(request.get("records", [])):
@@ -247,21 +274,38 @@ class TaskService:
             return sorted((a["id"], storage_identity(a), a["role"], a["sha256"]) for a in rows)
 
         try:
+            expected_identity = identity(requested_artifacts)
             if request.get("operation") == "paper-abstract-draft":
                 from .research_draft import selected_artifact
                 current_artifacts = [selected_artifact(self.workspace, project_id, request["research_draft"]["source_selection"]["artifact_id"])]
+                observed_identity = identity(current_artifacts)
+                observed_artifacts_digest = digest(observed_identity)
             elif isinstance(request.get("selected_source_ids"), list):
                 selected_set = set(request["selected_source_ids"])
-                current_artifacts = self.workspace.artifacts(project_id, source_record_ids=selected_set)
+                if preloaded is not None and "artifacts" in preloaded:
+                    current_artifacts = [
+                        a for a in preloaded["artifacts"] if a.get("source_record_id") in selected_set
+                    ]
+                else:
+                    current_artifacts = self.workspace.artifacts(project_id, source_record_ids=selected_set)
+                observed_identity = identity(current_artifacts)
+                observed_artifacts_digest = digest(observed_identity)
             else:
-                current_artifacts = self.workspace.artifacts(project_id)
-            expected_identity = identity(requested_artifacts)
-            observed_identity = identity(current_artifacts)
+                if preloaded is not None and "artifacts" in preloaded:
+                    if "all_artifacts_identity" not in preloaded:
+                        preloaded["all_artifacts_identity"] = identity(preloaded["artifacts"])
+                        preloaded["all_artifacts_identity_digest"] = digest(preloaded["all_artifacts_identity"])
+                    observed_identity = preloaded["all_artifacts_identity"]
+                    observed_artifacts_digest = preloaded["all_artifacts_identity_digest"]
+                else:
+                    current_artifacts = self.workspace.artifacts(project_id)
+                    observed_identity = identity(current_artifacts)
+                    observed_artifacts_digest = digest(observed_identity)
             active_status = "current" if observed_identity == expected_identity else "stale"
             active_ref = self._reference(
                 "active-project-artifacts", f"project:{project_id}:artifacts",
                 expected_sha256=digest(expected_identity),
-                observed_sha256=digest(observed_identity), status=active_status)
+                observed_sha256=observed_artifacts_digest, status=active_status)
             references.append(active_ref)
             if active_status == "stale":
                 reasons.append({"code": "active-artifacts-changed",
@@ -279,13 +323,25 @@ class TaskService:
             if isinstance(item, dict) and "storage" in item:
                 from ._source_storage import current_hash
                 ref = f"artifact:{item.get('id', 'unknown')}"
+                blob_cache = preloaded.setdefault("blob_hashes", {}) if preloaded is not None else None
+                cache_key = str(item.get("id") or "")
                 try:
-                    observed = current_hash(self.workspace, item)
+                    if blob_cache is not None and cache_key and cache_key in blob_cache:
+                        cached_blob = blob_cache[cache_key]
+                        if isinstance(cached_blob, Exception):
+                            raise cached_blob
+                        observed = cached_blob
+                    else:
+                        observed = current_hash(self.workspace, item)
+                        if blob_cache is not None and cache_key:
+                            blob_cache[cache_key] = observed
                     status = "current" if observed == item.get("sha256") else "stale"
                     references.append(self._reference("artifact", ref, expected_sha256=item.get("sha256"), observed_sha256=observed, status=status))
                     if status != "current":
                         reasons.append({"code": "stale-input", "message": "Saved-text input changed", "ref": ref})
                 except (WorkspaceError, OSError, ValueError, TypeError, KeyError) as error:
+                    if blob_cache is not None and cache_key:
+                        blob_cache[cache_key] = error
                     status = "stale" if getattr(error, "code", None) == "stale_input" else "unknown"
                     references.append(self._reference("artifact", ref, status=status))
                     reasons.append({"code": "stale-input" if status == "stale" else "source-unavailable",
@@ -303,7 +359,8 @@ class TaskService:
                 expected_sha256=item.get("sha256", ""),
                 missing_message=f"Task input is unavailable: {item['path']}",
                 changed_message=f"Task input changed: {item['path']}",
-                changed_code="stale-input")
+                changed_code="stale-input",
+                _file_hashes=file_hashes)
             references.append(reference)
             reasons.extend(found)
 
@@ -322,7 +379,8 @@ class TaskService:
                 expected_sha256=item.get("sha256", ""),
                 missing_message=f"Reviewed candidate is unavailable: {item['path']}",
                 changed_message=f"Reviewed candidate changed: {item['path']}",
-                changed_code="stale-candidate")
+                changed_code="stale-candidate",
+                _file_hashes=file_hashes)
             references.append(reference)
             reasons.extend(found)
 
@@ -346,19 +404,33 @@ class TaskService:
 
             from .native_summary import project_records
             expected_records = scientific(request.get("records", []))
+            expected_hash = digest(expected_records)
             if request.get("operation") == "paper-abstract-draft":
-                observed_records = []
+                observed_hash = digest([])
             elif isinstance(request.get("selected_source_ids"), list):
                 selected_set = set(request["selected_source_ids"])
-                observed_records = scientific(project_records([
-                    r for r in self.workspace.records(project_id)
-                    if (r.get("kind") == "source" and r.get("id") in selected_set)
-                    or (r.get("kind") in {"screening", "source_curation"} and isinstance(r.get("data"), dict) and r["data"].get("source_id") in selected_set)
-                ]))
+                if preloaded is not None and "projected_records" in preloaded:
+                    observed_records = scientific([
+                        r for r in preloaded["projected_records"]
+                        if (r.get("kind") == "source" and r.get("id") in selected_set)
+                        or (r.get("kind") in {"screening", "source_curation"} and isinstance(r.get("data"), dict) and r["data"].get("source_id") in selected_set)
+                    ])
+                else:
+                    observed_records = scientific(project_records([
+                        r for r in self.workspace.records(project_id)
+                        if (r.get("kind") == "source" and r.get("id") in selected_set)
+                        or (r.get("kind") in {"screening", "source_curation"} and isinstance(r.get("data"), dict) and r["data"].get("source_id") in selected_set)
+                    ]))
+                observed_hash = digest(observed_records)
             else:
-                observed_records = scientific(project_records(self.workspace.records(project_id)))
-            expected_hash = digest(expected_records)
-            observed_hash = digest(observed_records)
+                if preloaded is not None and "projected_records" in preloaded:
+                    hash_key = "observed_records_hash_reviews" if include_reviews else "observed_records_hash_noreviews"
+                    if hash_key not in preloaded:
+                        preloaded[hash_key] = digest(scientific(preloaded["projected_records"]))
+                    observed_hash = preloaded[hash_key]
+                else:
+                    observed_records = scientific(project_records(self.workspace.records(project_id)))
+                    observed_hash = digest(observed_records)
             records_status = "current" if expected_hash == observed_hash else "stale"
             ref = f"project:{project_id}:evidence-records"
             references.append(self._reference("project-evidence", ref,
@@ -383,7 +455,8 @@ class TaskService:
                 kind="manuscript-state", ref=ref, path_value=manuscript_path,
                 expected_sha256=request.get("manuscript_state_sha256", ""),
                 missing_message="Manuscript authority is unavailable",
-                changed_message="Manuscript authority changed", changed_code="stale-input")
+                changed_message="Manuscript authority changed", changed_code="stale-input",
+                _file_hashes=file_hashes)
             references.append(reference)
             reasons.extend(found)
 
@@ -391,9 +464,19 @@ class TaskService:
         if expected_adapter:
             ref = "writing-adapter:bundle"
             try:
-                from .writing import WritingAdapter
-                observed_adapter = WritingAdapter().sha256
+                if preloaded is not None and "writing_adapter_sha256" in preloaded:
+                    cached_adapter = preloaded["writing_adapter_sha256"]
+                    if isinstance(cached_adapter, Exception):
+                        raise cached_adapter
+                    observed_adapter = cached_adapter
+                else:
+                    from .writing import WritingAdapter
+                    observed_adapter = WritingAdapter().sha256
+                    if preloaded is not None:
+                        preloaded["writing_adapter_sha256"] = observed_adapter
             except (OSError, WorkspaceError, TypeError, ValueError) as exc:
+                if preloaded is not None:
+                    preloaded["writing_adapter_sha256"] = exc
                 observed_adapter = None
                 status = "unknown"
                 reasons.append({"code": "source-unavailable",
@@ -414,8 +497,18 @@ class TaskService:
         ):
             expected_ws = request.get("writing_state_digests")
             try:
-                observed_ws = _collect_writing_state_digests(self.workspace, project_id)
+                if preloaded is not None and "writing_state_digests" in preloaded:
+                    cached_ws = preloaded["writing_state_digests"]
+                    if isinstance(cached_ws, Exception):
+                        raise cached_ws
+                    observed_ws = cached_ws
+                else:
+                    observed_ws = _collect_writing_state_digests(self.workspace, project_id)
+                    if preloaded is not None:
+                        preloaded["writing_state_digests"] = observed_ws
             except (WorkspaceError, OSError, KeyError, TypeError, ValueError) as exc:
+                if preloaded is not None:
+                    preloaded["writing_state_digests"] = exc
                 ref = f"project:{project_id}:writing-state"
                 references.append(self._reference("writing-state", ref, status="unknown"))
                 reasons.append({
@@ -454,7 +547,7 @@ class TaskService:
                 references.append(self._reference("research-draft", ref, status="current"))
         return references, reasons
 
-    def _output_assessment(self, task: dict) -> tuple[list[dict], list[dict]]:
+    def _output_assessment(self, task: dict, *, _preloaded: dict | None = None) -> tuple[list[dict], list[dict]]:
         references: list[dict] = []
         reasons: list[dict] = []
         proposal_ref = f"task:{task.get('id', 'unknown')}:result"
@@ -522,20 +615,22 @@ class TaskService:
                                 "message": "Candidate artifact reference is invalid", "ref": ref})
                 continue
             ref = f"workspace:{item['path']}"
+            file_hashes = _preloaded.get("file_hashes") if (_preloaded is not None and _preloaded.get("project_id") == task.get("project_id")) else None
             reference, found = self._file_reference(
                 kind="candidate-artifact", ref=ref, path_value=item["path"],
                 expected_sha256=item.get("sha256", ""),
                 missing_message=f"Candidate artifact is unavailable: {item['path']}",
-                changed_message="Candidate changed after review", changed_code="stale-candidate")
+                changed_message="Candidate changed after review", changed_code="stale-candidate",
+                _file_hashes=file_hashes)
             references.append(reference)
             reasons.extend(found)
         return references, reasons
 
-    def assess_freshness(self, task: dict) -> dict:
+    def assess_freshness(self, task: dict, *, _preloaded: dict | None = None) -> dict:
         """Assess stored task bindings without persisting or repairing them."""
         try:
-            inputs, reasons = self._input_assessment(task)
-            outputs, output_reasons = self._output_assessment(task)
+            inputs, reasons = self._input_assessment(task, _preloaded=_preloaded)
+            outputs, output_reasons = self._output_assessment(task, _preloaded=_preloaded)
             reasons.extend(output_reasons)
         except (WorkspaceError, OSError, KeyError, TypeError, ValueError) as exc:
             inputs, outputs = [], []

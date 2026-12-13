@@ -30,6 +30,7 @@ def add_workspace_parsers(subparsers):
         ),
         "task": ("audit-batch", "create", "list", "show", "preview", "run", "handoff", "import", "decide", "cancel", "recover"),
         "action": ("prepare", "show", "decide", "execute", "reconcile", "recover"),
+        "workspace": ("cleanup",),
     }.items():
         parent = subparsers.add_parser(resource, help=f"Research workspace {resource} operations")
         children = parent.add_subparsers(dest="workspace_operation", required=True)
@@ -203,6 +204,11 @@ def add_workspace_parsers(subparsers):
             if resource == "manuscript" and operation == "figure-style":
                 parser.add_argument("--paths", nargs="*")
                 parser.add_argument("--min-width", type=int, default=900)
+            if resource == "workspace" and operation == "cleanup":
+                mode = parser.add_mutually_exclusive_group()
+                mode.add_argument("--dry-run", action="store_true", help="Inspect safe reclaimable accumulation without deleting (default)")
+                mode.add_argument("--apply", action="store_true", help="Apply safe workspace hygiene cleanup")
+                parser.add_argument("--categories", nargs="*", default=None, help="Optional subset of hygiene categories")
 
     existing_source = getattr(subparsers, "_name_parser_map", {}).get("source")
     if existing_source is not None:
@@ -461,6 +467,11 @@ def dispatch_workspace(args) -> int:
             if expected_rev is not None:
                 batch_payload["expected_revision"] = expected_rev
             result = call_workspace(args.root, "project", operation, batch_payload, proof=proof)
+        elif resource == "workspace" and operation == "cleanup":
+            payload: dict[str, object] = {"dry_run": not getattr(args, "apply", False)}
+            if getattr(args, "categories", None) is not None:
+                payload["categories"] = list(args.categories)
+            result = call_workspace(args.root, "workspace", "hygiene-cleanup", payload, proof=proof)
         elif resource == "project" and operation == "direction-review":
             result = call_workspace(args.root, "project", "direction-review-check", values, proof=proof)
         elif resource == "project" and operation == "research-plan":

@@ -858,8 +858,6 @@ class WorkspaceSyncHooks:
                 merged = {**src["data"], **overlay}
                 if "category" in overlay and not _clean_line(overlay.get("category")):
                     merged["sub_category"] = ""
-                if "summary" in overlay and not _clean_line(overlay.get("summary")):
-                    merged["abstract"] = ""
                 if "venue" in overlay and not _clean_line(overlay.get("venue")):
                     merged["journal"] = ""
                 if "tags" in overlay:
@@ -975,13 +973,13 @@ class WorkspaceSyncHooks:
                 out[rel_name.strip()] = digest_hex.strip().lower()
         return out
 
-    def _write_managed_export_file(
+    def _write_managed_export_file_with_status(
         self,
         path: Path,
         rel_key: str,
         content: str,
         prev_files: Mapping[str, str],
-    ) -> tuple[bool, str]:
+    ) -> dict[str, Any]:
         if self._is_linked_or_reparse(path):
             raise WorkspaceError("Linked paths are not allowed", "unsafe_path")
         new_bytes = content.encode("utf-8")
@@ -989,12 +987,40 @@ class WorkspaceSyncHooks:
         if path.is_file():
             existing_sha = hashlib.sha256(path.read_bytes()).hexdigest()
             if hmac.compare_digest(existing_sha, new_sha):
-                return True, new_sha
+                return {
+                    "written": True,
+                    "write_status": "written",
+                    "actual_file_sha256": new_sha,
+                    "rendered_sha256": new_sha,
+                    "matches_rendered_content": True,
+                }
             recorded_sha = prev_files.get(rel_key)
             if recorded_sha is None or not hmac.compare_digest(existing_sha, recorded_sha):
-                return False, ""
+                return {
+                    "written": False,
+                    "write_status": "preserved_user_edit",
+                    "actual_file_sha256": existing_sha,
+                    "rendered_sha256": new_sha,
+                    "matches_rendered_content": False,
+                }
         _atomic_text(path, content)
-        return True, new_sha
+        return {
+            "written": True,
+            "write_status": "written",
+            "actual_file_sha256": new_sha,
+            "rendered_sha256": new_sha,
+            "matches_rendered_content": True,
+        }
+
+    def _write_managed_export_file(
+        self,
+        path: Path,
+        rel_key: str,
+        content: str,
+        prev_files: Mapping[str, str],
+    ) -> tuple[bool, str]:
+        info = self._write_managed_export_file_with_status(path, rel_key, content, prev_files)
+        return bool(info["written"]), (str(info["actual_file_sha256"]) if info["written"] else "")
 
     def _clean_stale_files(
         self,
@@ -1292,6 +1318,8 @@ class WorkspaceSyncHooks:
         generated_manifest_files: dict[str, str] = {}
         preserved_files: list[str] = []
         preserved_keys: set[str] = set()
+        written_count = 0
+        preserved_count = 0
 
         for index, rec in enumerate(sources, start=1):
             slug = _slugify(_clean_line(rec["data"].get("title")), fallback=f"source-{index}")
@@ -1316,14 +1344,16 @@ class WorkspaceSyncHooks:
                 screening=decision,
                 artifact_ref=art_ref,
             )
-            written, file_sha = self._write_managed_export_file(
+            write_info = self._write_managed_export_file_with_status(
                 file_path, file_key, rendered, prev_files
             )
-            if written:
-                generated_manifest_files[file_key] = file_sha
+            if write_info["written"]:
+                generated_manifest_files[file_key] = write_info["actual_file_sha256"]
+                written_count += 1
             else:
                 preserved_files.append(file_rel)
                 preserved_keys.add(file_key)
+                preserved_count += 1
             source_files.append(file_rel)
             rev_sha = _source_revision_sha256(rec, decision, art_ref)
             title_val = _clean_line(rec["data"].get("title")) or f"Source {index}"
@@ -1346,6 +1376,10 @@ class WorkspaceSyncHooks:
                 "publication_version": _clean_line(rec["data"].get("publication_version")),
                 "recorded_at": _clean_line(rec["data"].get("recorded_at")),
                 "revision_sha256": rev_sha,
+                "desired_revision_sha256": rev_sha,
+                "write_status": write_info["write_status"],
+                "actual_file_sha256": write_info["actual_file_sha256"],
+                "matches_rendered_content": write_info["matches_rendered_content"],
                 "source_file": file_rel,
             })
             prepared_entries.append({
@@ -1358,7 +1392,7 @@ class WorkspaceSyncHooks:
             })
 
         pack_key = "00-notebooklm-source-pack.md"
-        pack_written, pack_sha = self._write_managed_export_file(
+        pack_info = self._write_managed_export_file_with_status(
             pack_path,
             pack_key,
             _render_nlm_pack_markdown(
@@ -1370,11 +1404,13 @@ class WorkspaceSyncHooks:
             ),
             prev_files,
         )
-        if pack_written:
-            generated_manifest_files[pack_key] = pack_sha
+        if pack_info["written"]:
+            generated_manifest_files[pack_key] = pack_info["actual_file_sha256"]
+            written_count += 1
         else:
             preserved_files.append(pack_rel)
             preserved_keys.add(pack_key)
+            preserved_count += 1
         self._clean_stale_files(
             export_dir,
             (".md",),
@@ -1382,6 +1418,11 @@ class WorkspaceSyncHooks:
             preserved_keys=preserved_keys,
             extra_check_dirs=(sources_dir,),
         )
+        manifest["written_count"] = written_count
+        manifest["preserved_count"] = preserved_count
+        manifest["pack_write_status"] = pack_info["write_status"]
+        manifest["pack_actual_file_sha256"] = pack_info["actual_file_sha256"]
+        manifest["pack_matches_rendered_content"] = pack_info["matches_rendered_content"]
         manifest["sources"] = manifest_sources
         atomic_json(manifest_path, manifest)
 
@@ -1401,6 +1442,8 @@ class WorkspaceSyncHooks:
                 "nlm_status": nlm_status,
                 "notebook_url": "https://notebooklm.google.com/",
                 "preserved_files": preserved_files,
+                "written_count": written_count,
+                "preserved_count": preserved_count,
             },
         }
 
@@ -1474,6 +1517,8 @@ class WorkspaceSyncHooks:
                 preloaded=snapshot,
             )
             preserved_files: list[str] = list(bundled["result"].get("preserved_files") or [])
+            written_count: int = int(bundled["result"].get("written_count") or 0)
+            preserved_count: int = int(bundled["result"].get("preserved_count") or 0)
             prepared_entries: list[dict[str, Any]] = bundled["prepared_entries"]
             custom_title = _clean_line(body.get("notebook_title"))
             notebook_title = custom_title or f"[Research Hub] {_clean_line(bundled['project_title']) or project_id}"
@@ -1516,7 +1561,10 @@ class WorkspaceSyncHooks:
 
             uploaded_sources: list[dict[str, Any]] = []
             failed_sources: list[dict[str, Any]] = []
+            possible_duplicates: list[dict[str, Any]] = []
             skipped_duplicates = 0
+            verified_duplicates = 0
+            title_collision_skipped = 0
             prior_notebook_id = _clean_line(prior_receipt.get("notebook_id"))
             handle: Any = None
 
@@ -1556,10 +1604,15 @@ class WorkspaceSyncHooks:
                     "notebook_url": safe_nb_url,
                     "uploaded_count": len(uploaded_sources),
                     "skipped_duplicates": skipped_duplicates,
+                    "verified_duplicates": verified_duplicates,
+                    "title_collision_skipped": title_collision_skipped,
+                    "possible_duplicates": possible_duplicates,
                     "failed_count": len(failed_sources),
                     "uploaded_sources": retained_sources,
                     "failed_sources": failed_sources,
                     "preserved_files": preserved_files,
+                    "written_count": written_count,
+                    "preserved_count": preserved_count,
                     "uploaded_at": _utc_now(),
                     "receipt_file": receipt_rel,
                 }
@@ -1635,16 +1688,21 @@ class WorkspaceSyncHooks:
                     seen_batch_titles.add(upload_title.casefold())
 
                     prev_rev, prev_nlm_id = prior_revisions.get(sid, ("", ""))
-                    still_present = (
-                        (bool(prev_nlm_id) and prev_nlm_id in existing_ids)
-                        or (upload_title.casefold() in existing_titles)
-                    )
-                    if sid and sid in prior_revisions:
-                        if prev_rev and prev_rev == rev_sha and still_present:
-                            skipped_duplicates += 1
-                            continue
-                    elif upload_title.casefold() in existing_titles:
+                    id_confirmed = bool(prev_nlm_id) and prev_nlm_id in existing_ids
+                    title_matched = upload_title.casefold() in existing_titles
+                    if sid and sid in prior_revisions and prev_rev and prev_rev == rev_sha and id_confirmed:
                         skipped_duplicates += 1
+                        verified_duplicates += 1
+                        continue
+                    if title_matched:
+                        skipped_duplicates += 1
+                        title_collision_skipped += 1
+                        possible_duplicates.append({
+                            "source_id": sid,
+                            "title": upload_title,
+                            "doi": entry.get("doi", ""),
+                            "reason": "title_collision",
+                        })
                         continue
 
                     res = client.upload_source(handle.notebook_id, text=entry["content"], title=upload_title)
@@ -2408,6 +2466,8 @@ class WorkspaceSyncHooks:
             generated_manifest_files: dict[str, str] = {}
             preserved_files: list[str] = []
             preserved_keys: set[str] = set()
+            written_count = 0
+            preserved_count = 0
 
             for index, rec in enumerate(sources, start=1):
                 slug = _slugify(_clean_line(rec["data"].get("title")), fallback=f"note-{index}")
@@ -2429,20 +2489,27 @@ class WorkspaceSyncHooks:
                     screening=decision,
                     artifact_ref=art_ref,
                 )
-                written, note_sha = self._write_managed_export_file(
+                write_info = self._write_managed_export_file_with_status(
                     note_path, candidate_name, rendered, prev_files
                 )
-                if written:
-                    generated_manifest_files[candidate_name] = note_sha
+                if write_info["written"]:
+                    generated_manifest_files[candidate_name] = write_info["actual_file_sha256"]
+                    written_count += 1
                 else:
                     preserved_files.append(note_rel)
                     preserved_keys.add(candidate_name)
+                    preserved_count += 1
                 note_files.append(note_rel)
+                rev_sha = _source_revision_sha256(rec, decision, art_ref)
                 manifest_notes.append({
                     "index": index,
                     "source_id": _clean_line(rec.get("id")),
                     "source_revision": rec.get("revision", 1),
-                    "revision_sha256": _source_revision_sha256(rec, decision, art_ref),
+                    "revision_sha256": rev_sha,
+                    "desired_revision_sha256": rev_sha,
+                    "write_status": write_info["write_status"],
+                    "actual_file_sha256": write_info["actual_file_sha256"],
+                    "matches_rendered_content": write_info["matches_rendered_content"],
                     "title": _clean_line(rec["data"].get("title")) or f"Note {index}",
                     "doi": _clean_bare_doi(rec["data"].get("doi")),
                     "locator": _safe_http_url(
@@ -2460,17 +2527,19 @@ class WorkspaceSyncHooks:
                 })
 
             base_key = f"{project_id}.base"
-            base_written, base_sha = self._write_managed_export_file(
+            base_info = self._write_managed_export_file_with_status(
                 base_path,
                 base_key,
                 _build_obsidian_base_yaml(project_id, project["title"]),
                 prev_files,
             )
-            if base_written:
-                generated_manifest_files[base_key] = base_sha
+            if base_info["written"]:
+                generated_manifest_files[base_key] = base_info["actual_file_sha256"]
+                written_count += 1
             else:
                 preserved_files.append(base_rel)
                 preserved_keys.add(base_key)
+                preserved_count += 1
             self._clean_stale_files(
                 export_dir,
                 (".md", ".base"),
@@ -2483,6 +2552,11 @@ class WorkspaceSyncHooks:
                     "project_id": project_id,
                     "project_title": project["title"],
                     "note_count": len(sources),
+                    "written_count": written_count,
+                    "preserved_count": preserved_count,
+                    "base_write_status": base_info["write_status"],
+                    "base_actual_file_sha256": base_info["actual_file_sha256"],
+                    "base_matches_rendered_content": base_info["matches_rendered_content"],
                     "generated_at": generated_at,
                     "notes": manifest_notes,
                 },
@@ -2497,6 +2571,8 @@ class WorkspaceSyncHooks:
             "note_count": len(sources),
             "obsidian_vault_name": self._resolve_vault_name(integrations),
             "preserved_files": preserved_files,
+            "written_count": written_count,
+            "preserved_count": preserved_count,
         }
 
     def import_obsidian_notes(

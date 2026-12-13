@@ -19,6 +19,7 @@ EXPECTED_MAPPINGS = {
     "workspace_manuscript": "manuscript",
     "workspace_task": "task",
     "workspace_action": "action",
+    "workspace_hygiene": "workspace cleanup",
     "search_papers": "search",
     "web_search": "websearch",
     "enrich_candidates": "enrich",
