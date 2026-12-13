@@ -349,12 +349,31 @@ def _get_zotero_client(library_id: str, library_type: str, api_key: str):
     return zotero.Zotero(library_id, library_type, api_key)
 
 
-def _find_zotero_duplicate_item(zot: Any, title: str, doi: str = "") -> dict[str, Any] | None:
+def _find_zotero_duplicate_item(
+    zot: Any,
+    title: str,
+    doi: str = "",
+    *,
+    cache: dict[tuple[str, ...], dict[str, Any] | None] | None = None,
+) -> dict[str, Any] | None:
     """Lookup existing Zotero item by DOI or title, returning it or raising WorkspaceError on API failure."""
     from research_hub.utils.doi import normalize_doi
 
     norm_doi = normalize_doi(doi) if doi else ""
     norm_title = (title or "").casefold()
+
+    if cache is not None:
+        pair_key = ("pair", norm_doi, norm_title)
+        if pair_key in cache:
+            return cache[pair_key]
+        if norm_doi:
+            doi_key = ("doi", norm_doi)
+            if doi_key in cache and cache[doi_key] is not None:
+                return cache[doi_key]
+        elif norm_title:
+            title_key = ("title", norm_title)
+            if title_key in cache:
+                return cache[title_key]
 
     def _find_match(items: object) -> dict[str, Any] | None:
         if not isinstance(items, list):
@@ -377,18 +396,24 @@ def _find_zotero_duplicate_item(zot: Any, title: str, doi: str = "") -> dict[str
     query = doi or (title or "")[:50]
     try:
         existing = zot.items(q=query, limit=5)
-        hit = _find_match(existing)
-        if hit is not None:
-            return hit
-        if not existing and doi and title:
+        result = _find_match(existing)
+        if result is None and not existing and doi and title:
             fallback = zot.items(q=title[:50], limit=5)
-            return _find_match(fallback)
+            result = _find_match(fallback)
     except Exception as exc:
         raise WorkspaceError(
             "Zotero duplicate lookup failed; verify API credentials, connection, or rate limits before syncing",
             "zotero_lookup_failed",
         ) from exc
-    return None
+
+    if cache is not None:
+        cache[("pair", norm_doi, norm_title)] = result
+        if norm_doi:
+            if result is not None:
+                cache[("doi", norm_doi)] = result
+        elif norm_title:
+            cache[("title", norm_title)] = result
+    return result
 
 
 def _check_zotero_duplicate_strict(zot: Any, title: str, doi: str = "") -> bool:
@@ -1900,6 +1925,7 @@ class WorkspaceSyncHooks:
             seen_dois: set[str] = set()
             seen_doiless_titles: set[str] = set()
             seen_all_titles: set[str] = set()
+            lookup_cache: dict[tuple[str, ...], dict[str, Any] | None] = {}
             duplicates = 0
 
             for src in sources:
@@ -1916,7 +1942,11 @@ class WorkspaceSyncHooks:
                     )
                 else:
                     in_batch_dup = bool(norm_title and norm_title in seen_all_titles)
-                remote_match = None if in_batch_dup else _find_zotero_duplicate_item(zot, title, doi)
+                remote_match = (
+                    None
+                    if in_batch_dup
+                    else _find_zotero_duplicate_item(zot, title, doi, cache=lookup_cache)
+                )
                 rem_data = (
                     remote_match.get("data")
                     if isinstance(remote_match, dict) and isinstance(remote_match.get("data"), dict)

@@ -28,7 +28,7 @@ import { createPortal } from "react-dom";
 import { safeSourceUrl } from "./api";
 import { useCompactReadingLayout } from "./readingLayout";
 import { MutationForm, ReadText, SourceLink, ErrorMessage } from "./components";
-import { obsidianStatusLabel, statusLabel, type Translate } from "./i18n";
+import { obsidianStatusLabel, pickLocale, statusLabel, type Translate } from "./i18n";
 import type { IntegrationLiveState, Locale, ResearchRecord, Workspace } from "./types";
 import { SourceObservations } from "./ObservationHistory";
 import type { ObservationTextContext } from "./sourceObservations";
@@ -705,7 +705,33 @@ function QuickAddSourceDrawer({
   );
 }
 
-export function LiteratureLibrary({ sources: rawSources, screenings, curations, claims, locale, t, projectId, projectTitle, projectRevision, onScreen, onCurate, onAddSource, onCreateHandoffTask, onNavigateReview, onOpenSetup, onPrepare, onOpenAddTools, matches, snapshotVaultLabel, observationText, observationRead, pageSuspended, categoryHost, onWorkingSummarySaved, workspace, liveIntegrations, requestedView, curationState: externalCurationState, onCurationStateChange, inspectorDockedOpen, onSelectedSourceChange, onLiteratureViewModeChange, requestedLiteratureView }: {
+const PAGE_SIZE = 60;
+
+interface LibraryWindowCopy {
+  showingCount: (shown: number, total: number) => string;
+  showMore: (step: number) => string;
+  showAll: (total: number) => string;
+}
+
+const LIBRARY_WINDOW_COPY: Record<Locale, LibraryWindowCopy> = {
+  "zh-TW": {
+    showingCount: (shown, total) => `顯示前 ${shown} / ${total} 篇`,
+    showMore: (step) => `顯示更多 ${step} 篇`,
+    showAll: (total) => `顯示全部 (${total})`,
+  },
+  "zh-CN": {
+    showingCount: (shown, total) => `显示前 ${shown} / ${total} 篇`,
+    showMore: (step) => `显示更多 ${step} 篇`,
+    showAll: (total) => `显示全部 (${total})`,
+  },
+  en: {
+    showingCount: (shown, total) => `Showing ${shown} of ${total}`,
+    showMore: (step) => `Show ${step} more`,
+    showAll: (total) => `Show all (${total})`,
+  },
+};
+
+export function LiteratureLibrary({ sources: rawSources, screenings, curations, claims, locale = "en", t, projectId, projectTitle, projectRevision, onScreen, onCurate, onAddSource, onCreateHandoffTask, onNavigateReview, onOpenSetup, onPrepare, onOpenAddTools, matches, snapshotVaultLabel, observationText, observationRead, pageSuspended, categoryHost, onWorkingSummarySaved, workspace, liveIntegrations, libraryScope, requestedView, curationState: externalCurationState, onCurationStateChange, inspectorDockedOpen, onSelectedSourceChange, onLiteratureViewModeChange, requestedLiteratureView }: {
   sources: ResearchRecord[];
   screenings: ResearchRecord[];
   curations?: ResearchRecord[];
@@ -732,6 +758,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
   onWorkingSummarySaved?: () => Promise<void>;
   workspace?: Workspace | null;
   liveIntegrations?: IntegrationLiveState;
+  libraryScope?: string;
   requestedView?: { mode: ViewMode; category?: string; year?: string; scope?: ScopeTone; organization?: Organization; sourceId?: string; archived?: boolean; nonce: number };
   curationState?: CurationStateMap;
   onCurationStateChange?: Dispatch<SetStateAction<CurationStateMap>>;
@@ -800,6 +827,11 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
   }, [pageSuspended]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [curationOpen, setCurationOpen] = useState(false);
+  const [manualNotesOpen, setManualNotesOpen] = useState(false);
+  const [manualNotesDrafts, setManualNotesDrafts] = useState<Record<string, string>>({});
+  const [manualNotesSaving, setManualNotesSaving] = useState<Record<string, boolean>>({});
+  const [manualNotesSaved, setManualNotesSaved] = useState<Record<string, boolean>>({});
+  const [manualNotesError, setManualNotesError] = useState<Record<string, unknown>>({});
   const [localCurationState, setLocalCurationState] = useState<CurationStateMap>({});
   const curationState = externalCurationState ?? localCurationState;
   const setCurationState = onCurationStateChange ?? setLocalCurationState;
@@ -840,8 +872,21 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
       setOrganization(requestedView.organization ?? "all");
     }
   }, [requestedView]);
+  const prevLibraryScopeRef = useRef(libraryScope);
+  useEffect(() => {
+    const prev = prevLibraryScopeRef.current;
+    prevLibraryScopeRef.current = libraryScope;
+    if (prev !== libraryScope && (prev === "obsidian" || libraryScope === "obsidian")) {
+      setSelectedCategory("");
+      setOrganization("all");
+      setViewMode("split");
+      setCurationOpen(false);
+      setManualNotesOpen(false);
+    }
+  }, [libraryScope]);
   const detailId = useId();
   const detailHeading = useRef<HTMLHeadingElement>(null);
+  const previewHeading = useRef<HTMLHeadingElement>(null);
   const selectedButton = useRef<HTMLButtonElement>(null);
   const observationReader = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -871,77 +916,197 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
   const active = observationRead?.active !== false;
   const focusRequested = useRef(false);
   useEffect(() => {
-    if (focusRequested.current && viewMode === "split") {
+    if (!focusRequested.current) return;
+    if (viewMode === "split") {
       focusRequested.current = false;
       detailHeading.current?.focus();
       if (openDraftRequested.current) { openDraftRequested.current = false; openDrafts(false); }
+    } else if (!inspectorDockedOpen) {
+      focusRequested.current = false;
+      previewHeading.current?.focus();
     }
-  }, [selectedId, readerOpen, viewMode]);
-  const latestScreenings = latestScreeningMap(screenings);
-  const screenedDecision = (record: ResearchRecord): "include" | "exclude" | null =>
-    screeningDecisionFor(record, latestScreenings);
-  const screened = (record: ResearchRecord) => screenedDecision(record) !== null;
-  const summaryStats = buildLiteratureSummaryStats(sources, screenings);
-  const matchesOrganization = (record: ResearchRecord, value: Organization) =>
-    value === "included" ? screenedDecision(record) === "include"
-      : value === "excluded" ? screenedDecision(record) === "exclude"
-        : value === "unclassified" ? !category(record)
-          : value === "missing-summary" ? missingSummary(record)
-            : value === "unscreened" ? record.kind === "source" && !screened(record)
-              : value === "archived" ? record.data.archived === true : true;
-  const organizationViews = [
-    ["all", "catalogAllMaterial"],
-    ...(summaryStats.included > 0 || organization === "included" ? ([["included", "catalogIncludedTab"]] as const) : []),
-    ...(summaryStats.excluded > 0 || organization === "excluded" ? ([["excluded", "catalogExcludedTab"]] as const) : []),
-    ["unclassified", "catalogNeedsCategory"],
-    ["missing-summary", "catalogNeedsSummary"],
-    ["unscreened", "catalogNeedsScreening"],
-    ...(archivedSources.length > 0 || organization === "archived" ? ([["archived", "catalogArchivedTab"]] as const) : []),
-  ] as const;
-  const poolSources = organization === "archived" ? archivedSources : sources;
-  const categories = [...new Set(poolSources.map(category).filter(Boolean))].sort();
-  const distinctYears = [...new Set([
-    ...poolSources.map((r) => text(r.data.year).trim()).filter((y) => /^\d{4}$/.test(y)),
-    ...(selectedYear ? [selectedYear] : []),
-  ])].sort((a, b) => Number(b) - Number(a));
-  const scopeCounts: Record<ScopeTone, number> = { full: 0, abstract: 0, metadata: 0, unknown: 0 };
-  const activeScopeCounts: Record<ScopeTone, number> = { full: 0, abstract: 0, metadata: 0, unknown: 0 };
-  for (const record of sources) {
-    activeScopeCounts[readingScopeTone(record)]++;
-  }
-  const tagMap = new Map<string, { label: string; count: number }>();
-  for (const record of poolSources) {
-    scopeCounts[readingScopeTone(record)]++;
-    for (const tag of sourceTags(record)) {
-      const key = tag.toLocaleLowerCase();
-      const existing = tagMap.get(key);
-      if (existing) existing.count++;
-      else tagMap.set(key, { label: tag, count: 1 });
-    }
-  }
-  const allTags = [...tagMap.values()].sort(
-    (a, b) => b.count - a.count || a.label.localeCompare(b.label),
+  }, [selectedId, readerOpen, viewMode, inspectorDockedOpen]);
+  const latestScreenings = useMemo(() => latestScreeningMap(screenings), [screenings]);
+  const screenedDecision = useCallback(
+    (record: ResearchRecord): "include" | "exclude" | null =>
+      screeningDecisionFor(record, latestScreenings),
+    [latestScreenings],
   );
+  const screened = useCallback(
+    (record: ResearchRecord) => screenedDecision(record) !== null,
+    [screenedDecision],
+  );
+  const summaryStats = useMemo(
+    () => buildLiteratureSummaryStats(sources, screenings),
+    [sources, screenings],
+  );
+  const matchesOrganization = useCallback(
+    (record: ResearchRecord, value: Organization) =>
+      value === "included" ? screenedDecision(record) === "include"
+        : value === "excluded" ? screenedDecision(record) === "exclude"
+          : value === "unclassified" ? !category(record)
+            : value === "missing-summary" ? missingSummary(record)
+              : value === "unscreened" ? record.kind === "source" && !screened(record)
+                : value === "archived" ? record.data.archived === true : true,
+    [screenedDecision, screened],
+  );
+  const organizationViews = useMemo(
+    () =>
+      [
+        ["all", "catalogAllMaterial"],
+        ...(summaryStats.included > 0 || organization === "included" ? ([["included", "catalogIncludedTab"]] as const) : []),
+        ...(summaryStats.excluded > 0 || organization === "excluded" ? ([["excluded", "catalogExcludedTab"]] as const) : []),
+        ["unclassified", "catalogNeedsCategory"],
+        ["missing-summary", "catalogNeedsSummary"],
+        ["unscreened", "catalogNeedsScreening"],
+        ...(archivedSources.length > 0 || organization === "archived" ? ([["archived", "catalogArchivedTab"]] as const) : []),
+      ] as const,
+    [summaryStats.included, summaryStats.excluded, organization, archivedSources.length],
+  );
+  const organizationCounts = useMemo(() => {
+    const counts: Record<Organization, number> = {
+      all: sources.length,
+      included: 0,
+      excluded: 0,
+      unclassified: 0,
+      "missing-summary": 0,
+      unscreened: 0,
+      archived: archivedSources.length,
+    };
+    for (const record of sources) {
+      const dec = screenedDecision(record);
+      if (dec === "include") counts.included++;
+      else if (dec === "exclude") counts.excluded++;
+      else if (record.kind === "source") counts.unscreened++;
+      if (!category(record)) counts.unclassified++;
+      if (missingSummary(record)) counts["missing-summary"]++;
+    }
+    return counts;
+  }, [sources, archivedSources.length, screenedDecision]);
+  const poolSources = organization === "archived" ? archivedSources : sources;
+  const { categories, categoryCountMap } = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const record of poolSources) {
+      const cat = category(record);
+      if (cat) counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    return {
+      categories: [...counts.keys()].sort(),
+      categoryCountMap: counts,
+    };
+  }, [poolSources]);
+  const { distinctYears, yearCountMap } = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const record of poolSources) {
+      const yr = text(record.data.year).trim();
+      if (/^\d{4}$/.test(yr)) counts.set(yr, (counts.get(yr) ?? 0) + 1);
+    }
+    const years = new Set(counts.keys());
+    if (selectedYear) years.add(selectedYear);
+    return {
+      distinctYears: [...years].sort((a, b) => Number(b) - Number(a)),
+      yearCountMap: counts,
+    };
+  }, [poolSources, selectedYear]);
+  const activeScopeCounts = useMemo(() => {
+    const counts: Record<ScopeTone, number> = { full: 0, abstract: 0, metadata: 0, unknown: 0 };
+    for (const record of sources) {
+      counts[readingScopeTone(record)]++;
+    }
+    return counts;
+  }, [sources]);
+  const { scopeCounts, allTags } = useMemo(() => {
+    const counts: Record<ScopeTone, number> = { full: 0, abstract: 0, metadata: 0, unknown: 0 };
+    const tagMap = new Map<string, { label: string; count: number }>();
+    for (const record of poolSources) {
+      counts[readingScopeTone(record)]++;
+      for (const tag of sourceTags(record)) {
+        const key = tag.toLocaleLowerCase();
+        const existing = tagMap.get(key);
+        if (existing) existing.count++;
+        else tagMap.set(key, { label: tag, count: 1 });
+      }
+    }
+    return {
+      scopeCounts: counts,
+      allTags: [...tagMap.values()].sort(
+        (a, b) => b.count - a.count || a.label.localeCompare(b.label),
+      ),
+    };
+  }, [poolSources]);
   const visibleTagChips = showAllTags ? allTags : allTags.slice(0, 8);
   const search = query.trim().toLocaleLowerCase();
-  const selectedTagSet = new Set(selectedTags.map((item) => item.toLocaleLowerCase()));
-  const toggleTag = (tagLabel: string) => {
+  const selectedTagSet = useMemo(
+    () => new Set(selectedTags.map((item) => item.toLocaleLowerCase())),
+    [selectedTags],
+  );
+  const toggleTag = useCallback((tagLabel: string) => {
     const key = tagLabel.toLocaleLowerCase();
     setSelectedTags((prev) =>
       prev.some((item) => item.toLocaleLowerCase() === key)
         ? prev.filter((item) => item.toLocaleLowerCase() !== key)
         : [...prev, tagLabel],
     );
-  };
+  }, []);
   const isTagSelected = (tagLabel: string) => selectedTagSet.has(tagLabel.toLocaleLowerCase());
-  const visible = poolSources.filter((record) =>
-    matchesOrganization(record, organization) &&
-    (!selectedCategory || category(record) === selectedCategory) &&
-    (!selectedScope || readingScopeTone(record) === selectedScope) &&
-    (!selectedYear || text(record.data.year).trim() === selectedYear) &&
-    (selectedTagSet.size === 0 || [...selectedTagSet].every((sel) => sourceTags(record).some((tag) => tag.toLocaleLowerCase() === sel))) &&
-    (!search || [record.data.title, ...authorNames(record.data.authors), record.data.year, record.data.doi, record.data.venue, record.data.journal, record.data.relevance, category(record), ...sourceTags(record)]
-      .map(text).join(" ").toLocaleLowerCase().includes(search)),
+  const searchIndex = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const record of poolSources) {
+      const wsRaw = record.data.working_summary;
+      const wsText =
+        typeof wsRaw === "string"
+          ? wsRaw
+          : wsRaw && typeof wsRaw === "object"
+            ? text((wsRaw as Record<string, unknown>).text)
+            : "";
+      const haystack = [
+        record.data.title,
+        ...authorNames(record.data.authors),
+        record.data.year,
+        record.data.doi,
+        record.data.venue,
+        record.data.journal,
+        record.data.relevance,
+        category(record),
+        ...sourceTags(record),
+        record.data.summary,
+        record.data.abstract,
+        wsText,
+        record.data.reading_scope,
+        readingScope(record, t),
+      ]
+        .map(text)
+        .join(" ")
+        .toLocaleLowerCase();
+      map.set(record.id, haystack);
+    }
+    return map;
+  }, [poolSources, t]);
+  const visible = useMemo(
+    () =>
+      poolSources.filter(
+        (record) =>
+          matchesOrganization(record, organization) &&
+          (!selectedCategory || category(record) === selectedCategory) &&
+          (!selectedScope || readingScopeTone(record) === selectedScope) &&
+          (!selectedYear || text(record.data.year).trim() === selectedYear) &&
+          (selectedTagSet.size === 0 ||
+            [...selectedTagSet].every((sel) =>
+              sourceTags(record).some((tag) => tag.toLocaleLowerCase() === sel),
+            )) &&
+          (!search || (searchIndex.get(record.id) ?? "").includes(search)),
+      ),
+    [
+      poolSources,
+      organization,
+      matchesOrganization,
+      selectedCategory,
+      selectedScope,
+      selectedYear,
+      selectedTagSet,
+      search,
+      searchIndex,
+    ],
   );
   const exactSelected = visible.find((record) => record.id === selectedId);
   const selected = compact && readerOpen ? exactSelected : exactSelected ?? visible[0];
@@ -983,10 +1148,27 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
   const note = selected?.kind === "library-note";
   // Registered references are discoverable without fetching every row. They do
   // not assert that the report body is readable or that a summary was accepted.
-  const draftScope = observationRead ?? (observationText ? {
-    projectId: observationText.projectId, artifacts: observationText.artifacts, active: true,
-  } : undefined);
-  const registeredDrafts = new Set(allCuratedSources.filter(record => observationArtifacts(record, draftScope).length > 0).map(record => record.id));
+  const draftScope = useMemo(
+    () =>
+      observationRead ??
+      (observationText
+        ? {
+            projectId: observationText.projectId,
+            artifacts: observationText.artifacts,
+            active: true,
+          }
+        : undefined),
+    [observationRead, observationText],
+  );
+  const registeredDrafts = useMemo(
+    () =>
+      new Set(
+        allCuratedSources
+          .filter((record) => observationArtifacts(record, draftScope).length > 0)
+          .map((record) => record.id),
+      ),
+    [allCuratedSources, draftScope],
+  );
   function openDrafts(focus = true) {
     const entries = observationReader.current?.querySelectorAll<HTMLDetailsElement>('.source-observation[data-generated="true"]');
     entries?.forEach(entry => { entry.open = true; });
@@ -1003,7 +1185,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
       return (
         <button type="button" key={value} title={label} aria-pressed={selectedCategory === value} onClick={() => setSelectedCategory(value)}>
           <span className="cat-nav-item"><span className={`cat-nav-dot label-tone-${classifyLabelTone(value)}`} aria-hidden="true" /><span className="cat-nav-label">{label}</span></span>{" "}
-          <span className="cat-nav-count">{poolSources.filter(record => category(record) === value).length}</span>
+          <span className="cat-nav-count">{categoryCountMap.get(value) ?? 0}</span>
         </button>
       );
     })}
@@ -1050,30 +1232,108 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
 
   const selectedAuthors = selected ? formatAuthors(selected.data.authors) : "";
   const selectedVenue = selected ? (text(selected.data.venue) || text(selected.data.journal)) : "";
-  const sortedVisible = sortBy === "default" ? visible : [...visible].sort((a, b) => {
-    if (sortBy === "year-desc") {
-      const ay = numericYear(a.data.year);
-      const by = numericYear(b.data.year);
-      if (ay === -Infinity && by === -Infinity) return 0;
-      if (ay === -Infinity) return 1;
-      if (by === -Infinity) return -1;
-      return by - ay;
-    }
-    if (sortBy === "year-asc") {
-      const ay = numericYear(a.data.year);
-      const by = numericYear(b.data.year);
-      if (ay === -Infinity && by === -Infinity) return 0;
-      if (ay === -Infinity) return 1;
-      if (by === -Infinity) return -1;
-      return ay - by;
-    }
-    if (sortBy === "category-asc") {
-      const ac = categoryName(category(a), t);
-      const bc = categoryName(category(b), t);
-      return ac.localeCompare(bc) || text(a.data.title).localeCompare(text(b.data.title));
-    }
-    return text(a.data.title).localeCompare(text(b.data.title));
-  });
+  const sortedVisible = useMemo(() => {
+    if (sortBy === "default") return visible;
+    return [...visible].sort((a, b) => {
+      if (sortBy === "year-desc") {
+        const ay = numericYear(a.data.year);
+        const by = numericYear(b.data.year);
+        if (ay === -Infinity && by === -Infinity) return 0;
+        if (ay === -Infinity) return 1;
+        if (by === -Infinity) return -1;
+        return by - ay;
+      }
+      if (sortBy === "year-asc") {
+        const ay = numericYear(a.data.year);
+        const by = numericYear(b.data.year);
+        if (ay === -Infinity && by === -Infinity) return 0;
+        if (ay === -Infinity) return 1;
+        if (by === -Infinity) return -1;
+        return ay - by;
+      }
+      if (sortBy === "category-asc") {
+        const ac = categoryName(category(a), t);
+        const bc = categoryName(category(b), t);
+        return ac.localeCompare(bc) || text(a.data.title).localeCompare(text(b.data.title));
+      }
+      return text(a.data.title).localeCompare(text(b.data.title));
+    });
+  }, [visible, sortBy, t]);
+  const windowCopy = useMemo(() => pickLocale(locale, LIBRARY_WINDOW_COPY), [locale]);
+  const listFilterKey = useMemo(
+    () =>
+      JSON.stringify([
+        projectId ?? "",
+        libraryScope ?? "",
+        organization,
+        selectedCategory,
+        selectedScope,
+        selectedYear,
+        selectedTags,
+        query,
+      ]),
+    [
+      projectId,
+      libraryScope,
+      organization,
+      selectedCategory,
+      selectedScope,
+      selectedYear,
+      selectedTags,
+      query,
+    ],
+  );
+  const tableFilterKey = `${listFilterKey}::${sortBy}`;
+  const [splitLimit, setSplitLimit] = useState(PAGE_SIZE);
+  const [prevListFilterKey, setPrevListFilterKey] = useState(listFilterKey);
+  if (listFilterKey !== prevListFilterKey) {
+    setPrevListFilterKey(listFilterKey);
+    setSplitLimit(PAGE_SIZE);
+  }
+  const selectedSplitIndex = useMemo(
+    () => (selected ? visible.findIndex((record) => record.id === selected.id) : -1),
+    [visible, selected],
+  );
+  const effectiveSplitLimit =
+    selectedSplitIndex >= splitLimit ? selectedSplitIndex + 1 : splitLimit;
+  const displayedSplit = useMemo(
+    () => visible.slice(0, effectiveSplitLimit),
+    [visible, effectiveSplitLimit],
+  );
+
+  const [tableLimit, setTableLimit] = useState(PAGE_SIZE);
+  const [prevTableFilterKey, setPrevTableFilterKey] = useState(tableFilterKey);
+  if (tableFilterKey !== prevTableFilterKey) {
+    setPrevTableFilterKey(tableFilterKey);
+    setTableLimit(PAGE_SIZE);
+  }
+  const selectedTableIndex = useMemo(
+    () => (selected ? sortedVisible.findIndex((record) => record.id === selected.id) : -1),
+    [sortedVisible, selected],
+  );
+  const effectiveTableLimit =
+    selectedTableIndex >= tableLimit ? selectedTableIndex + 1 : tableLimit;
+  const displayedTable = useMemo(
+    () => sortedVisible.slice(0, effectiveTableLimit),
+    [sortedVisible, effectiveTableLimit],
+  );
+
+  const selectFromNonSplitView = useCallback(
+    (record: ResearchRecord) => {
+      setSelectionMissing(false);
+      setReaderOpen(true);
+      if (selected?.id === record.id) {
+        setSelectedId(record.id);
+        if (!inspectorDockedOpen) {
+          previewHeading.current?.focus();
+        }
+      } else {
+        focusRequested.current = true;
+        setSelectedId(record.id);
+      }
+    },
+    [selected?.id, inspectorDockedOpen],
+  );
   const brickOrderedRecords = useMemo(() => {
     const built = buildYearBrickColumns(sortedVisible, screenings, timelineColorBy, {
       locale,
@@ -1502,10 +1762,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
       <div className="catalog-control-bar">
         <div className="catalog-organize" role="group" aria-label={t("catalogOrganize")}>
           {organizationViews.map(([value, label]) => {
-            const count =
-              value === "archived"
-                ? archivedSources.length
-                : sources.filter((record) => matchesOrganization(record, value)).length;
+            const count = organizationCounts[value];
             return (
               <button
                 key={value}
@@ -1531,7 +1788,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
           <label className="catalog-category-select"><span className="sr-only">{t("catalogCategory")}</span>
             <select ref={categorySelect} aria-label={t("catalogCategory")} value={selectedCategory} onChange={(event) => setSelectedCategory(event.target.value)}>
               <option value="">{t("catalogAllCategories")}</option>
-              {categories.map((value) => <option key={value} value={value}>{categoryName(value, t)} ({poolSources.filter((record) => category(record) === value).length})</option>)}
+              {categories.map((value) => <option key={value} value={value}>{categoryName(value, t)} ({categoryCountMap.get(value) ?? 0})</option>)}
             </select>
           </label>
           {(distinctYears.length > 1 || Boolean(selectedYear)) && (
@@ -1545,7 +1802,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                 <option value="">{t("catalogAllYears")}</option>
                 {distinctYears.map((yr) => (
                   <option key={yr} value={yr}>
-                    {yr} ({poolSources.filter((r) => text(r.data.year).trim() === yr).length})
+                    {yr} ({yearCountMap.get(yr) ?? 0})
                   </option>
                 ))}
               </select>
@@ -1714,49 +1971,50 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
             </div>
           </div>
           {sortedVisible.length ? (
-            <div className="catalog-master-wrap">
-              <table className="catalog-master-table">
-                <thead>
-                  <tr>
-                    <th scope="col" className="col-key">{t("catalogKeyCol")}</th>
-                    <th scope="col">
-                      <button
-                        type="button"
-                        className="catalog-master-sort"
-                        aria-pressed={sortBy === "title-asc"}
-                        onClick={() => setSortBy(sortBy === "title-asc" ? "default" : "title-asc")}
-                      >
-                        {t("title")} {sortBy === "title-asc" ? "↑" : ""}
-                      </button>
-                    </th>
-                    <th scope="col">
-                      <button
-                        type="button"
-                        className="catalog-master-sort"
-                        aria-pressed={sortBy === "category-asc"}
-                        onClick={() => setSortBy(sortBy === "category-asc" ? "default" : "category-asc")}
-                      >
-                        {t("catalogCategory")} {sortBy === "category-asc" ? "↑" : ""}
-                      </button>
-                    </th>
-                    <th scope="col">
-                      <button
-                        type="button"
-                        className="catalog-master-sort"
-                        aria-pressed={sortBy === "year-desc" || sortBy === "year-asc"}
-                        onClick={() => setSortBy(sortBy === "year-desc" ? "year-asc" : "year-desc")}
-                      >
-                        {t("catalogYear")} {sortBy === "year-desc" ? "↓" : sortBy === "year-asc" ? "↑" : ""}
-                      </button>
-                    </th>
-                    <th scope="col">{t("catalogCoverage")}</th>
-                    <th scope="col">{t("catalogTableScreening")}</th>
-                    <th scope="col">{t("catalogTableSummary")}</th>
-                    <th scope="col">{t("catalogTableLink")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sortedVisible.map((record) => {
+            <>
+              <div className="catalog-master-wrap">
+                <table className="catalog-master-table">
+                  <thead>
+                    <tr>
+                      <th scope="col" className="col-key">{t("catalogKeyCol")}</th>
+                      <th scope="col">
+                        <button
+                          type="button"
+                          className="catalog-master-sort"
+                          aria-pressed={sortBy === "title-asc"}
+                          onClick={() => setSortBy(sortBy === "title-asc" ? "default" : "title-asc")}
+                        >
+                          {t("title")} {sortBy === "title-asc" ? "↑" : ""}
+                        </button>
+                      </th>
+                      <th scope="col">
+                        <button
+                          type="button"
+                          className="catalog-master-sort"
+                          aria-pressed={sortBy === "category-asc"}
+                          onClick={() => setSortBy(sortBy === "category-asc" ? "default" : "category-asc")}
+                        >
+                          {t("catalogCategory")} {sortBy === "category-asc" ? "↑" : ""}
+                        </button>
+                      </th>
+                      <th scope="col">
+                        <button
+                          type="button"
+                          className="catalog-master-sort"
+                          aria-pressed={sortBy === "year-desc" || sortBy === "year-asc"}
+                          onClick={() => setSortBy(sortBy === "year-desc" ? "year-asc" : "year-desc")}
+                        >
+                          {t("catalogYear")} {sortBy === "year-desc" ? "↓" : sortBy === "year-asc" ? "↑" : ""}
+                        </button>
+                      </th>
+                      <th scope="col">{t("catalogCoverage")}</th>
+                      <th scope="col">{t("catalogTableScreening")}</th>
+                      <th scope="col">{t("catalogTableSummary")}</th>
+                      <th scope="col">{t("catalogTableLink")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {displayedTable.map((record) => {
                     const authors = formatAuthors(record.data.authors);
                     const venue = text(record.data.venue) || text(record.data.journal);
                     const decision = screenedDecision(record);
@@ -1776,13 +2034,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                             className="catalog-master-title"
                             data-tooltip={t("catalogTableOpenPaper")}
                             data-tooltip-pos="top-start"
-                            onClick={() => {
-                              setSelectionMissing(false);
-                              setSelectedId(record.id);
-                              setReaderOpen(true);
-                              focusRequested.current = true;
-                              if (!inspectorDockedOpen) setViewMode("split");
-                            }}
+                            onClick={() => selectFromNonSplitView(record)}
                           >
                             {text(record.data.title)}
                           </button>
@@ -1866,9 +2118,35 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                       </tr>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
+                  </tbody>
+                </table>
+              </div>
+              {sortedVisible.length > displayedTable.length && (
+                <div className="catalog-window-footer">
+                  <span className="catalog-window-count">
+                    {windowCopy.showingCount(displayedTable.length, sortedVisible.length)}
+                  </span>
+                  <div className="catalog-window-actions">
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      onClick={() =>
+                        setTableLimit((limit) => Math.max(limit, effectiveTableLimit) + PAGE_SIZE)
+                      }
+                    >
+                      {windowCopy.showMore(Math.min(PAGE_SIZE, sortedVisible.length - displayedTable.length))}
+                    </button>
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      onClick={() => setTableLimit(sortedVisible.length)}
+                    >
+                      {windowCopy.showAll(sortedVisible.length)}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           ) : (
             <div className="catalog-empty-state">
               <p className="catalog-empty">{poolSources.length ? t("catalogNoMatches") : t("noSources")}</p>
@@ -1890,13 +2168,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
           selectedId={selected?.id}
           selectedTags={selectedTags}
           onToggleTag={toggleTag}
-          onSelectPaper={(record) => {
-            setSelectionMissing(false);
-            setSelectedId(record.id);
-            setReaderOpen(true);
-            focusRequested.current = true;
-            if (!inspectorDockedOpen) setViewMode("split");
-          }}
+          onSelectPaper={selectFromNonSplitView}
         />
       )}
       {viewMode === "timeline" && (
@@ -1913,13 +2185,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
             shortCiteKeyMap={shortCiteKeyMap}
             colorBy={timelineColorBy}
             onColorByChange={setTimelineColorBy}
-            onSelectRecord={(record) => {
-              setSelectionMissing(false);
-              setSelectedId(record.id);
-              setReaderOpen(true);
-              focusRequested.current = true;
-              if (!inspectorDockedOpen) setViewMode("split");
-            }}
+            onSelectRecord={selectFromNonSplitView}
           />
         ) : (
           <div className="catalog-empty-state">
@@ -1927,13 +2193,57 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
           </div>
         )
       )}
-      <div className="catalog-workspace" hidden={viewMode !== "split"}>
+      {viewMode !== "split" && !inspectorDockedOpen && selected && (
+        <section className="catalog-inline-preview" aria-label={t("catalogPreviewHint")}>
+          <div className="catalog-inline-preview-head">
+            <div className="catalog-inline-preview-meta">
+              <span className="catalog-inline-preview-kicker">{t("catalogPreviewHint")}</span>
+              <span className={`cite-key-chip${readingScopeTone(selected) === "full" ? " is-fulltext" : ""}`}>
+                {formatShortCiteKey(selected, shortCiteKeyMap)}
+              </span>
+              <span className={`scope-pill scope-${readingScopeTone(selected)}`}>
+                {readingScope(selected, t)}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="button secondary small"
+              onClick={() => {
+                setSelectionMissing(false);
+                setSelectedId(selected.id);
+                setReaderOpen(true);
+                focusRequested.current = true;
+                setViewMode("split");
+              }}
+            >
+              {t("catalogOpenInSplit")}
+            </button>
+          </div>
+          <h3 ref={previewHeading} tabIndex={-1}>{text(selected.data.title)}</h3>
+          {(selectedAuthors || text(selected.data.year).trim() || selectedVenue) && (
+            <p className="catalog-authors-line">
+              {[selectedAuthors, text(selected.data.year).trim(), selectedVenue].filter(Boolean).join(" · ")}
+            </p>
+          )}
+          {(() => {
+            const excerptSource = savedSummary(selected) || workingSummary(selected)?.text || "";
+            const excerpt = excerptSource.length > 280 ? `${excerptSource.slice(0, 280).trimEnd()}…` : excerptSource;
+            return excerpt ? (
+              <p className="catalog-inline-preview-excerpt">{excerpt}</p>
+            ) : (
+              <p className="small muted">{t("catalogNoSummary")}</p>
+            );
+          })()}
+        </section>
+      )}
+      {viewMode === "split" && <div className="catalog-workspace">
         {!categoryHost && categoryFilters}
         <div className="catalog-list" ref={list} hidden={compact && readerOpen}>
           {visible.length ? (
-            <table>
-              <thead><tr><th scope="col">{t("title")}</th><th scope="col">{t("catalogYear")}</th><th scope="col">{t("catalogCategory")}</th><th scope="col">{t("catalogCoverage")}</th></tr></thead>
-              <tbody>{visible.map((record, index) => {
+            <>
+              <table>
+                <thead><tr><th scope="col">{t("title")}</th><th scope="col">{t("catalogYear")}</th><th scope="col">{t("catalogCategory")}</th><th scope="col">{t("catalogCoverage")}</th></tr></thead>
+                <tbody>{displayedSplit.map((record, index) => {
                 const authors = formatAuthors(record.data.authors);
                 const venue = text(record.data.venue) || text(record.data.journal);
                 const decision = screenedDecision(record);
@@ -1968,7 +2278,33 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                   </td>
                 </tr>
               );})}</tbody>
-            </table>
+              </table>
+              {visible.length > displayedSplit.length && (
+                <div className="catalog-window-footer is-split">
+                  <span className="catalog-window-count">
+                    {windowCopy.showingCount(displayedSplit.length, visible.length)}
+                  </span>
+                  <div className="catalog-window-actions">
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      onClick={() =>
+                        setSplitLimit((limit) => Math.max(limit, effectiveSplitLimit) + PAGE_SIZE)
+                      }
+                    >
+                      {windowCopy.showMore(Math.min(PAGE_SIZE, visible.length - displayedSplit.length))}
+                    </button>
+                    <button
+                      type="button"
+                      className="button secondary small"
+                      onClick={() => setSplitLimit(visible.length)}
+                    >
+                      {windowCopy.showAll(visible.length)}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
           ) : (
             <div className="catalog-empty-state">
               <p className="catalog-empty">{poolSources.length ? t("catalogNoMatches") : t("noSources")}</p>
@@ -2315,6 +2651,78 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
               {summary ? <ReadText value={summary} /> : <p className="catalog-missing">{t(registeredNativeSummary(selected) ? "catalogNoSeparateSummary" : "catalogNoSummary")}</p>}
             </section>
             <SavedWorkingSummary record={rawSourceById.get(selected.id) ?? selected} t={t}/>
+            {selected.kind === "source" && onCurate && !registeredDrafts.has(selected.id) && (() => {
+              const sourceId = selected.id;
+              const draftVal = Object.hasOwn(manualNotesDrafts, sourceId)
+                ? manualNotesDrafts[sourceId]
+                : savedSummary(selected);
+              const isSaving = Boolean(manualNotesSaving[sourceId]);
+              const isSaved = Boolean(manualNotesSaved[sourceId]) && !Object.hasOwn(manualNotesDrafts, sourceId);
+              const noteErr = manualNotesError[sourceId];
+              return (
+                <div className="catalog-manual-notes">
+                  <button
+                    type="button"
+                    className="button secondary small"
+                    aria-expanded={manualNotesOpen}
+                    onClick={() => setManualNotesOpen((open) => !open)}
+                  >
+                    {t("catalogEditNotes")}
+                  </button>
+                  {manualNotesOpen && (
+                    <div className="catalog-manual-notes-body">
+                      <textarea
+                        aria-label={t("catalogEditNotes")}
+                        placeholder={t("catalogNotesPlaceholder")}
+                        rows={4}
+                        maxLength={20000}
+                        disabled={isSaving}
+                        value={draftVal}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setManualNotesDrafts((prev) => ({ ...prev, [sourceId]: nextVal }));
+                          setManualNotesSaved((prev) => ({ ...prev, [sourceId]: false }));
+                          setManualNotesError((prev) => ({ ...prev, [sourceId]: undefined }));
+                        }}
+                      />
+                      <div className="catalog-curation-actions">
+                        <button
+                          type="button"
+                          className="button primary small"
+                          disabled={isSaving}
+                          onClick={async () => {
+                            if (isSaving) return;
+                            setManualNotesSaving((prev) => ({ ...prev, [sourceId]: true }));
+                            setManualNotesSaved((prev) => ({ ...prev, [sourceId]: false }));
+                            setManualNotesError((prev) => ({ ...prev, [sourceId]: undefined }));
+                            try {
+                              await onCurate(sourceId, { summary: draftVal });
+                              setManualNotesDrafts((prev) => {
+                                const { [sourceId]: _, ...rest } = prev;
+                                return rest;
+                              });
+                              setManualNotesSaving((prev) => ({ ...prev, [sourceId]: false }));
+                              setManualNotesSaved((prev) => ({ ...prev, [sourceId]: true }));
+                            } catch (failure) {
+                              setManualNotesSaving((prev) => ({ ...prev, [sourceId]: false }));
+                              setManualNotesError((prev) => ({ ...prev, [sourceId]: failure }));
+                            }
+                          }}
+                        >
+                          {isSaving ? t("saving") : t("catalogSaveNotes")}
+                        </button>
+                      </div>
+                      {noteErr !== undefined && noteErr !== null && <ErrorMessage error={noteErr} t={t} />}
+                      {isSaved && (
+                        <p role="status" className="saved-note">
+                          ✓ {t("saved")}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             {registeredDrafts.has(selected.id) && <div className="catalog-draft-entry"><p className="small">{t("catalogDraftHelp")}</p>
               <button type="button" className="button secondary small" onClick={() => openDrafts()}>{t("catalogOpenDrafts")}</button></div>}
             {!note && <div ref={observationReader}>{observationText ? <SourceObservations record={rawSourceById.get(selected.id) ?? selected} context={observationText} t={t} /> :
@@ -2387,39 +2795,42 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
             </dl></details>
             {!note && <button className="button secondary small catalog-source-tools" onClick={() => onPrepare(rawSourceById.get(selected.id) ?? selected)}>{t("catalogSourceTools")}</button>}
           </div> : <p>{t("catalogSelectSource")}</p>}
-          {editorRecords.length > 0 && (
-            <div className="catalog-working-summaries">
-              {editorRecords.map((rec) => {
-                const rawRec = rawSourceById.get(rec.id) ?? rec;
-                const isCurrent = rec.id === selected?.id;
-                const editorActive = Boolean(draftScope?.active && viewMode === "split" && (!compact || readerOpen) && isCurrent);
-                const editorSuspended = Boolean(
-                  !isCurrent ||
-                    ((!compact || readerOpen) &&
-                      (viewMode !== "split" || (pageSuspended && draftScope?.active === false))),
-                );
-                return (
-                  <div key={rec.id} hidden={!isCurrent}>
-                    <WorkingSummaryEditor
-                      record={rawRec}
-                      scope={draftScope ? { ...draftScope, active: editorActive } : undefined}
-                      suspended={editorSuspended}
-                      onOpen={() => {
-                        setSelectedId(rec.id);
-                        handleSummarySessionChange(true, rec.id);
-                        setReaderOpen(true);
-                      }}
-                      onSessionChange={handleSummarySessionChange}
-                      t={t}
-                      onSaved={onWorkingSummarySaved}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </aside>
-      </div>
+      </div>}
+      {editorRecords.length > 0 && (
+        <div
+          className="catalog-working-summaries"
+          hidden={viewMode !== "split" || (compact && !readerOpen)}
+        >
+          {editorRecords.map((rec) => {
+            const rawRec = rawSourceById.get(rec.id) ?? rec;
+            const isCurrent = rec.id === selected?.id;
+            const editorActive = Boolean(draftScope?.active && viewMode === "split" && (!compact || readerOpen) && isCurrent);
+            const editorSuspended = Boolean(
+              !isCurrent ||
+                ((!compact || readerOpen) &&
+                  (viewMode !== "split" || (pageSuspended && draftScope?.active === false))),
+            );
+            return (
+              <div key={rec.id} hidden={!isCurrent}>
+                <WorkingSummaryEditor
+                  record={rawRec}
+                  scope={draftScope ? { ...draftScope, active: editorActive } : undefined}
+                  suspended={editorSuspended}
+                  onOpen={() => {
+                    setSelectedId(rec.id);
+                    handleSummarySessionChange(true, rec.id);
+                    setReaderOpen(true);
+                  }}
+                  onSessionChange={handleSummarySessionChange}
+                  t={t}
+                  onSaved={onWorkingSummarySaved}
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
       {handoffOpen && !pageSuspended && (
         <AgentHandoffModal
           open={handoffOpen}

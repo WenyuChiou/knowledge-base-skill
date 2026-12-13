@@ -32,6 +32,7 @@ TERMINAL = {"completed", "failed", "cancelled", "declined"}
 _LOCAL_HUMAN = object()
 _EXECUTOR = object()
 _WRITING_SKILLS = frozenset({"academic-writing-skills", "paper-review"})
+_SYNTHESIZE_SKILLS = frozenset({"paper-summarize", "literature-triage-matrix"})
 _ACTIVE_EXECUTIONS: set[str] = set()
 _ACTIVE_EXECUTIONS_LOCK = threading.Lock()
 
@@ -570,8 +571,8 @@ class TaskService:
         task["updated_at"] = now()
         db.execute("UPDATE tasks SET body=? WHERE id=?", (encoded(task), task["id"]))
 
-    def create(self, project_id: str, *, operation: str, mode: str = "handoff", instructions: str = "", source_selection=None, selected_source_ids=None) -> dict:
-        task = self._build_task(project_id, operation=operation, mode=mode, instructions=instructions, source_selection=source_selection, selected_source_ids=selected_source_ids)
+    def create(self, project_id: str, *, operation: str, mode: str = "handoff", instructions: str = "", source_selection=None, selected_source_ids=None, skill: str | None = None) -> dict:
+        task = self._build_task(project_id, operation=operation, mode=mode, instructions=instructions, source_selection=source_selection, selected_source_ids=selected_source_ids, skill=skill)
         with self.workspace.db(write=True) as db:
             db.execute("INSERT INTO tasks VALUES (?,?,?)", (task["id"], project_id, encoded(task)))
         return task
@@ -639,12 +640,25 @@ class TaskService:
             result["task"] = self._with_freshness(task)
         return result
 
-    def _build_task(self, project_id: str, *, operation: str, mode: str = "handoff", instructions: str = "", source_selection=None, selected_source_ids=None) -> dict:
+    def _build_task(self, project_id: str, *, operation: str, mode: str = "handoff", instructions: str = "", source_selection=None, selected_source_ids=None, skill: str | None = None) -> dict:
         project = self.workspace.project(project_id)
         if operation not in OPERATIONS or mode not in {"connected", "handoff"}:
             raise WorkspaceError("Unsupported task operation or executor mode")
         if not isinstance(instructions, str) or len(instructions) > 20000:
             raise WorkspaceError("Task instructions must be text of at most 20000 characters")
+        validated_skill: str | None = None
+        if skill is not None:
+            if operation != "synthesize":
+                raise WorkspaceError(
+                    "Explicit skill selection is supported only for synthesize tasks",
+                    "invalid_request",
+                )
+            if not isinstance(skill, str) or skill.strip() not in _SYNTHESIZE_SKILLS:
+                raise WorkspaceError(
+                    "Synthesize skill must be 'paper-summarize' or 'literature-triage-matrix'",
+                    "invalid_request",
+                )
+            validated_skill = skill.strip()
         normalized_source_ids: list[str] | None = None
         all_records: list[dict] | None = None
         if selected_source_ids is not None:
@@ -702,8 +716,8 @@ class TaskService:
             task_skill = "paper-review"
         elif operation == "frame":
             task_skill = "gap-to-topic"
-        elif operation == "synthesize" and normalized_source_ids is not None:
-            task_skill = "literature-triage-matrix"
+        elif operation == "synthesize":
+            task_skill = validated_skill or "literature-triage-matrix"
         request = {"schema_version": 1, "task_id": task_id, "operation": operation,
                    "project": project, "instructions": instructions, "artifacts": artifacts,
                    "records": scoped_records, "allowed_changes": "proposal-only",

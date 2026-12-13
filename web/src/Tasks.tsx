@@ -90,6 +90,280 @@ export function parseOutputArtifacts(
     });
 }
 
+const MAX_IMPORT_JSON_BYTES = 2 * 1024 * 1024;
+
+async function readTextFromFile(file: File): Promise<string> {
+  if (typeof file.text === "function") {
+    return file.text();
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(reader.error ?? new Error("file_read_failed"));
+    reader.readAsText(file);
+  });
+}
+
+function ImportHostOutputForm({
+  task,
+  t,
+  onSaved,
+}: {
+  task: Task;
+  t: Translate;
+  onSaved: (message: string) => Promise<void>;
+}) {
+  const formId = useId();
+  const [inputHash, setInputHash] = useState(task.input_hash ?? "");
+  const inputHashEditedRef = useRef(false);
+  const lastTaskIdRef = useRef(task.id);
+  const [prose, setProse] = useState("");
+  const [status, setStatus] = useState<"completed" | "failed">("completed");
+  const [artifactsText, setArtifactsText] = useState("");
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [savedNote, setSavedNote] = useState(false);
+
+  useEffect(() => {
+    if (lastTaskIdRef.current !== task.id) {
+      lastTaskIdRef.current = task.id;
+      inputHashEditedRef.current = false;
+      setInputHash(task.input_hash ?? "");
+      return;
+    }
+    if (!inputHashEditedRef.current) {
+      setInputHash(task.input_hash ?? "");
+    }
+  }, [task.id, task.input_hash]);
+
+  async function handleJsonFileChange(
+    event: React.ChangeEvent<HTMLInputElement>,
+  ) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    setFileError(null);
+    try {
+      if (file.size > MAX_IMPORT_JSON_BYTES) {
+        setFileError(t("importJsonInvalid"));
+        return;
+      }
+      const raw = await readTextFromFile(file);
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setFileError(t("importJsonInvalid"));
+        return;
+      }
+      const obj = parsed as Record<string, unknown>;
+      const hasKnownField =
+        "prose" in obj ||
+        "status" in obj ||
+        "input_hash" in obj ||
+        "artifacts" in obj;
+      if (!hasKnownField) {
+        setFileError(t("importJsonInvalid"));
+        return;
+      }
+      if ("input_hash" in obj && obj.input_hash !== undefined && obj.input_hash !== null) {
+        if (typeof obj.input_hash !== "string") {
+          setFileError(t("importJsonInvalid"));
+          return;
+        }
+        inputHashEditedRef.current = true;
+        setInputHash(obj.input_hash.trim());
+      }
+      if ("prose" in obj && obj.prose !== undefined && obj.prose !== null) {
+        if (typeof obj.prose !== "string") {
+          setFileError(t("importJsonInvalid"));
+          return;
+        }
+        setProse(obj.prose);
+      }
+      if ("status" in obj && obj.status !== undefined && obj.status !== null) {
+        if (obj.status !== "completed" && obj.status !== "failed") {
+          setFileError(t("importJsonInvalid"));
+          return;
+        }
+        setStatus(obj.status);
+      }
+      if ("artifacts" in obj && obj.artifacts !== undefined && obj.artifacts !== null) {
+        if (typeof obj.artifacts === "string") {
+          setArtifactsText(obj.artifacts);
+        } else if (Array.isArray(obj.artifacts)) {
+          const lines: string[] = [];
+          for (const item of obj.artifacts) {
+            if (
+              !item ||
+              typeof item !== "object" ||
+              typeof (item as { path?: unknown }).path !== "string" ||
+              typeof (item as { sha256?: unknown }).sha256 !== "string"
+            ) {
+              setFileError(t("importJsonInvalid"));
+              return;
+            }
+            const entry = item as { path: string; sha256: string };
+            lines.push(`${entry.path} | ${entry.sha256}`);
+          }
+          setArtifactsText(lines.join("\n"));
+        } else {
+          setFileError(t("importJsonInvalid"));
+          return;
+        }
+      }
+    } catch {
+      setFileError(t("importJsonInvalid"));
+    } finally {
+      input.value = "";
+    }
+  }
+
+  return (
+    <form
+      className="record-form"
+      aria-busy={busy}
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (busy) return;
+        setBusy(true);
+        setError(null);
+        setFileError(null);
+        setSavedNote(false);
+        try {
+          let artifacts: { path: string; sha256: string }[];
+          try {
+            artifacts = parseOutputArtifacts(artifactsText);
+          } catch {
+            throw new Error(t("invalidArtifacts"));
+          }
+          await api(`/tasks/${segment(task.id)}/result`, {
+            input_hash: inputHash,
+            prose,
+            status,
+            artifacts,
+          });
+          inputHashEditedRef.current = false;
+          setInputHash(task.input_hash ?? "");
+          setProse("");
+          setStatus("completed");
+          setArtifactsText("");
+          setSavedNote(true);
+          await onSaved(t("resultImported"));
+        } catch (failure) {
+          setError(failure);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <p className="form-note">{t("importHelp")}</p>
+      <div className="field field-wide">
+        <label htmlFor={`${formId}-json-file`}>{t("importJsonFile")}</label>
+        <input
+          id={`${formId}-json-file`}
+          type="file"
+          accept=".json,application/json"
+          disabled={busy}
+          onChange={(e) => void handleJsonFileChange(e)}
+        />
+        {fileError && (
+          <p role="alert" className="small bad-text">
+            {fileError}
+          </p>
+        )}
+      </div>
+      <fieldset disabled={busy}>
+        <div className="form-grid">
+          <div className="field">
+            <label htmlFor={`${formId}-input-hash`}>
+              {t("inputHash")}
+              <span aria-hidden="true" className="required-dot">
+                {" "}
+                ·
+              </span>
+            </label>
+            <input
+              id={`${formId}-input-hash`}
+              name="input_hash"
+              required
+              pattern="[0-9a-fA-F]{64}"
+              maxLength={64}
+              value={inputHash}
+              aria-describedby={`${formId}-input-hash-hint`}
+              onChange={(e) => {
+                inputHashEditedRef.current = true;
+                setInputHash(e.target.value);
+              }}
+            />
+            <small id={`${formId}-input-hash-hint`}>{t("inputHashHelp")}</small>
+          </div>
+          <div className="field field-wide">
+            <label htmlFor={`${formId}-prose`}>
+              {t("prose")}
+              <span aria-hidden="true" className="required-dot">
+                {" "}
+                ·
+              </span>
+            </label>
+            <textarea
+              id={`${formId}-prose`}
+              name="prose"
+              rows={3}
+              required
+              maxLength={40000}
+              value={prose}
+              onChange={(e) => setProse(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor={`${formId}-status`}>
+              {t("outputStatus")}
+              <span aria-hidden="true" className="required-dot">
+                {" "}
+                ·
+              </span>
+            </label>
+            <select
+              id={`${formId}-status`}
+              name="status"
+              required
+              value={status}
+              onChange={(e) =>
+                setStatus(e.target.value === "failed" ? "failed" : "completed")
+              }
+            >
+              <option value="completed">{t("completedOption")}</option>
+              <option value="failed">{t("failedOption")}</option>
+            </select>
+          </div>
+          <div className="field field-wide">
+            <label htmlFor={`${formId}-artifacts`}>{t("outputArtifacts")}</label>
+            <textarea
+              id={`${formId}-artifacts`}
+              name="artifacts"
+              rows={3}
+              maxLength={40000}
+              value={artifactsText}
+              aria-describedby={`${formId}-artifacts-hint`}
+              onChange={(e) => setArtifactsText(e.target.value)}
+            />
+            <small id={`${formId}-artifacts-hint`}>{t("outputArtifactsHelp")}</small>
+          </div>
+        </div>
+        <button className="button primary" type="submit">
+          {busy ? t("saving") : t("importAction")}
+        </button>
+      </fieldset>
+      {error !== null && <ErrorMessage error={error} t={t} />}
+      {savedNote && (
+        <p role="status" className="saved-note">
+          ✓ {t("saved")}
+        </p>
+      )}
+    </form>
+  );
+}
+
 export interface TaskCardProps {
   active?: boolean;
   task: Task;
@@ -112,6 +386,7 @@ export function TaskCard({
   const revision = taskFreshnessStatus(task);
   const abstractDraft = task.operation === "paper-abstract-draft";
   const [busy, setBusy] = useState(false);
+  const [inputHashCopied, setInputHashCopied] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
   // A provenance refresh may unmount the editor while its POST is still in flight.
   // Track those requests separately; an old settlement must not unlock a new editor.
@@ -139,6 +414,15 @@ export function TaskCard({
       previewMountedRef.current = false;
     };
   }, []);
+  async function copyInputHash(value: string) {
+    if (!navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setInputHashCopied(true);
+    } catch {
+      /* Clipboard blocked; hash remains visible in <code>. */
+    }
+  }
   async function loadCandidatePreview() {
     if (abstractDraft || !task.result) return;
     const reqKey = previewKey;
@@ -371,6 +655,27 @@ export function TaskCard({
           <dd>
             <code>{task.action_hash}</code>
           </dd>
+          {task.input_hash && (
+            <>
+              <dt>{t("inputHash")}</dt>
+              <dd>
+                <code>{task.input_hash}</code>{" "}
+                <button
+                  type="button"
+                  className="button text-button small"
+                  onClick={() => void copyInputHash(task.input_hash!)}
+                >
+                  {t("copyInputHash")}
+                </button>
+                {inputHashCopied && (
+                  <span role="status" className="small muted">
+                    {" "}
+                    ✓ {t("inputHashCopied")}
+                  </span>
+                )}
+              </dd>
+            </>
+          )}
           <dt>{t("status")}</dt>
           <dd>{task.status}</dd>
         </dl>
@@ -524,53 +829,7 @@ export function TaskCard({
       ) : null}
       {importable && (
         <Disclosure title={t("importResult")}>
-          <MutationForm
-            t={t}
-            submit={t("importAction")}
-            note={t("importHelp")}
-            fields={[
-              {
-                name: "input_hash",
-                label: t("inputHash"),
-                hint: t("inputHashHelp"),
-                pattern: "[0-9a-fA-F]{64}",
-                maxLength: 64,
-              },
-              { name: "prose", label: t("prose"), textarea: true },
-              {
-                name: "status",
-                label: t("outputStatus"),
-                options: [
-                  { value: "completed", label: t("completedOption") },
-                  { value: "failed", label: t("failedOption") },
-                ],
-              },
-              {
-                name: "artifacts",
-                label: t("outputArtifacts"),
-                textarea: true,
-                required: false,
-                hint: t("outputArtifactsHelp"),
-              },
-            ]}
-            onSubmit={async (data) => {
-              let artifacts: { path: string; sha256: string }[];
-              try {
-                artifacts = parseOutputArtifacts(
-                  String(data.get("artifacts") || ""),
-                );
-              } catch {
-                throw new Error(t("invalidArtifacts"));
-              }
-              await api(`/tasks/${segment(task.id)}/result`, {
-                input_hash: data.get("input_hash"),
-                prose: data.get("prose"),
-                status: data.get("status"),
-                artifacts,
-              });
-              await onSaved(t("resultImported"));
-            }}
-          />
+          <ImportHostOutputForm task={task} t={t} onSaved={onSaved} />
         </Disclosure>
       )}
       {task.status === "awaiting_human" && (

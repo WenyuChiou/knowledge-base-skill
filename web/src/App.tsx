@@ -120,6 +120,39 @@ const aborted = (error: unknown) =>
   error instanceof Error && error.name === "AbortError";
 
 const LOCALE_STORAGE_KEY = "research-hub:locale";
+const PINS_STORAGE_KEY = "research-hub-pins-v1";
+
+function readSavedPins(): Record<string, string[]> {
+  const empty = Object.create(null) as Record<string, string[]>;
+  try {
+    const raw = window.localStorage?.getItem(PINS_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return empty;
+    const out = Object.create(null) as Record<string, string[]>;
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+      if (Array.isArray(value)) {
+        out[key] = value.filter((id): id is string => typeof id === "string" && id.length > 0);
+      }
+    }
+    return out;
+  } catch {
+    return empty;
+  }
+}
+
+function persistPins(next: Record<string, string[]>) {
+  try {
+    const plain: Record<string, string[]> = {};
+    for (const [key, value] of Object.entries(next)) {
+      if (value.length > 0) plain[key] = value;
+    }
+    window.localStorage?.setItem(PINS_STORAGE_KEY, JSON.stringify(plain));
+  } catch {
+    // Ignore storage failures when private mode or tests block localStorage.
+  }
+}
 
 function readSavedLocale(): Locale {
   try {
@@ -190,9 +223,7 @@ export default function App() {
     nonce: number;
   } | null>(null);
   const quickScreenQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const [pinnedByProject, setPinnedByProject] = useState<Record<string, string[]>>(() =>
-    Object.create(null) as Record<string, string[]>,
-  );
+  const [pinnedByProject, setPinnedByProject] = useState<Record<string, string[]>>(readSavedPins);
   const [undoExcludeToast, setUndoExcludeToast] = useState<{
     projectId: string;
     sourceId: string;
@@ -276,6 +307,7 @@ export default function App() {
   const [setupOpenRequest, setSetupOpenRequest] = useState(0);
   const [categoryHost, setCategoryHost] = useState<HTMLDivElement | null>(null);
   const [navigationOpen, setNavigationOpen] = useState(false);
+  const [secondaryNavOpen, setSecondaryNavOpen] = useState(true);
   const navigationToggle = useRef<HTMLButtonElement>(null);
   const lastReadingFocus = useRef<Element | null>(null);
   const sidebar = useRef<HTMLElement>(null);
@@ -826,6 +858,9 @@ export default function App() {
     if (page !== "literature") {
       setRequestedLiteratureView(null);
     }
+    if (pages.slice(3).includes(page)) {
+      setSecondaryNavOpen(true);
+    }
   }, [page]);
   const handleTogglePin = useCallback(
     (sourceId: string) => {
@@ -836,6 +871,7 @@ export default function App() {
         next[projectId] = cur.includes(sourceId)
           ? cur.filter((id) => id !== sourceId)
           : [...cur, sourceId];
+        persistPins(next);
         return next;
       });
     },
@@ -846,6 +882,7 @@ export default function App() {
     setPinnedByProject((prev) => {
       const next = Object.assign(Object.create(null), prev) as Record<string, string[]>;
       next[projectId] = [];
+      persistPins(next);
       return next;
     });
   }, [projectId]);
@@ -1187,10 +1224,17 @@ export default function App() {
         <nav id="workspace-navigation" aria-label={t("navigation")} hidden={page === "literature" && compact && !navigationOpen}>
           <p className="nav-group-label">{t("catalogResearchNav")}</p>
           {navigationLinks(pages.slice(0, 3))}
-          <details className="secondary-navigation" open={pages.slice(3).includes(page)}>
-            <summary>{t("catalogWritingNav")}</summary>
-            {navigationLinks(pages.slice(3))}
-          </details>
+          <div className={`secondary-navigation${secondaryNavOpen ? " is-open" : ""}`}>
+            <button
+              type="button"
+              className="secondary-navigation-toggle"
+              aria-expanded={secondaryNavOpen}
+              onClick={() => setSecondaryNavOpen((open) => !open)}
+            >
+              {t("catalogWritingNav")}
+            </button>
+            {secondaryNavOpen && navigationLinks(pages.slice(3))}
+          </div>
           <div ref={setCategoryHost} hidden={page !== "literature"} />
         </nav>
         <div className="sidebar-footer">
@@ -1541,6 +1585,7 @@ export default function App() {
                         setExternalPaperRequest(null);
                         setProjectId(id);
                         setNewProject(false);
+                        navigate("overview");
                       }}
                     />
                   </div>

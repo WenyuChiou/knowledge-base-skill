@@ -168,14 +168,21 @@ describe("researcher interactions", () => {
     expect(
       await screen.findByText("Understand adaptation choices."),
     ).toBeInTheDocument();
-    await user.click(
-      screen.getByText(t("catalogWritingNav"), { selector: "summary" }),
-    );
     expect(
       within(screen.getByRole("navigation")).getAllByRole("link"),
     ).toHaveLength(6);
     for (const link of within(screen.getByRole("navigation")).getAllByRole("link"))
       expect(link).toBeVisible();
+    const secondaryNavToggle = screen.getByRole("button", {
+      name: t("catalogWritingNav"),
+    });
+    await user.click(secondaryNavToggle);
+    expect(screen.getByRole("link", { name: "Overview" })).toBeVisible();
+    expect(secondaryNavToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("link", { name: /^Review & delivery/ })).toBeNull();
+    await user.click(secondaryNavToggle);
+    expect(secondaryNavToggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("link", { name: /^Review & delivery/ })).toBeVisible();
     await user.click(screen.getByRole("link", { name: "Overview" }));
     const questionSection = screen.getByText("Record question", {
       selector: "summary",

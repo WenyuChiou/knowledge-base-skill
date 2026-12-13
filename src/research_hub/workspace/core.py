@@ -168,11 +168,13 @@ _SCOPE_RANK: dict[str, int] = {
     "unread": 0,
     "note-metadata": 1,
     "metadata-only": 1,
+    "metadata_only": 1,
     "metadata": 1,
     "title-only": 1,
     "abstract-snippet": 2,
     "snippet": 2,
     "abstract-only": 3,
+    "abstract_only": 3,
     "abstract": 3,
     "selected-sections": 4,
     "partial-body": 4,
@@ -192,6 +194,17 @@ _RANK_CANONICAL: dict[int, str] = {
 }
 
 
+_SCOPE_ALIASES: dict[str, str] = {
+    "fulltext": "full-text",
+    "abstract_only": "abstract-only",
+    "metadata_only": "metadata-only",
+}
+
+
+def _canonical_scope_alias(value: str) -> str:
+    return _SCOPE_ALIASES.get(value.casefold(), value)
+
+
 def _clean_scope_value(value: object) -> str:
     if not isinstance(value, str):
         return ""
@@ -207,19 +220,19 @@ def resolve_reading_scope(data: Mapping[str, object]) -> str:
     if not scope and not level:
         return "unknown"
     if scope and not level:
-        return "full-text" if scope.casefold() == "fulltext" else scope
+        return _canonical_scope_alias(scope)
     if level and not scope:
-        return "full-text" if level.casefold() == "fulltext" else level
+        return _canonical_scope_alias(level)
     if scope == level:
-        return "full-text" if scope.casefold() == "fulltext" else scope
+        return _canonical_scope_alias(scope)
     scope_key = scope.casefold()
     level_key = level.casefold()
     scope_rank = _SCOPE_RANK.get(scope_key, 1)
     level_rank = _SCOPE_RANK.get(level_key, 1)
     if level_rank < scope_rank:
-        return "full-text" if level_key == "fulltext" else level
+        return _canonical_scope_alias(level)
     if scope_rank < level_rank:
-        return "full-text" if scope_key == "fulltext" else scope
+        return _canonical_scope_alias(scope)
     if scope_key in _SCOPE_RANK and level_key in _SCOPE_RANK:
         return _RANK_CANONICAL[scope_rank]
     return min(scope, level, key=lambda item: item.casefold())
@@ -1371,6 +1384,183 @@ class Workspace:
                 raise WorkspaceError(f"Unknown dependency {dependency_id!r}", "not_found")
         return {"ok": True, "deleted_id": dependency_id}
 
+    def relink_dependency(self, project_id: str, dependency_id: str) -> dict:
+        """Relink a dependency edge to its latest non-superseded upstream artifact or verified hash."""
+        from ._source_storage import current_hash, is_blob
+
+        self.project(project_id)
+        if not isinstance(dependency_id, str) or not dependency_id.strip():
+            raise WorkspaceError("dependency_id is required", "invalid_request")
+        dep_id = dependency_id.strip()
+
+        with self.db(write=True) as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='artifact_dependencies'"
+            ).fetchone():
+                raise WorkspaceError(f"Unknown dependency {dep_id!r}", "not_found")
+            row = db.execute(
+                "SELECT id, project, upstream_kind, upstream_id, upstream_sha256, "
+                "downstream_kind, downstream_id, relation, note, created_at "
+                "FROM artifact_dependencies WHERE project=? AND id=?",
+                (project_id, dep_id),
+            ).fetchone()
+            if row is None:
+                raise WorkspaceError(f"Unknown dependency {dep_id!r}", "not_found")
+
+            ukind = row["upstream_kind"]
+            uid = row["upstream_id"]
+            recorded_sha = row["upstream_sha256"]
+            dkind = row["downstream_kind"]
+            did = row["downstream_id"]
+            rel = row["relation"]
+
+            art_rows = db.execute(
+                "SELECT id, body FROM artifacts WHERE project=? ORDER BY rowid",
+                (project_id,),
+            ).fetchall()
+            artifacts_by_id = {r["id"]: json.loads(r["body"]) for r in art_rows}
+
+            new_uid = uid
+            new_sha = recorded_sha
+
+            if ukind in {"artifact", "figure", "table", "manuscript"} and uid in artifacts_by_id:
+                target_id = uid
+                visited = {target_id}
+                while True:
+                    art = artifacts_by_id.get(target_id)
+                    if art is None:
+                        raise WorkspaceError(
+                            f"Dependency references missing artifact {target_id!r}",
+                            "not_found",
+                        )
+                    next_id = art.get("superseded_by")
+                    if not next_id:
+                        break
+                    if not isinstance(next_id, str) or next_id in visited:
+                        raise WorkspaceError("Artifact superseded_by cycle detected", "conflict")
+                    visited.add(next_id)
+                    target_id = next_id
+
+                target_art = artifacts_by_id[target_id]
+                if not is_blob(target_art):
+                    safe_path(self.root, target_art["path"], exists=True)
+                verified_sha = current_hash(self, target_art)
+                new_uid = target_id
+                new_sha = verified_sha
+            elif ukind == "manuscript" and uid in {"main_manuscript", "manuscript_state"}:
+                state_path = safe_path(self.root, self.project_dir(project_id) / "manuscript_state.json")
+                ms_art = next(
+                    (
+                        a
+                        for a in artifacts_by_id.values()
+                        if not a.get("superseded_by") and a.get("role") == "main_manuscript"
+                    ),
+                    None,
+                )
+                if uid == "manuscript_state":
+                    if state_path.exists():
+                        new_sha = file_hash(state_path)
+                    elif ms_art is not None:
+                        if not is_blob(ms_art):
+                            safe_path(self.root, ms_art["path"], exists=True)
+                        new_sha = current_hash(self, ms_art)
+                else:
+                    if ms_art is not None:
+                        if not is_blob(ms_art):
+                            safe_path(self.root, ms_art["path"], exists=True)
+                        new_sha = current_hash(self, ms_art)
+                    elif state_path.exists():
+                        new_sha = file_hash(state_path)
+            elif ukind == "source":
+                recs = self._records_from_db(db, project_id)
+                rec = next((r for r in recs if r.get("kind") == "source" and r.get("id") == uid), None)
+                if rec is None:
+                    raise WorkspaceError(f"Dependency references unknown source record {uid!r}", "not_found")
+                linked_art = next(
+                    (
+                        a
+                        for a in artifacts_by_id.values()
+                        if not a.get("superseded_by") and a.get("source_record_id") == uid
+                    ),
+                    None,
+                )
+                if linked_art is not None:
+                    if not is_blob(linked_art):
+                        safe_path(self.root, linked_art["path"], exists=True)
+                    new_sha = current_hash(self, linked_art)
+                else:
+                    raw_sha = (rec.get("data") or {}).get("raw_sha256") if isinstance(rec.get("data"), dict) else None
+                    new_sha = str(raw_sha) if isinstance(raw_sha, str) and raw_sha else None
+            elif ukind == "analysis":
+                recs = self._records_from_db(db, project_id)
+                rec = next((r for r in recs if r.get("kind") == "analysis" and r.get("id") == uid), None)
+                if rec is None:
+                    raise WorkspaceError(f"Dependency references unknown analysis record {uid!r}", "not_found")
+                new_sha = digest(rec.get("data") or {})
+            elif ukind in {"artifact", "figure", "table", "manuscript"}:
+                raise WorkspaceError(f"Dependency references unknown {ukind} {uid!r}", "not_found")
+
+            if (ukind, new_uid) == (dkind, did):
+                raise WorkspaceError("Self-dependency is not allowed", "conflict")
+
+            if new_uid != uid:
+                all_edges = db.execute(
+                    "SELECT id, upstream_kind, upstream_id, downstream_kind, downstream_id, relation "
+                    "FROM artifact_dependencies WHERE project=?",
+                    (project_id,),
+                ).fetchall()
+                adj: dict[tuple[str, str], list[tuple[str, str]]] = {}
+                for edge_row in all_edges:
+                    if edge_row["id"] == dep_id:
+                        continue
+                    if (
+                        edge_row["upstream_kind"],
+                        edge_row["upstream_id"],
+                        edge_row["downstream_kind"],
+                        edge_row["downstream_id"],
+                        edge_row["relation"],
+                    ) == (ukind, new_uid, dkind, did, rel):
+                        raise WorkspaceError("Dependency edge already exists", "conflict")
+                    adj.setdefault((edge_row["upstream_kind"], edge_row["upstream_id"]), []).append(
+                        (edge_row["downstream_kind"], edge_row["downstream_id"])
+                    )
+                stack = [(dkind, did)]
+                seen_nodes: set[tuple[str, str]] = set()
+                while stack:
+                    node = stack.pop()
+                    if node == (ukind, new_uid):
+                        raise WorkspaceError("Dependency cycle detected", "conflict")
+                    if node in seen_nodes:
+                        continue
+                    seen_nodes.add(node)
+                    stack.extend(adj.get(node, ()))
+
+            db.execute(
+                "UPDATE artifact_dependencies SET upstream_id=?, upstream_sha256=? WHERE project=? AND id=?",
+                (new_uid, new_sha, project_id, dep_id),
+            )
+            updated_dep = {
+                "id": row["id"],
+                "project_id": row["project"],
+                "upstream_kind": ukind,
+                "upstream_id": new_uid,
+                "upstream_sha256": new_sha,
+                "downstream_kind": dkind,
+                "downstream_id": did,
+                "relation": rel,
+                "note": row["note"],
+                "created_at": row["created_at"],
+            }
+
+        return {
+            "ok": True,
+            "dependency": updated_dep,
+            "relinked": new_uid != uid,
+            "hash_updated": new_sha != recorded_sha,
+            "previous_upstream_id": uid,
+            "previous_upstream_sha256": recorded_sha,
+        }
+
     def compute_stale_impact(
         self,
         project_id: str,
@@ -1386,7 +1576,6 @@ class Workspace:
         from collections import deque
         from ._source_storage import current_hash
 
-        del curated_sources  # Unused here; accepted for uniform snapshot wiring.
         deps = self.list_dependencies(project_id)
         if artifacts is None:
             all_arts = self.artifacts(project_id, history=True)
@@ -1401,6 +1590,15 @@ class Workspace:
             )
             all_arts = self.artifacts(project_id, history=True) if needs_history else arts
         recs = records if records is not None else self.records(project_id)
+        if curated_sources is None:
+            from .stage_gates import _apply_source_curations
+
+            curated_sources = _apply_source_curations(recs)
+        archived_source_ids = {
+            str(s["id"])
+            for s in curated_sources
+            if s.get("id") and isinstance(s.get("data"), dict) and s["data"].get("archived") is True
+        }
 
         if run_verification is None:
             from research_hub.run_provenance import verify_run_receipts
@@ -1486,6 +1684,8 @@ class Workspace:
                 for sid in raw_sids:
                     if isinstance(sid, str) and sid:
                         _link(("source", sid), ("claim", cid), "claim_source")
+                        if sid in archived_source_ids:
+                            _seed(("source", sid), "upstream_archived")
             raw_aids = cdata.get("analysis_ids")
             if isinstance(raw_aids, list):
                 for aid in raw_aids:
@@ -1509,6 +1709,8 @@ class Workspace:
             up = (edge["upstream_kind"], edge["upstream_id"])
             down = (edge["downstream_kind"], edge["downstream_id"])
             _link(up, down, f"{edge['relation']}:{edge['upstream_kind']}:{edge['upstream_id']}")
+            if up[0] == "source" and up[1] in archived_source_ids:
+                _seed(up, "upstream_archived")
             recorded_sha = edge.get("upstream_sha256")
             if up[0] in {"artifact", "figure", "table", "manuscript"} and up[1] in all_artifacts_by_id:
                 art = all_artifacts_by_id[up[1]]
@@ -1648,10 +1850,13 @@ class Workspace:
         except ValueError as exc:
             raise WorkspaceError(str(exc), "unsafe_path") from exc
 
+        from .stage_gates import _apply_source_curations, assess_project_gates
+        curated_sources = _apply_source_curations(records)
         stale_impact = self.compute_stale_impact(
             project_id,
             artifacts=artifacts,
             records=records,
+            curated_sources=curated_sources,
             run_verification=run_verification,
             manuscript_state=state,
             alignment_stale=alignment_stale,
@@ -1660,8 +1865,6 @@ class Workspace:
             warnings.append(
                 f"Downstream items need review: {stale_impact['stale_count']} affected item(s) require re-check."
             )
-        from .stage_gates import _apply_source_curations, assess_project_gates
-        curated_sources = _apply_source_curations(records)
         stage_gates = assess_project_gates(
             self,
             project_id,
@@ -1672,7 +1875,12 @@ class Workspace:
         )
         from .native_summary import snapshot_records
         return {"ok": True, "project": project, "revision": revision, "artifacts": artifacts, "records": snapshot_records(records), "actions": actions,
-                "tasks": TaskService(self).list(project_id), "manuscript": state, "workflow": workflow,
+                "tasks": [
+                    {**t, "input_hash": digest(t["request"])}
+                    if isinstance(t.get("request"), dict) and "input_hash" not in t
+                    else t
+                    for t in TaskService(self).list(project_id)
+                ], "manuscript": state, "workflow": workflow,
                 "paper_authority": paper_authority,
                 "stale_impact": stale_impact,
                 "stage_gates": stage_gates,

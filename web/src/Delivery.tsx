@@ -26,6 +26,8 @@ import {
 } from "./i18n";
 import type {
   DeliveryAction,
+  DeliveryPreviewEntry,
+  DeliveryPreviewResponse,
   ReadinessCheckStatus,
   ReadinessVerdict,
   SubmissionReadinessCheck,
@@ -142,6 +144,7 @@ export function DeliveryPanel({
         {actions.map((action) => (
           <DeliveryCard
             key={action.id}
+            projectId={projectId}
             action={action}
             t={t}
             onSaved={onSaved}
@@ -152,15 +155,66 @@ export function DeliveryPanel({
   );
 }
 
+function formatEntryBytes(size: number): string {
+  if (!Number.isFinite(size) || size < 0) return "0 B";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export interface DeliveryCardProps {
+  projectId?: string;
   action: DeliveryAction;
   t: Translate;
   onSaved: (message: string) => Promise<void>;
 }
-export function DeliveryCard({ action, t, onSaved }: DeliveryCardProps) {
+export function DeliveryCard({
+  projectId,
+  action,
+  t,
+  onSaved,
+}: DeliveryCardProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [previewState, setPreviewState] = useState<{
+    status: "idle" | "loading" | "ready" | "error";
+    entries?: DeliveryPreviewEntry[];
+    totalEntries?: number;
+  }>({ status: "idle" });
   const humanEnabled = Boolean(metaToken("research-hub-human-token"));
+  const resolvedProjectId =
+    projectId ??
+    (action.packet &&
+    typeof action.packet === "object" &&
+    "project" in action.packet &&
+    action.packet.project &&
+    typeof action.packet.project === "object" &&
+    "id" in action.packet.project &&
+    typeof (action.packet.project as { id?: unknown }).id === "string"
+      ? (action.packet.project as { id: string }).id
+      : undefined);
+
+  useEffect(() => {
+    setPreviewState({ status: "idle" });
+  }, [action.id, action.receipt?.sha256, resolvedProjectId]);
+
+  async function loadZipPreview() {
+    if (!resolvedProjectId || previewState.status === "loading") return;
+    setPreviewState({ status: "loading" });
+    try {
+      const res = await api<DeliveryPreviewResponse>(
+        `/projects/${segment(resolvedProjectId)}/actions/${segment(action.id)}/preview`,
+      );
+      setPreviewState({
+        status: "ready",
+        entries: Array.isArray(res?.entries) ? res.entries : [],
+        totalEntries:
+          typeof res?.total_entries === "number" ? res.total_entries : undefined,
+      });
+    } catch {
+      setPreviewState({ status: "error" });
+    }
+  }
   async function operate(operation: "execute" | "reconcile") {
     setBusy(true);
     setError(null);
@@ -371,6 +425,93 @@ export function DeliveryCard({ action, t, onSaved }: DeliveryCardProps) {
             <summary>{t("fingerprint")}</summary>
             <code>{action.receipt.sha256}</code>
           </details>
+          <details
+            className="inspect"
+            onToggle={(event) => {
+              if (
+                event.currentTarget.open &&
+                !Array.isArray(action.receipt?.entries) &&
+                previewState.status === "idle" &&
+                resolvedProjectId
+              ) {
+                void loadZipPreview();
+              }
+            }}
+          >
+            <summary>{t("deliveryZipContents")}</summary>
+            {(() => {
+              const entries = Array.isArray(action.receipt.entries)
+                ? action.receipt.entries
+                : previewState.status === "ready"
+                  ? (previewState.entries ?? [])
+                  : null;
+              const totalEntries =
+                typeof action.receipt.total_entries === "number"
+                  ? action.receipt.total_entries
+                  : previewState.status === "ready" &&
+                      typeof previewState.totalEntries === "number"
+                    ? previewState.totalEntries
+                    : undefined;
+              if (entries !== null) {
+                if (!entries.length) {
+                  return <p className="small muted">{t("deliveryPreviewEmpty")}</p>;
+                }
+                return (
+                  <>
+                    <ul className="delivery-zip-entries">
+                      {entries.map((entry) => (
+                        <li key={entry.name}>
+                          <code>{entry.name}</code>{" "}
+                          <span className="small muted">
+                            ({formatEntryBytes(entry.size)})
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    {typeof totalEntries === "number" &&
+                      totalEntries > entries.length && (
+                        <p className="small muted">
+                          {t("deliveryPreviewTruncated")} ({entries.length} /{" "}
+                          {totalEntries})
+                        </p>
+                      )}
+                  </>
+                );
+              }
+              if (previewState.status === "loading") {
+                return <p className="small muted">{t("loadingPreview")}</p>;
+              }
+              if (previewState.status === "error") {
+                return (
+                  <div>
+                    <p className="small muted" role="status">
+                      {t("deliveryPreviewUnavailable")}
+                    </p>
+                    {resolvedProjectId && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => void loadZipPreview()}
+                      >
+                        {t("deliveryPreviewLoad")}
+                      </button>
+                    )}
+                  </div>
+                );
+              }
+              return resolvedProjectId ? (
+                <button
+                  type="button"
+                  className="button secondary small"
+                  onClick={() => void loadZipPreview()}
+                >
+                  {t("deliveryPreviewLoad")}
+                </button>
+              ) : (
+                <p className="small muted">{t("deliveryPreviewUnavailable")}</p>
+              );
+            })()}
+          </details>
         </section>
       )}
     </article>
@@ -440,6 +581,7 @@ function groupReadinessChecks(
 
 export interface SubmissionReadinessPanelProps {
   projectId: string;
+  projectRevision?: string | number;
   t: Translate;
   onSaved?: (message: string) => Promise<void>;
 }
@@ -447,6 +589,7 @@ export interface SubmissionReadinessPanelProps {
 /** Tier B opt-in submission readiness checklist with human-gated waivers. */
 export function SubmissionReadinessPanel({
   projectId,
+  projectRevision,
   t,
   onSaved,
 }: SubmissionReadinessPanelProps) {
@@ -465,7 +608,7 @@ export function SubmissionReadinessPanel({
     setReadiness(null);
     setWaiverDraftCheckId(null);
     setError(null);
-  }, [projectId]);
+  }, [projectId, projectRevision]);
 
   async function loadReadiness() {
     setLoading(true);
