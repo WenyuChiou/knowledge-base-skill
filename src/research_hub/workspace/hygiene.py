@@ -58,39 +58,22 @@ def _parse_iso_utc(raw: object) -> float | None:
 
 def _is_lock_actively_held(lock_path: Path) -> bool:
     """Best-effort non-blocking check so active locks are never unlinked."""
-    if _is_linked_or_reparse(lock_path):
-        raise WorkspaceError("Linked lock paths are not allowed", "unsafe_path")
-    if sys.platform.startswith("win"):
-        import msvcrt
-
-        try:
-            with lock_path.open("r+b") as handle:
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                except OSError:
-                    return True
-                try:
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                except OSError:
-                    pass
-                return False
-        except OSError:
-            return True
-    import fcntl
+    from research_hub.locks import is_lock_actively_held
 
     try:
-        with lock_path.open("r+b") as handle:
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                return True
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-            except OSError:
-                pass
-            return False
-    except OSError:
-        return True
+        return is_lock_actively_held(lock_path)
+    except ValueError as exc:
+        raise WorkspaceError("Linked lock paths are not allowed", "unsafe_path") from exc
+
+
+def _unlink_stale_lock_safely(lock_path: Path, *, cutoff_ts: float) -> bool:
+    """Atomically verify staleness + non-held state and unlink while holding exclusion."""
+    from research_hub.locks import unlink_stale_lock_safely
+
+    try:
+        return unlink_stale_lock_safely(lock_path, cutoff_ts=cutoff_ts)
+    except ValueError as exc:
+        raise WorkspaceError("Linked lock paths are not allowed", "unsafe_path") from exc
 
 
 def _validate_categories(categories: list[str] | tuple[str, ...] | set[str] | None) -> set[str]:
@@ -364,22 +347,32 @@ def _collect_orphan_exports(
                 rel_to_export = resolved.relative_to(export_root).as_posix()
                 try:
                     sz = int(resolved.stat().st_size)
+                    actual_sha = hashlib.sha256(resolved.read_bytes()).hexdigest()
                 except OSError:
+                    preserved_user_edits.append(rel_to_ws)
                     continue
                 if rel_to_export in managed_meta_names:
-                    items.append({"path": rel_to_ws, "bytes": sz, "project_id": pid, "export_dir": export_root.relative_to(workspace.root).as_posix()})
+                    items.append({
+                        "path": rel_to_ws,
+                        "bytes": sz,
+                        "sha256": actual_sha,
+                        "project_id": pid,
+                        "export_dir": export_root.relative_to(workspace.root).as_posix(),
+                        "is_meta": True,
+                    })
                     continue
                 if use_manifest:
                     recorded_sha = recorded_files.get(rel_to_export)
-                    if recorded_sha is not None:
-                        try:
-                            actual_sha = hashlib.sha256(resolved.read_bytes()).hexdigest()
-                        except OSError:
-                            preserved_user_edits.append(rel_to_ws)
-                            continue
-                        if hmac.compare_digest(actual_sha, recorded_sha):
-                            items.append({"path": rel_to_ws, "bytes": sz, "project_id": pid, "export_dir": export_root.relative_to(workspace.root).as_posix()})
-                            continue
+                    if recorded_sha is not None and hmac.compare_digest(actual_sha, recorded_sha):
+                        items.append({
+                            "path": rel_to_ws,
+                            "bytes": sz,
+                            "sha256": actual_sha,
+                            "project_id": pid,
+                            "export_dir": export_root.relative_to(workspace.root).as_posix(),
+                            "is_meta": False,
+                        })
+                        continue
                 preserved_user_edits.append(rel_to_ws)
 
     for child in sorted(exports_dir.iterdir(), key=lambda p: p.name):
@@ -634,18 +627,15 @@ def apply_workspace_hygiene(
     deleted_count = 0
     reclaimed_bytes = 0
 
-    # 1. Remove stale locks
+    # 1. Remove stale locks (re-verifying exclusivity + mtime while held so active/contended locks are safe)
+    lock_cutoff = time.time() - max(0.0, stale_lock_hours) * 3600.0
     for item in cat_map["stale_locks"]["items"]:
         target = safe_path(workspace.root, item["path"])
         if _is_linked_or_reparse(target):
             raise WorkspaceError("Linked lock paths are not allowed", "unsafe_path")
-        if target.is_file() and not _is_lock_actively_held(target):
-            try:
-                target.unlink()
-                deleted_count += 1
-                reclaimed_bytes += int(item["bytes"])
-            except OSError:
-                pass
+        if target.is_file() and _unlink_stale_lock_safely(target, cutoff_ts=lock_cutoff):
+            deleted_count += 1
+            reclaimed_bytes += int(item["bytes"])
 
     # 2. Remove superseded completed delivery ZIPs (keeping latest completed per project)
     for item in cat_map["superseded_deliveries"]["items"]:
@@ -675,13 +665,36 @@ def apply_workspace_hygiene(
             except OSError:
                 pass
 
-    # 4. Remove orphan managed export files for deleted projects (never touching user-edited files)
+    # 4. Remove orphan managed export files for deleted projects (re-verifying SHA-256 right before unlink)
     exports_root = safe_path(workspace.root, ".research/exports")
-    for item in cat_map["orphan_exports"]["items"]:
+    orphan_items_ordered = sorted(
+        cat_map["orphan_exports"]["items"],
+        key=lambda x: (1 if x.get("is_meta") else 0, x["path"]),
+    )
+    edited_export_dirs: set[str] = set()
+    for item in orphan_items_ordered:
+        export_dir_key = str(item.get("export_dir") or "")
+        if item.get("is_meta") and export_dir_key in edited_export_dirs:
+            continue
         target = safe_path(workspace.root, item["path"])
         if _is_linked_or_reparse(target):
             raise WorkspaceError("Linked export paths are not allowed", "unsafe_path")
         if target.is_file():
+            expected_sha = item.get("sha256")
+            if isinstance(expected_sha, str) and expected_sha:
+                try:
+                    current_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+                except OSError:
+                    if not item.get("is_meta") and export_dir_key:
+                        edited_export_dirs.add(export_dir_key)
+                    continue
+                if not hmac.compare_digest(current_sha, expected_sha):
+                    if item["path"] not in report["preserved_user_edits"]:
+                        report["preserved_user_edits"].append(item["path"])
+                        report["preserved_user_edits"].sort()
+                    if not item.get("is_meta") and export_dir_key:
+                        edited_export_dirs.add(export_dir_key)
+                    continue
             try:
                 target.unlink()
                 deleted_count += 1

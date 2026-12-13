@@ -115,13 +115,18 @@ def bootstrap_project_topic(
         outcome: dict[str, Any] = {"papers": None, "error": None}
         ctx = copy_context()
 
-        def _run_provider(prov: str = provider) -> None:
+        def _run_provider(
+            prov: str = provider,
+            context=ctx,
+            done_ev: threading.Event = done,
+            result_box: dict[str, Any] = outcome,
+        ) -> None:
             try:
-                outcome["papers"] = ctx.run(_search_backend, prov, cleaned_query, limit)
+                result_box["papers"] = context.run(_search_backend, prov, cleaned_query, limit)
             except Exception as exc:  # pragma: no cover - captured via outcome
-                outcome["error"] = exc
+                result_box["error"] = exc
             finally:
-                done.set()
+                done_ev.set()
 
         worker = threading.Thread(
             target=_run_provider,

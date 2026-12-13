@@ -149,30 +149,77 @@ class WorkspaceService:
         provider_used = ""
 
         class ObservedCrossref(CrossrefBackend):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.last_response = None
+                self.parse_failed = False
+
             def _request(self, *args, **kwargs):
                 response = super()._request(*args, **kwargs)
+                self.last_response = response
                 if response is None:
                     warnings.append("Crossref DOI lookup unavailable.")
                 elif response.status_code not in (200, 404):
                     warnings.append(f"Crossref returned HTTP {response.status_code}.")
                 return response
 
+            def _parse_work(self, work):
+                try:
+                    return super()._parse_work(work)
+                except Exception as exc:
+                    self.parse_failed = True
+                    warnings.append(f"Crossref returned malformed metadata: {type(exc).__name__}")
+                    raise
+
         class ObservedOpenAlex(OpenAlexBackend):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.last_response = None
+                self.parse_failed = False
+
             def _request(self, *args, **kwargs):
                 response = super()._request(*args, **kwargs)
+                self.last_response = response
                 if response is None:
                     warnings.append("OpenAlex DOI lookup unavailable.")
                 elif response.status_code not in (200, 404):
                     warnings.append(f"OpenAlex returned HTTP {response.status_code}.")
                 return response
 
+            def _parse_work(self, work):
+                try:
+                    return super()._parse_work(work)
+                except Exception as exc:
+                    self.parse_failed = True
+                    warnings.append(f"OpenAlex returned malformed metadata: {type(exc).__name__}")
+                    raise
+
+        def _check_http_200_degraded(backend, label: str, *, require_message: bool) -> bool:
+            if backend.parse_failed:
+                return True
+            resp = backend.last_response
+            if resp is None or resp.status_code != 200:
+                return False
+            try:
+                payload = resp.json()
+            except (ValueError, TypeError, AttributeError) as exc:
+                warnings.append(f"{label} returned invalid JSON: {type(exc).__name__}")
+                return True
+            if not isinstance(payload, dict) or (require_message and not isinstance(payload.get("message"), dict)):
+                warnings.append(f"{label} returned unexpected JSON payload shape.")
+                return True
+            return False
+
         cr_failed = False
+        cr_backend = ObservedCrossref(delay_seconds=0.0, timeout=15)
         try:
             cr_warnings_before = len(warnings)
-            paper = ObservedCrossref(delay_seconds=0.0, timeout=15).get_paper(norm_doi)
+            paper = cr_backend.get_paper(norm_doi)
             if paper is not None:
                 provider_used = "crossref"
-            elif len(warnings) > cr_warnings_before:
+            elif len(warnings) > cr_warnings_before or _check_http_200_degraded(
+                cr_backend, "Crossref", require_message=True
+            ):
                 cr_failed = True
         except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
             cr_failed = True
@@ -180,12 +227,15 @@ class WorkspaceService:
 
         oa_failed = False
         if paper is None:
+            oa_backend = ObservedOpenAlex(delay_seconds=0.0, timeout=15)
             try:
                 oa_warnings_before = len(warnings)
-                paper = ObservedOpenAlex(delay_seconds=0.0, timeout=15).get_paper(norm_doi)
+                paper = oa_backend.get_paper(norm_doi)
                 if paper is not None:
                     provider_used = "openalex"
-                elif len(warnings) > oa_warnings_before:
+                elif len(warnings) > oa_warnings_before or _check_http_200_degraded(
+                    oa_backend, "OpenAlex", require_message=False
+                ):
                     oa_failed = True
             except (requests.RequestException, ValueError, TypeError, AttributeError) as exc:
                 oa_failed = True

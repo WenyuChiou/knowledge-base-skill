@@ -213,6 +213,7 @@ _MCP_TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
         nm: _WRITE_DESTRUCTIVE
         for nm in (
             "workspace_project",
+            "workspace_hygiene",
             "remove_paper",
             "move_paper",
             "merge_clusters",

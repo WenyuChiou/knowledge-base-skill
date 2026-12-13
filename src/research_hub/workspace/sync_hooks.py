@@ -1690,11 +1690,13 @@ class WorkspaceSyncHooks:
                     prev_rev, prev_nlm_id = prior_revisions.get(sid, ("", ""))
                     id_confirmed = bool(prev_nlm_id) and prev_nlm_id in existing_ids
                     title_matched = upload_title.casefold() in existing_titles
-                    if sid and sid in prior_revisions and prev_rev and prev_rev == rev_sha and id_confirmed:
-                        skipped_duplicates += 1
-                        verified_duplicates += 1
-                        continue
-                    if title_matched:
+                    if sid and sid in prior_revisions and id_confirmed:
+                        if prev_rev and prev_rev == rev_sha:
+                            skipped_duplicates += 1
+                            verified_duplicates += 1
+                            continue
+                        # Content/curation changed on an already-confirmed remote source: re-upload updated revision.
+                    elif title_matched:
                         skipped_duplicates += 1
                         title_collision_skipped += 1
                         possible_duplicates.append({

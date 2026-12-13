@@ -30,6 +30,7 @@ import research_hub.search.crossref as crossref_mod
 import research_hub.search.openalex as openalex_mod
 import research_hub.workspace.bootstrap as bootstrap_mod
 import research_hub.workspace.core as core_mod
+import research_hub.workspace.hygiene as hygiene_mod
 import research_hub.workspace.integrations as integrations_mod
 import research_hub.workspace.sync_hooks as sync_hooks_mod
 from research_hub.search.base import SearchResult
@@ -363,6 +364,14 @@ def test_e04_e05_e16_sync_hooks_collisions_manifest_and_abstract_preservation(tm
     assert up2["verified_duplicates"] == 1
     assert up2["title_collision_skipped"] == 1
 
+    # Third upload: s_verified's curation summary changes WITHOUT changing title ->
+    # id_confirmed=True + prev_rev != rev_sha must re-upload instead of skipping as title collision!
+    ws.add_record("p-e04", kind="source_curation", data={"source_id": s_verified["id"], "summary": "Updated summary"})
+    up3 = hooks.upload_notebooklm("p-e04", {})
+    assert up3["uploaded_count"] == 1
+    assert up3["title_collision_skipped"] == 1  # only s_collide skipped as title collision
+    assert [u["source_id"] for u in up3["uploaded_sources"] if u["title"] == "Verified Paper"] == [s_verified["id"]]
+
 
 # ---------------------------------------------------------------------------
 # 3. E11: True sequential fallback & daemon thread clean exit
@@ -401,6 +410,34 @@ def test_e11_bootstrap_sequential_fallback_never_hits_crossref_unnecessarily(tmp
     assert res_fb["ok"] is True
     assert res_fb["provider"] == "crossref"
     assert calls == ["openalex", "crossref"]
+
+
+def test_e11_bootstrap_late_timed_out_openalex_does_not_overwrite_crossref(tmp_path: Path, monkeypatch):
+    ws = Workspace(tmp_path / "ws")
+    ws.create_project(id="p-e11-race", title="E11 Race", archetype="review")
+    monkeypatch.setattr(bootstrap_mod, "_BOOTSTRAP_PROVIDER_TIMEOUT_S", 0.08)
+
+    cr_started = threading.Event()
+    oa_finished = threading.Event()
+
+    def _racy_search(backend_name: str, query: str, limit: int):
+        if backend_name == "openalex":
+            # Wait until Crossref has started, then finish before Crossref returns
+            cr_started.wait(timeout=2.0)
+            oa_finished.set()
+            return [SearchResult(title="Stale OA", doi="10.1000/stale-oa", year=2025, venue="OA", abstract="Abs")]
+        cr_started.set()
+        oa_finished.wait(timeout=2.0)
+        time.sleep(0.02)  # Stay well below 0.08s timeout while letting OpenAlex thread finish
+        return [SearchResult(title="Fresh CR", doi="10.1000/fresh-cr", year=2025, venue="CR", abstract="Abs")]
+
+    monkeypatch.setattr(bootstrap_mod, "_search_backend", _racy_search)
+    res = bootstrap_project_topic(ws, "p-e11-race", query="race test", limit=3)
+    assert res["ok"] is True
+    assert res["provider"] == "crossref"
+    assert res["added_count"] == 1
+    srcs = [r for r in ws.records("p-e11-race") if r["kind"] == "source"]
+    assert len(srcs) == 1 and srcs[0]["data"]["title"] == "Fresh CR"
 
 
 def test_e11_bootstrap_daemon_thread_timeout_exits_subprocess_cleanly(tmp_path: Path):
@@ -627,6 +664,29 @@ def test_e18_lookup_doi_read_only_with_openalex_fallback(tmp_path: Path, monkeyp
     assert [r for r in ws.records("p-e18") if r["kind"] == "search"] == []
 
 
+def test_e18_lookup_doi_http_200_malformed_json_reports_provider_unavailable(tmp_path: Path, monkeypatch):
+    ws = Workspace(tmp_path / "ws")
+    ws.create_project(id="p-e18-bad", title="E18 Malformed JSON")
+    from research_hub.workspace.service import WorkspaceService
+
+    class _BadJsonCrossref(crossref_mod.CrossrefBackend):
+        def _request(self, *args, **kwargs):
+            return SimpleNamespace(
+                status_code=200,
+                raise_for_status=lambda: None,
+                json=lambda: (_ for _ in ()).throw(ValueError("bad json")),
+            )
+
+    class _MissingOpenAlex(openalex_mod.OpenAlexBackend):
+        def _request(self, *args, **kwargs):
+            return SimpleNamespace(status_code=404)
+
+    monkeypatch.setattr(crossref_mod, "CrossrefBackend", _BadJsonCrossref)
+    monkeypatch.setattr(openalex_mod, "OpenAlexBackend", _MissingOpenAlex)
+    degraded = WorkspaceService(ws.root).lookup_doi("p-e18-bad", doi="10.1000/bad-json")
+    assert degraded["ok"] is False and degraded["code"] == "provider_unavailable"
+
+
 # ---------------------------------------------------------------------------
 # 7. E21 & E22: install --mcp --workspace-root, serve exempt, shared open parser,
 #    and cli.py source curate-batch/screen-batch dispatch
@@ -646,13 +706,44 @@ def test_e21_e22_mcp_workspace_root_serve_exempt_open_parser_and_source_dispatch
         "args": ["--root", str(ws_dir.resolve())],
     }
 
-    # TOML host (--platform codex --workspace-root)
+    # TOML host (--platform codex --workspace-root) preserves extra keys, subtables, & Windows backslashes
+    codex_cfg_path = tmp_path / "home" / ".codex" / "config.toml"
+    codex_cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    codex_cfg_path.write_text(
+        '[mcp_servers.research-hub]\n'
+        'command = "research-hub"\n'
+        'args = [\n  "serve",\n]\n'
+        'startup_timeout_sec = 45\n'
+        '\n'
+        '[mcp_servers.research-hub.env]\n'
+        'CUSTOM_FLAG = "1"\n',
+        encoding="utf-8",
+    )
     rc_cx = legacy_cli_mod.main(["install", "--mcp", "--platform", "codex", "--workspace-root", str(ws_dir)])
     assert rc_cx == 0
-    codex_parsed = tomllib.loads((tmp_path / "home" / ".codex" / "config.toml").read_text(encoding="utf-8"))
-    assert codex_parsed["mcp_servers"]["research-hub"] == {
+    codex_parsed = tomllib.loads(codex_cfg_path.read_text(encoding="utf-8"))
+    assert codex_parsed["mcp_servers"]["research-hub"]["command"] == "research-hub-mcp"
+    assert codex_parsed["mcp_servers"]["research-hub"]["args"] == ["--root", str(ws_dir.resolve())]
+    assert codex_parsed["mcp_servers"]["research-hub"]["startup_timeout_sec"] == 45
+    assert codex_parsed["mcp_servers"]["research-hub"]["env"] == {"CUSTOM_FLAG": "1"}
+
+    # Re-running with same --workspace-root is idempotent even with extra keys
+    capsys.readouterr()
+    assert legacy_cli_mod.main(["install", "--mcp", "--platform", "codex", "--workspace-root", str(ws_dir)]) == 0
+    assert "No changes made." in capsys.readouterr().out
+
+    # JSON host preserves existing extra keys (`env`, `timeout`) when updating --workspace-root
+    ag_cfg_path = tmp_path / "home" / ".gemini" / "antigravity" / "mcp_config.json"
+    ag_cfg["mcpServers"]["research-hub"]["env"] = {"RH_ENV": "keep"}
+    ag_cfg_path.write_text(json.dumps(ag_cfg, indent=2), encoding="utf-8")
+    ws_dir2 = tmp_path / "my-ws-2"
+    ws_dir2.mkdir()
+    assert legacy_cli_mod.main(["install", "--mcp", "--platform", "antigravity", "--workspace-root", str(ws_dir2)]) == 0
+    ag_cfg2 = json.loads(ag_cfg_path.read_text(encoding="utf-8"))
+    assert ag_cfg2["mcpServers"]["research-hub"] == {
         "command": "research-hub-mcp",
-        "args": ["--root", str(ws_dir.resolve())],
+        "args": ["--root", str(ws_dir2.resolve())],
+        "env": {"RH_ENV": "keep"},
     }
 
     # `research-hub serve` works without config.json
@@ -690,7 +781,7 @@ def test_e21_e22_mcp_workspace_root_serve_exempt_open_parser_and_source_dispatch
 # ---------------------------------------------------------------------------
 
 
-def test_workspace_hygiene_dry_run_apply_and_protection_boundaries(tmp_path: Path, capsys):
+def test_workspace_hygiene_dry_run_apply_and_protection_boundaries(tmp_path: Path, monkeypatch, capsys):
     ws = Workspace(tmp_path / "ws")
     ws.create_project(id="p-live", title="Live Project", archetype="review")
     ws.create_project(id="p-del", title="To Be Deleted", archetype="review")
@@ -861,8 +952,39 @@ def test_workspace_hygiene_dry_run_apply_and_protection_boundaries(tmp_path: Pat
 
     # 3. MCP workspace_hygiene tool inspect & safe default dry-run cleanup
     from research_hub.mcp_server import workspace_hygiene
+    from research_hub.locks import file_lock
 
     mcp_insp = workspace_hygiene(str(ws.root), operation="inspect")
     assert mcp_insp["ok"] is True and mcp_insp["dry_run"] is True
     mcp_clean_default = workspace_hygiene(str(ws.root), operation="cleanup")
     assert mcp_clean_default["ok"] is True and mcp_clean_default["dry_run"] is True and mcp_clean_default["applied"] is False
+
+    # 4. Active held lock aged >24h is NEVER unlinked while held, and file_lock refreshes mtime on acquire
+    held_lock_target = ws.root / ".research" / ".locks" / "active"
+    with file_lock(held_lock_target):
+        held_lock_file = Path(str(held_lock_target) + ".lock")
+        os.utime(held_lock_file, (time.time() - 48 * 3600, time.time() - 48 * 3600))
+        res_held = hygiene_mod.apply_workspace_hygiene(ws, dry_run=False, categories=["stale_locks"])
+        assert res_held["deleted_count"] == 0
+        assert held_lock_file.is_file()
+    with file_lock(held_lock_target):
+        assert Path(str(held_lock_target) + ".lock").stat().st_mtime > time.time() - 60
+
+    # 5. Orphan export edited AFTER inspect is NOT deleted during apply (TOCTOU SHA-256 re-verify)
+    orphan2 = ws.root / ".research" / "exports" / "obsidian-p-del2"
+    orphan2.mkdir(parents=True, exist_ok=True)
+    race_note = orphan2 / "01-race.md"
+    race_note.write_text("initial managed", encoding="utf-8")
+    (orphan2 / ".hub-export-manifest.json").write_text(
+        json.dumps({"version": 1, "files": {"01-race.md": hashlib.sha256(b"initial managed").hexdigest()}}),
+        encoding="utf-8",
+    )
+    insp_race = hygiene_mod.inspect_workspace_hygiene(ws, categories=["orphan_exports"])
+    assert insp_race["categories"]["orphan_exports"]["count"] == 2
+    race_note.write_text("user edited during cleanup window", encoding="utf-8")
+    # Inject stale inspect report captured BEFORE the edit to verify apply's pre-unlink SHA-256 re-check
+    monkeypatch.setattr(hygiene_mod, "inspect_workspace_hygiene", lambda *a, **kw: insp_race)
+    res_race = hygiene_mod.apply_workspace_hygiene(ws, dry_run=False, categories=["orphan_exports"])
+    assert race_note.is_file() and race_note.read_text(encoding="utf-8") == "user edited during cleanup window"
+    assert (orphan2 / ".hub-export-manifest.json").is_file()
+    assert ".research/exports/obsidian-p-del2/01-race.md" in res_race["preserved_user_edits"]

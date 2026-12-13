@@ -546,6 +546,53 @@ def _resolve_mcp_workspace_root_arg(workspace_root: str | Path) -> str:
     return str(absolute.resolve())
 
 
+def _rewrite_toml_mcp_section(section_text: str, *, command: str, toml_args: str) -> str:
+    """Update only `command` and `args` within a `[mcp_servers.research-hub]` section, keeping other keys intact."""
+    lines = section_text.splitlines(keepends=True)
+    header = lines[0] if lines else "[mcp_servers.research-hub]\n"
+    if not header.endswith("\n"):
+        header += "\n"
+    cmd_line = f"command = {json.dumps(command, ensure_ascii=False)}\n"
+    args_line = f"args = [{toml_args}]\n"
+
+    kept: list[str] = []
+    idx = 1
+    saw_cmd = False
+    saw_args = False
+    while idx < len(lines):
+        line = lines[idx]
+        stripped = line.lstrip()
+        if stripped.startswith("#"):
+            kept.append(line)
+            idx += 1
+            continue
+        if re.match(r"^(?:command|args)\s*=", stripped):
+            key = "command" if stripped.startswith("command") else "args"
+            # Skip multi-line bracketed values like `args = [\n  ...\n]`
+            rhs = stripped.split("=", 1)[1]
+            depth = rhs.count("[") - rhs.count("]") + rhs.count("{") - rhs.count("}")
+            idx += 1
+            while depth > 0 and idx < len(lines):
+                part = lines[idx].split("#", 1)[0]
+                depth += part.count("[") - part.count("]") + part.count("{") - part.count("}")
+                idx += 1
+            if key == "command" and not saw_cmd:
+                kept.append(cmd_line)
+                saw_cmd = True
+            elif key == "args" and not saw_args:
+                kept.append(args_line)
+                saw_args = True
+            continue
+        kept.append(line)
+        idx += 1
+
+    if not saw_args:
+        kept.insert(0, args_line)
+    if not saw_cmd:
+        kept.insert(0, cmd_line)
+    return header + "".join(kept)
+
+
 def _install_mcp_toml(
     config_path: Path,
     *,
@@ -582,7 +629,12 @@ def _install_mcp_toml(
             return 1
         if isinstance(mcp_servers, dict) and "research-hub" in mcp_servers:
             existing_entry = mcp_servers["research-hub"]
-            if not allow_update or existing_entry == {"command": command, "args": final_args}:
+            same_cmd_args = (
+                isinstance(existing_entry, dict)
+                and existing_entry.get("command") == command
+                and existing_entry.get("args") == final_args
+            )
+            if not allow_update or same_cmd_args:
                 print(f"research-hub already configured in {config_path}")
                 print("  No changes made.")
                 return 0
@@ -590,8 +642,16 @@ def _install_mcp_toml(
 
     if replacing_existing:
         pattern = re.compile(r"(?ms)^\[mcp_servers\.research-hub\]\s*\n.*?(?=^\[|\Z)")
-        if pattern.search(existing_text):
-            new_text = pattern.sub(snippet + "\n", existing_text, count=1)
+        match = pattern.search(existing_text)
+        if match:
+            updated_section = _rewrite_toml_mcp_section(
+                match.group(0),
+                command=command,
+                toml_args=toml_args,
+            )
+            if not updated_section.endswith("\n\n") and match.end() < len(existing_text):
+                updated_section = updated_section.rstrip("\n") + "\n\n"
+            new_text = pattern.sub(lambda _m: updated_section, existing_text, count=1)
         else:
             sep = "\n\n" if existing_text.strip() else ""
             new_text = (existing_text.rstrip() + sep + snippet) if existing_text.strip() else snippet
@@ -680,12 +740,14 @@ def _install_mcp(
         print(f"Error: Expected object for 'mcpServers' in {target_path}.", file=sys.stderr)
         return 1
 
+    existing_entry = servers.get("research-hub")
     desired_entry = {
+        **(existing_entry if isinstance(existing_entry, dict) else {}),
         "command": command,
         "args": args_list,
     }
     if "research-hub" in servers:
-        if not allow_update or servers["research-hub"] == desired_entry:
+        if not allow_update or existing_entry == desired_entry:
             print(f"research-hub already configured in {target_path}")
             print("  No changes made.")
             return 0
