@@ -652,7 +652,12 @@ export function ProjectPages({
                 if (!q || bootstrapBusy) return;
                 setBootstrapBusy(true);
                 setBootstrapError(null);
-                void api<{ ok: boolean; added_count?: number; error?: string }>(
+                void api<{
+                  ok: boolean;
+                  added_count?: number;
+                  notice?: string;
+                  error?: string;
+                }>(
                   `/projects/${encodeURIComponent(detail.project.id)}/bootstrap`,
                   { query: q, limit: 8 },
                 )
@@ -660,11 +665,17 @@ export function ProjectPages({
                     if (!res.ok) {
                       setBootstrapError(
                         pickLocale(locale ?? "en", {
-                          en: res.error || t("bootstrapFailedNotice"),
-                          "zh-TW": t("bootstrapFailedNotice"),
-                          "zh-CN": t("bootstrapFailedNotice"),
+                          en:
+                            res.error ||
+                            "External search providers are temporarily unavailable.",
+                          "zh-TW": "外部檢索服務暫時無法使用，請稍後再試。",
+                          "zh-CN": "外部检索服务暂时不可用，请稍后再试。",
                         }),
                       );
+                      return;
+                    }
+                    if (res.notice === "no_results") {
+                      setBootstrapError(t("noResults"));
                       return;
                     }
                     await onSaved(
@@ -674,7 +685,18 @@ export function ProjectPages({
                       ),
                     );
                   })
-                  .catch(() => setBootstrapError(t("bootstrapFailedNotice")))
+                  .catch((err) =>
+                    setBootstrapError(
+                      pickLocale(locale ?? "en", {
+                        en:
+                          err instanceof Error && err.message
+                            ? err.message
+                            : "External search providers are temporarily unavailable.",
+                        "zh-TW": "外部檢索服務暫時無法使用，請稍後再試。",
+                        "zh-CN": "外部检索服务暂时不可用，请稍后再试。",
+                      }),
+                    ),
+                  )
                   .finally(() => setBootstrapBusy(false));
               }}
             >
@@ -878,6 +900,7 @@ export function ProjectPages({
         <LibraryCollection sources={sources} screenings={records("screening")} curations={records("source_curation")} claims={records("claim")} locale={locale} t={t} categoryHost={categoryHost}
           projectId={detail.project.id}
           projectTitle={detail.project.title}
+          projectRevision={detail.revision}
           workspace={workspace} liveIntegrations={liveIntegrations}
           requestedView={literatureViewRequest}
           pageSuspended={page !== "literature"}

@@ -705,7 +705,7 @@ function QuickAddSourceDrawer({
   );
 }
 
-export function LiteratureLibrary({ sources: rawSources, screenings, curations, claims, locale, t, projectId, projectTitle, onScreen, onCurate, onAddSource, onCreateHandoffTask, onNavigateReview, onOpenSetup, onPrepare, onOpenAddTools, matches, snapshotVaultLabel, observationText, observationRead, pageSuspended, categoryHost, onWorkingSummarySaved, workspace, liveIntegrations, requestedView, curationState: externalCurationState, onCurationStateChange, inspectorDockedOpen, onSelectedSourceChange, onLiteratureViewModeChange, requestedLiteratureView }: {
+export function LiteratureLibrary({ sources: rawSources, screenings, curations, claims, locale, t, projectId, projectTitle, projectRevision, onScreen, onCurate, onAddSource, onCreateHandoffTask, onNavigateReview, onOpenSetup, onPrepare, onOpenAddTools, matches, snapshotVaultLabel, observationText, observationRead, pageSuspended, categoryHost, onWorkingSummarySaved, workspace, liveIntegrations, requestedView, curationState: externalCurationState, onCurationStateChange, inspectorDockedOpen, onSelectedSourceChange, onLiteratureViewModeChange, requestedLiteratureView }: {
   sources: ResearchRecord[];
   screenings: ResearchRecord[];
   curations?: ResearchRecord[];
@@ -714,6 +714,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
   t: Translate;
   projectId?: string;
   projectTitle?: string;
+  projectRevision?: string;
   onScreen: (sourceId: string, decision: string, rationale: string) => Promise<void>;
   onCurate?: (sourceId: string, curation: SourceCurationInput) => Promise<void>;
   onAddSource?: (source: QuickAddSourceInput) => Promise<void>;
@@ -2426,8 +2427,10 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
           selectedRecord={selected}
           filteredRecords={sortedVisible}
           screenings={new Map(allCuratedSources.map((record) => [record.id, screenedDecision(record)]))}
+          screeningRecords={screenings}
           projectId={projectId}
           projectTitle={projectTitle}
+          projectRevision={projectRevision}
           workspace={workspace}
           liveIntegrations={liveIntegrations}
           citeKeyMap={citeKeyMap}

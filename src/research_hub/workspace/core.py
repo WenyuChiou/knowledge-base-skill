@@ -522,6 +522,7 @@ class Workspace:
                 connection.execute("CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
                 connection.execute("CREATE TABLE IF NOT EXISTS artifacts (id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), body TEXT NOT NULL)")
                 connection.execute("CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), kind TEXT NOT NULL, body TEXT NOT NULL)")
+                connection.execute("CREATE INDEX IF NOT EXISTS idx_records_project_kind ON records(project, kind)")
                 connection.execute("CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), body TEXT NOT NULL)")
                 connection.execute("CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), body TEXT NOT NULL)")
                 connection.execute("CREATE TABLE IF NOT EXISTS actions (id TEXT PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(id), body TEXT NOT NULL)")
@@ -542,6 +543,7 @@ class Workspace:
                     "created_at TEXT NOT NULL, "
                     "UNIQUE(project, upstream_kind, upstream_id, downstream_kind, downstream_id, relation))"
                 )
+                self._ensure_records_fts(connection)
             from ._source_storage import check_schema
             check_schema(connection)
             yield connection
@@ -552,6 +554,48 @@ class Workspace:
             raise
         finally:
             connection.close()
+
+    @staticmethod
+    def _ensure_records_fts(connection: sqlite3.Connection) -> None:
+        """Create and sync the FTS5 index for records when SQLite supports FTS5."""
+        try:
+            had_fts = bool(
+                connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='records_fts'"
+                ).fetchone()
+            )
+            connection.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS records_fts "
+                "USING fts5(body, content='records', content_rowid='rowid')"
+            )
+            connection.execute(
+                "CREATE TRIGGER IF NOT EXISTS records_fts_ai AFTER INSERT ON records BEGIN "
+                "INSERT INTO records_fts(rowid, body) VALUES (new.rowid, new.body); "
+                "END"
+            )
+            connection.execute(
+                "CREATE TRIGGER IF NOT EXISTS records_fts_ad AFTER DELETE ON records BEGIN "
+                "INSERT INTO records_fts(records_fts, rowid, body) VALUES ('delete', old.rowid, old.body); "
+                "END"
+            )
+            connection.execute(
+                "CREATE TRIGGER IF NOT EXISTS records_fts_au AFTER UPDATE ON records BEGIN "
+                "INSERT INTO records_fts(records_fts, rowid, body) VALUES ('delete', old.rowid, old.body); "
+                "INSERT INTO records_fts(rowid, body) VALUES (new.rowid, new.body); "
+                "END"
+            )
+            if not had_fts:
+                connection.execute("INSERT INTO records_fts(records_fts) VALUES ('rebuild')")
+        except sqlite3.OperationalError:
+            # Gracefully degrade when SQLite is compiled without FTS5.
+            pass
+
+    @staticmethod
+    def _fts5_match_query(query: str) -> str:
+        tokens = re.findall(r"\w+", query, flags=re.UNICODE)
+        if not tokens:
+            return ""
+        return " ".join('"' + tok.replace('"', '""') + '"*' for tok in tokens)
 
     def initialize_preparations(self) -> None:
         """Explicit startup upgrade; reads never initialize an empty workspace."""
@@ -767,6 +811,79 @@ class Workspace:
         self.project(project_id)
         with self.db() as db:
             return self._records_from_db(db, project_id)
+
+    def search_records(
+        self,
+        project_id: str,
+        query: str,
+        *,
+        kind: str | None = None,
+        limit: int = 50,
+    ) -> list[dict]:
+        """Search project records using FTS5 when available, falling back to an indexed scan."""
+        self.project(project_id)
+        if not isinstance(query, str):
+            raise WorkspaceError("Search query must be a string", "invalid_request")
+        if kind is not None and (not isinstance(kind, str) or not kind.strip()):
+            raise WorkspaceError("Record kind must be a non-empty string", "invalid_request")
+        if type(limit) is not int or limit < 1:
+            raise WorkspaceError("limit must be a positive integer", "invalid_request")
+        cleaned = query.strip()
+        if not cleaned:
+            return []
+
+        fts_query = self._fts5_match_query(cleaned)
+        rows: list[tuple[str, str, str]] = []
+        used_fts = False
+        with self.db() as db:
+            has_fts = bool(
+                db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='records_fts'"
+                ).fetchone()
+            )
+            if has_fts and fts_query:
+                try:
+                    if kind is not None:
+                        sql = (
+                            "SELECT r.id, r.kind, r.body "
+                            "FROM records_fts "
+                            "JOIN records r ON r.rowid = records_fts.rowid "
+                            "WHERE r.project=? AND r.kind=? AND records_fts MATCH ? "
+                            "ORDER BY rank LIMIT ?"
+                        )
+                        params: tuple[object, ...] = (project_id, kind, fts_query, limit)
+                    else:
+                        sql = (
+                            "SELECT r.id, r.kind, r.body "
+                            "FROM records_fts "
+                            "JOIN records r ON r.rowid = records_fts.rowid "
+                            "WHERE r.project=? AND records_fts MATCH ? "
+                            "ORDER BY rank LIMIT ?"
+                        )
+                        params = (project_id, fts_query, limit)
+                    rows = [(r[0], r[1], r[2]) for r in db.execute(sql, params).fetchall()]
+                    used_fts = True
+                except sqlite3.OperationalError:
+                    used_fts = False
+            if not used_fts:
+                needle = cleaned.casefold()
+                if kind is not None:
+                    cursor = db.execute(
+                        "SELECT id, kind, body FROM records WHERE project=? AND kind=? ORDER BY rowid",
+                        (project_id, kind),
+                    )
+                else:
+                    cursor = db.execute(
+                        "SELECT id, kind, body FROM records WHERE project=? ORDER BY rowid",
+                        (project_id,),
+                    )
+                for r in cursor:
+                    if needle in r[2].casefold():
+                        rows.append((r[0], r[1], r[2]))
+                        if len(rows) >= limit:
+                            break
+        from .native_summary import snapshot_records
+        return snapshot_records([{"id": r[0], "kind": r[1], "data": json.loads(r[2])} for r in rows])
 
     def add_record(self, project_id: str, *, kind: str, data: dict) -> dict:
         self.project(project_id)
@@ -1260,6 +1377,7 @@ class Workspace:
         *,
         artifacts: list[dict] | None = None,
         records: list[dict] | None = None,
+        curated_sources: list[dict] | None = None,
         run_verification: dict | None = None,
         manuscript_state: dict | None = None,
         alignment_stale: bool | None = None,
@@ -1268,10 +1386,21 @@ class Workspace:
         from collections import deque
         from ._source_storage import current_hash
 
-        all_arts = self.artifacts(project_id, history=True)
-        arts = artifacts if artifacts is not None else [a for a in all_arts if not a.get("superseded_by")]
-        recs = records if records is not None else self.records(project_id)
+        del curated_sources  # Unused here; accepted for uniform snapshot wiring.
         deps = self.list_dependencies(project_id)
+        if artifacts is None:
+            all_arts = self.artifacts(project_id, history=True)
+            arts = [a for a in all_arts if not a.get("superseded_by")]
+        else:
+            arts = artifacts
+            active_art_ids = {str(a["id"]) for a in arts if a.get("id")}
+            needs_history = any(
+                e["upstream_kind"] in {"artifact", "figure", "table", "manuscript"}
+                and e["upstream_id"] not in active_art_ids
+                for e in deps
+            )
+            all_arts = self.artifacts(project_id, history=True) if needs_history else arts
+        recs = records if records is not None else self.records(project_id)
 
         if run_verification is None:
             from research_hub.run_provenance import verify_run_receipts
@@ -1511,10 +1640,19 @@ class Workspace:
             finally:
                 if db.in_transaction:
                     db.rollback()
+        from research_hub.run_provenance import verify_run_receipts
+        try:
+            run_verification = verify_run_receipts(
+                getattr(self, "raw_root", self.root), project_id=project_id, strict=True
+            )
+        except ValueError as exc:
+            raise WorkspaceError(str(exc), "unsafe_path") from exc
+
         stale_impact = self.compute_stale_impact(
             project_id,
             artifacts=artifacts,
             records=records,
+            run_verification=run_verification,
             manuscript_state=state,
             alignment_stale=alignment_stale,
         )
@@ -1522,8 +1660,16 @@ class Workspace:
             warnings.append(
                 f"Downstream items need review: {stale_impact['stale_count']} affected item(s) require re-check."
             )
-        from .stage_gates import assess_project_gates
-        stage_gates = assess_project_gates(self, project_id)
+        from .stage_gates import _apply_source_curations, assess_project_gates
+        curated_sources = _apply_source_curations(records)
+        stage_gates = assess_project_gates(
+            self,
+            project_id,
+            records=records,
+            artifacts=artifacts,
+            curated_sources=curated_sources,
+            run_verification=run_verification,
+        )
         from .native_summary import snapshot_records
         return {"ok": True, "project": project, "revision": revision, "artifacts": artifacts, "records": snapshot_records(records), "actions": actions,
                 "tasks": TaskService(self).list(project_id), "manuscript": state, "workflow": workflow,
@@ -1536,6 +1682,9 @@ class Workspace:
                     project=project,
                     workflow=workflow,
                     artifacts=artifacts,
+                    records=records,
+                    curated_sources=curated_sources,
+                    run_verification=run_verification,
                     stale_impact=stale_impact,
                     stage_gates=stage_gates,
                 ),
@@ -1549,12 +1698,15 @@ def build_decision_preview(
     project: dict | None = None,
     workflow: dict | None = None,
     artifacts: list[dict] | None = None,
+    records: list[dict] | None = None,
+    curated_sources: list[dict] | None = None,
+    run_verification: dict | None = None,
     stale_impact: dict | None = None,
     stage_gates: dict | None = None,
 ) -> dict:
     """Tier C human-oriented decision preview showing plain readiness, trial counts, and affected claims."""
     from research_hub.design_brief import check_design_brief_readiness
-    from research_hub.run_provenance import load_run_receipts, summarize_trial_ledger, verify_run_receipts
+    from research_hub.run_provenance import verify_run_receipts
 
     proj = project or workspace.project(project_id)
     proj_dir = workspace.project_dir(project_id)
@@ -1577,10 +1729,11 @@ def build_decision_preview(
         readiness_level = "unavailable"
         brief_warnings.append(f"design_brief.md is unreadable ({type(exc).__name__})")
 
-    try:
-        run_verification = verify_run_receipts(getattr(workspace, "raw_root", workspace.root), project_id=project_id, strict=True)
-    except ValueError as exc:
-        raise WorkspaceError(str(exc), "unsafe_path") from exc
+    if run_verification is None:
+        try:
+            run_verification = verify_run_receipts(getattr(workspace, "raw_root", workspace.root), project_id=project_id, strict=True)
+        except ValueError as exc:
+            raise WorkspaceError(str(exc), "unsafe_path") from exc
     trial_summary = run_verification["trial_ledger"]
     receipts_for_outputs = run_verification["receipts"]
     failed_run_ids = set(run_verification.get("failed_run_ids") or [])
@@ -1603,9 +1756,9 @@ def build_decision_preview(
 
     arts = artifacts if artifacts is not None else workspace.artifacts(project_id)
     stale_artifacts = [storage_reference(a) for a in arts if not a.get("current")]
-    records = workspace.records(project_id)
-    claims = [r for r in records if r.get("kind") == "claim"]
-    questions = [r for r in records if r.get("kind") == "question"]
+    recs = records if records is not None else workspace.records(project_id)
+    claims = [r for r in recs if r.get("kind") == "claim"]
+    questions = [r for r in recs if r.get("kind") == "question"]
 
     present_run_ids = {
         str(r.get("run_id"))
@@ -1674,7 +1827,7 @@ def build_decision_preview(
     )
 
     sources_by_path: dict[str, set[str]] = {}
-    for rec in records:
+    for rec in recs:
         if rec.get("kind") != "source":
             continue
         src_data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
@@ -1753,8 +1906,16 @@ def build_decision_preview(
         ):
             affected_claims.append(rec["id"])
 
-    computed_stale = stale_impact if stale_impact is not None else workspace.compute_stale_impact(
-        project_id, artifacts=arts, records=records, run_verification=run_verification
+    computed_stale = (
+        stale_impact
+        if stale_impact is not None
+        else workspace.compute_stale_impact(
+            project_id,
+            artifacts=arts,
+            records=recs,
+            curated_sources=curated_sources,
+            run_verification=run_verification,
+        )
     )
     affected_claims_set = set(affected_claims) | set(computed_stale.get("stale_claim_ids") or [])
     affected_claims = [c for c in affected_claims] + [
@@ -1762,7 +1923,14 @@ def build_decision_preview(
     ]
     if stage_gates is None:
         from .stage_gates import assess_project_gates
-        computed_gates = assess_project_gates(workspace, project_id)
+        computed_gates = assess_project_gates(
+            workspace,
+            project_id,
+            records=recs,
+            artifacts=arts,
+            curated_sources=curated_sources,
+            run_verification=run_verification,
+        )
     else:
         computed_gates = stage_gates
 

@@ -664,8 +664,10 @@ export function AgentHandoffModal({
   selectedRecord,
   filteredRecords,
   screenings,
+  screeningRecords,
   projectId,
   projectTitle,
+  projectRevision,
   workspace,
   liveIntegrations,
   citeKeyMap,
@@ -683,8 +685,10 @@ export function AgentHandoffModal({
   selectedRecord?: ResearchRecord;
   filteredRecords: ResearchRecord[];
   screenings: Map<string, "include" | "exclude" | null>;
+  screeningRecords?: ResearchRecord[];
   projectId?: string;
   projectTitle?: string;
+  projectRevision?: string;
   workspace?: Workspace | null;
   liveIntegrations?: IntegrationLiveState;
   citeKeyMap?: ReadonlyMap<string, string>;
@@ -1203,7 +1207,9 @@ export function AgentHandoffModal({
             <SyncHooksPanel
               projectId={projectId}
               projectTitle={projectTitle}
+              projectRevision={projectRevision}
               sources={targetRecords}
+              screeningRecords={screeningRecords}
               selectedIds={workspaceSourceIds}
               citeKeyMap={exportKeyMap}
               workspace={workspace}

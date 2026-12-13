@@ -472,9 +472,14 @@ export default function App() {
   }, [projectId, refreshCount]);
 
   const onSaved = useCallback(
-    async (message: string, recovered?: RecoveredWork) => {
+    async (
+      message: string,
+      recovered?: RecoveredWork,
+      options?: { refreshWorkspace?: boolean },
+    ) => {
       const savedProject = selectedRef.current;
       const startedDetail = detailRef.current;
+      const shouldRefreshWorkspace = Boolean(recovered || options?.refreshWorkspace);
       const isText = recovered && "savedText" in recovered;
       const responseNamespace = (value: Workspace) =>
         isText
@@ -527,12 +532,14 @@ export default function App() {
       }
       setNotice({ message });
       const results = await Promise.allSettled([
-        api<Workspace>("/workspace"),
+        shouldRefreshWorkspace ? api<Workspace>("/workspace") : Promise.resolve(null),
         savedProject
           ? api<ProjectDetail>(`/projects/${segment(savedProject)}`)
           : Promise.resolve(null),
       ]);
-      if (results[0].status === "fulfilled") setWorkspace(results[0].value);
+      if (shouldRefreshWorkspace && results[0].status === "fulfilled" && results[0].value) {
+        setWorkspace(results[0].value);
+      }
       if (
         results[1].status === "fulfilled" &&
         results[1].value &&
@@ -550,6 +557,7 @@ export default function App() {
         recovered &&
         selectedRef.current === savedProject &&
         results[0].status === "fulfilled" &&
+        results[0].value &&
         responseNamespace(results[0].value) !== recovered.workspaceInstance
       ) {
         // A replacement workspace is a different authority even at the same origin/project ID.
@@ -570,6 +578,7 @@ export default function App() {
         recovered &&
         matchingRecovery() &&
         (results[0].status !== "fulfilled" ||
+          !results[0].value ||
           responseNamespace(results[0].value) === recovered.workspaceInstance)
       ) {
         const projectResult = results[1];
@@ -763,6 +772,19 @@ export default function App() {
     () => allCuratedSources.filter((r) => r.data.archived !== true),
     [allCuratedSources],
   );
+  const activeScreeningRecords = useMemo<ResearchRecord[]>(
+    () => (activeDetail ? activeDetail.records.filter((r) => r.kind === "screening") : []),
+    [activeDetail],
+  );
+  const syncEligibleSources = useMemo<ResearchRecord[]>(() => {
+    if (!activeDetail) return activeCuratedSources;
+    const latest = latestScreeningMap(activeScreeningRecords);
+    return activeCuratedSources.filter((record) => {
+      const latestRec = latest.get(record.id);
+      if (latestRec) return latestRec.data.decision !== "exclude";
+      return record.data.screening !== "exclude";
+    });
+  }, [activeDetail, activeCuratedSources, activeScreeningRecords]);
   const inspectorDocked = inspectorOpen && Boolean(projectId) && !compact && isWideDesktop;
   const pinnedSourceIds =
     projectId && Object.hasOwn(pinnedByProject, projectId) ? pinnedByProject[projectId] : [];
@@ -1189,7 +1211,9 @@ export default function App() {
                   <SyncHooksPanel
                     projectId={activeDetail.project.id}
                     projectTitle={activeDetail.project.title}
-                    sources={activeCuratedSources}
+                    projectRevision={activeDetail.revision}
+                    sources={syncEligibleSources}
+                    screeningRecords={activeScreeningRecords}
                     workspace={workspace}
                     liveIntegrations={liveIntegrations}
                     locale={locale}
@@ -1415,7 +1439,7 @@ export default function App() {
                                 res.projects?.find((p) => p.id === "review-demo")?.id ||
                                 res.projects?.[0]?.id ||
                                 "";
-                              await onSaved(t("saved"));
+                              await onSaved(t("saved"), undefined, { refreshWorkspace: true });
                               setExternalPaperRequest(null);
                               if (preferred) setProjectId(preferred);
                               setNewProject(false);
@@ -1513,7 +1537,7 @@ export default function App() {
                             toast = t("bootstrapFailedNotice");
                           }
                         }
-                        await onSaved(toast);
+                        await onSaved(toast, undefined, { refreshWorkspace: true });
                         setExternalPaperRequest(null);
                         setProjectId(id);
                         setNewProject(false);

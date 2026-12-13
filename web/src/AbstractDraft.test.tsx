@@ -778,7 +778,21 @@ describe("newer page navigation wins over late preparation", () => {
     );
     tasks = [task];
     await act(async () => complete(response({ ok: true, task })));
-    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(6));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(5));
+    const calledUrls = fetch.mock.calls.map(([input, init]) => ({
+      method: (init as RequestInit | undefined)?.method ?? "GET",
+      url: String(input),
+    }));
+    expect(calledUrls).toEqual([
+      { method: "GET", url: "/api/v1/workspace" },
+      { method: "GET", url: "/api/v1/projects/river" },
+      {
+        method: "GET",
+        url: "/api/v1/projects/river/artifacts/evidence-a/text",
+      },
+      { method: "POST", url: "/api/v1/projects/river/tasks" },
+      { method: "GET", url: "/api/v1/projects/river" },
+    ]);
     expect(window.location.hash).toBe("#manuscript");
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
       "Manuscript",

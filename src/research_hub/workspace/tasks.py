@@ -337,9 +337,11 @@ class TaskService:
                 if request.get("operation") == "paper-abstract-draft":
                     # The selected source record is rebound by research_draft.check.
                     return []
-                if include_reviews:
-                    return list(records)
-                return [r for r in records if r["kind"] != "review"]
+                excluded_kinds = {"search"} if include_reviews else {"review", "search"}
+                return [
+                    r for r in records
+                    if isinstance(r, dict) and r.get("kind") not in excluded_kinds
+                ]
 
             from .native_summary import project_records
             expected_records = scientific(request.get("records", []))
@@ -691,7 +693,10 @@ class TaskService:
                 or (r.get("kind") in {"screening", "source_curation"} and isinstance(r.get("data"), dict) and r["data"].get("source_id") in selected_set)
             ])
         else:
-            scoped_records = project_records(self.workspace.records(project_id))
+            scoped_records = project_records([
+                r for r in self.workspace.records(project_id)
+                if r.get("kind") != "search"
+            ])
         task_skill = "academic-writing-skills"
         if operation == "review":
             task_skill = "paper-review"

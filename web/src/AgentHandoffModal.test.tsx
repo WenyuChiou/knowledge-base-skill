@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -427,5 +427,74 @@ describe("semantic labels, tag curation, and AI agent handoff exports", () => {
       prefix: null,
       value: "multi-agent",
     });
+  });
+
+  it("forwards projectRevision from LiteratureLibrary through AgentHandoffModal to SyncHooksPanel NotebookLM upload", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          status: "uploaded",
+          notebook_id: "nb-1",
+          notebook_name: "[Research Hub] Hydrology",
+          notebook_url: "https://notebooklm.google.com/notebook/nb-1",
+          uploaded_count: 1,
+          skipped_duplicates: 0,
+          failed_count: 0,
+          uploaded_sources: [{ source_id: "src-full-1", title: "Generative Agents" }],
+          failed_sources: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const ws: Workspace = {
+      ok: true,
+      projects: [{ id: "proj-rev", title: "Hydrology", archetype: "review", goal: "Review" }],
+      capabilities: {
+        local_integrations: {
+          version: 1,
+          status: "available",
+          nlm_state_present: true,
+        },
+        codex: { status: "available", message: "ok" },
+        writing: { status: "available", message: "ok" },
+        approval: { status: "available", message: "ok" },
+      },
+      protection_scope: "test",
+    };
+
+    try {
+      render(
+        <LiteratureLibrary
+          sources={[sampleSources[0]]}
+          screenings={[]}
+          projectId="proj-rev"
+          projectTitle="Hydrology"
+          projectRevision="rev-handoff-999"
+          workspace={ws}
+          t={tEn}
+          onScreen={vi.fn()}
+          onPrepare={vi.fn()}
+        />,
+      );
+
+      await user.click(screen.getByRole("button", { name: tEn("handoffOpenButton") }));
+      const dialog = screen.getByRole("dialog", { name: tEn("handoffModalTitle") });
+      await user.click(within(dialog).getByRole("tab", { name: tEn("handoffTabSync") }));
+      await user.click(within(dialog).getByRole("button", { name: /Upload to NotebookLM/ }));
+
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      });
+      const [calledUrl, calledInit] = fetchSpy.mock.calls[0];
+      expect(calledUrl).toBe("/api/v1/projects/proj-rev/integrations/notebooklm/upload");
+      expect(JSON.parse(String(calledInit?.body))).toEqual({
+        selected_source_ids: ["src-full-1"],
+        expected_revision: "rev-handoff-999",
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

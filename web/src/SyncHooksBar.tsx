@@ -12,6 +12,7 @@ import {
   resolveReadingScope,
 } from "./citations";
 import { pickLocale } from "./i18n";
+import { latestScreeningMap } from "./LiteratureLibrary";
 import type { IntegrationLiveState, Locale, ResearchRecord, Workspace } from "./types";
 
 export interface NotebookLmBundleResponse {
@@ -94,7 +95,9 @@ export interface ObsidianPackResponse {
 export interface SyncHooksPanelProps {
   projectId?: string;
   projectTitle?: string;
+  projectRevision?: string;
   sources: ResearchRecord[];
+  screeningRecords?: ResearchRecord[];
   selectedIds?: readonly string[] | ReadonlySet<string>;
   citeKeyMap?: ReadonlyMap<string, string>;
   workspace?: Workspace | null;
@@ -494,7 +497,9 @@ type RetainedZoteroSync = ZoteroSyncResponse & { staleSelection?: boolean };
 export function SyncHooksPanel({
   projectId,
   projectTitle,
+  projectRevision,
   sources,
+  screeningRecords,
   selectedIds,
   citeKeyMap,
   workspace,
@@ -524,10 +529,20 @@ export function SyncHooksPanel({
     return allSourceRecords.filter((record) => selectedSet.has(record.id));
   }, [allSourceRecords, selectedSet]);
 
+  const latestScreening = useMemo(
+    () => (screeningRecords ? latestScreeningMap(screeningRecords) : null),
+    [screeningRecords],
+  );
+
   const targetSources = useMemo(() => {
     if (explicitSelectedRecords.length > 0) return explicitSelectedRecords;
-    return allSourceRecords.filter((record) => record.data.archived !== true);
-  }, [allSourceRecords, explicitSelectedRecords]);
+    return allSourceRecords.filter((record) => {
+      if (record.data.archived === true) return false;
+      const latestRec = latestScreening?.get(record.id);
+      if (latestRec) return latestRec.data.decision !== "exclude";
+      return record.data.screening !== "exclude";
+    });
+  }, [allSourceRecords, explicitSelectedRecords, latestScreening]);
 
   const payloadSourceIds = useMemo(() => {
     if (explicitSelectedRecords.length > 0) {
@@ -713,13 +728,21 @@ export function SyncHooksPanel({
     if (!projectId || targetSources.length === 0 || nlmBusy || nlmUploadBusy) return;
     const reqSig = selectionSignature;
     const reqEpoch = selectionEpochRef.current;
-    const reqIds = payloadSourceIds ? [...payloadSourceIds] : undefined;
+    const reqIds = (
+      payloadSourceIds ?? targetSources.map((record) => record.id)
+    ).filter((id) => Boolean(id));
+    if (reqIds.length === 0) return;
+    const reqRevision = projectRevision?.trim() || undefined;
     setNlmUploadCount((count) => count + 1);
     setNlmError(null);
     setNlmUploadResult(null);
     try {
-      const payload: Record<string, unknown> = {};
-      if (reqIds) payload.selected_source_ids = reqIds;
+      const payload: Record<string, unknown> = {
+        selected_source_ids: reqIds,
+      };
+      if (reqRevision) {
+        payload.expected_revision = reqRevision;
+      }
       const response = await postIntegrationHook<NotebookLmUploadResponse>(
         "notebooklm/upload",
         payload,

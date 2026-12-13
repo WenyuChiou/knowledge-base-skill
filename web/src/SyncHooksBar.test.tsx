@@ -559,4 +559,108 @@ describe("SyncHooksPanel", () => {
     });
     expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
+
+  it("sends explicit selected_source_ids and expected_revision on NotebookLM upload", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          status: "uploaded",
+          notebook_id: "nb-1",
+          notebook_name: "[Research Hub] Hydrology Agents",
+          notebook_url: "https://notebooklm.google.com/notebook/nb-1",
+          uploaded_count: 1,
+          skipped_duplicates: 0,
+          failed_count: 0,
+          uploaded_sources: [{ source_id: "src-1", title: "Agentic Watershed Simulation" }],
+          failed_sources: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    render(
+      <SyncHooksPanel
+        projectId="proj-1"
+        projectTitle="Hydrology Agents"
+        projectRevision="rev-abc-123"
+        sources={SAMPLE_SOURCES}
+        selectedIds={["src-1"]}
+        workspace={ENABLED_WORKSPACE}
+        locale="en"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "☁ Upload to NotebookLM" }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/✓ Uploaded 1 to NotebookLM/)).toBeTruthy();
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [calledUrl, calledInit] = fetchSpy.mock.calls[0];
+    expect(calledUrl).toBe("/api/v1/projects/proj-1/integrations/notebooklm/upload");
+    expect(JSON.parse(String(calledInit?.body))).toEqual({
+      selected_source_ids: ["src-1"],
+      expected_revision: "rev-abc-123",
+    });
+  });
+
+  it("retains sources with stale inline screening='exclude' when reinstated by newer screening records", () => {
+    const staleInlineExcluded: ResearchRecord[] = [
+      {
+        ...SAMPLE_SOURCES[0],
+        id: "src-reinstated-include",
+        data: { ...SAMPLE_SOURCES[0].data, screening: "exclude" },
+      },
+      {
+        ...SAMPLE_SOURCES[1],
+        id: "src-reinstated-unscreened",
+        data: { ...SAMPLE_SOURCES[1].data, screening: "exclude" },
+      },
+      {
+        id: "src-still-excluded",
+        kind: "source",
+        data: {
+          title: "Excluded Paper",
+          locator: "https://example.org/ex",
+          reading_scope: "abstract",
+        },
+      },
+    ];
+    const screeningRecords: ResearchRecord[] = [
+      {
+        id: "scr-1",
+        kind: "screening",
+        data: { source_id: "src-reinstated-include", decision: "include", rationale: "Reinstated include" },
+      },
+      {
+        id: "scr-2",
+        kind: "screening",
+        data: { source_id: "src-reinstated-unscreened", decision: "unscreened", rationale: "Reset to unscreened" },
+      },
+      {
+        id: "scr-3",
+        kind: "screening",
+        data: { source_id: "src-still-excluded", decision: "exclude", rationale: "Out of scope" },
+      },
+    ];
+
+    render(
+      <SyncHooksPanel
+        projectId="proj-1"
+        projectTitle="Hydrology Agents"
+        sources={staleInlineExcluded}
+        screeningRecords={screeningRecords}
+        workspace={ENABLED_WORKSPACE}
+        locale="en"
+      />,
+    );
+
+    expect(screen.getByText("2 project sources")).toBeTruthy();
+    expect(screen.getByText("Full-text 1 · Abstract/Meta 1")).toBeTruthy();
+    const buildBtn = screen.getByRole("button", { name: "Build NLM Pack" }) as HTMLButtonElement;
+    expect(buildBtn.disabled).toBe(false);
+    const zotPreviewBtn = screen.getByRole("button", { name: "Preview Sync (Dry-run)" }) as HTMLButtonElement;
+    expect(zotPreviewBtn.disabled).toBe(false);
+  });
 });

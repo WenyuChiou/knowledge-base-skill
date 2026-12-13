@@ -93,15 +93,26 @@ def _source_receipt_profile(source_record: dict) -> dict[str, Any]:
     }
 
 
-def assess_claim_grounding(workspace: Workspace, project_id: str) -> dict[str, Any]:
+def assess_claim_grounding(
+    workspace: Workspace,
+    project_id: str,
+    *,
+    records: list[dict] | None = None,
+    curated_sources: list[dict] | None = None,
+) -> dict[str, Any]:
     """Enforce deterministic claim-level <= source-receipt grounding across project claims."""
-    records = workspace.records(project_id)
+    recs = records if records is not None else workspace.records(project_id)
+    source_rows = (
+        curated_sources
+        if curated_sources is not None
+        else [rec for rec in recs if rec.get("kind") == "source" and rec.get("id")]
+    )
     sources_by_id = {
         str(rec["id"]): _source_receipt_profile(rec)
-        for rec in records
-        if rec.get("kind") == "source" and rec.get("id")
+        for rec in source_rows
+        if rec.get("id")
     }
-    claims = [rec for rec in records if rec.get("kind") == "claim"]
+    claims = [rec for rec in recs if rec.get("kind") == "claim"]
 
     violations: list[dict[str, Any]] = []
     advisory: list[dict[str, Any]] = []
@@ -281,14 +292,19 @@ def _apply_source_curations(records: list[dict]) -> list[dict]:
     return curated
 
 
-def _latest_discovery_profile(workspace: Workspace, project_id: str) -> dict | None:
+def _latest_discovery_profile(
+    workspace: Workspace,
+    project_id: str,
+    *,
+    artifacts: list[dict] | None = None,
+) -> dict | None:
     from . import discovery as discovery_mod
     from .core import WorkspaceError, file_hash, safe_path
 
-    artifacts = workspace.artifacts(project_id)
+    arts = artifacts if artifacts is not None else workspace.artifacts(project_id)
     candidates = [
         art
-        for art in artifacts
+        for art in arts
         if isinstance(art.get("path"), str)
         and art["path"].startswith("hub-discovery/")
         and art["path"].endswith(".json")
@@ -346,11 +362,14 @@ def assess_stage1_coverage(
     project_id: str,
     *,
     policy: dict[str, Any] | None = None,
+    records: list[dict] | None = None,
+    artifacts: list[dict] | None = None,
+    curated_sources: list[dict] | None = None,
 ) -> dict[str, Any]:
     """Evaluate operational Stage 1 coverage & stopping readiness for a project."""
-    records = workspace.records(project_id)
-    sources = _apply_source_curations(records)
-    screenings = _latest_screening_decisions(records)
+    recs = records if records is not None else workspace.records(project_id)
+    sources = curated_sources if curated_sources is not None else _apply_source_curations(recs)
+    screenings = _latest_screening_decisions(recs)
 
     included_ids = [
         str(rec["id"])
@@ -393,7 +412,7 @@ def assess_stage1_coverage(
     if unreviewed_ids:
         blockers.append("screening-or-evidence-review-incomplete")
 
-    discovery = _latest_discovery_profile(workspace, project_id)
+    discovery = _latest_discovery_profile(workspace, project_id, artifacts=artifacts)
     if discovery is not None:
         if discovery.get("_corrupt"):
             blockers.append("discovery-profile-unreadable")
@@ -485,6 +504,10 @@ def assess_project_gates(
     project_id: str,
     *,
     policy: dict[str, Any] | None = None,
+    records: list[dict] | None = None,
+    artifacts: list[dict] | None = None,
+    curated_sources: list[dict] | None = None,
+    run_verification: dict | None = None,
 ) -> dict[str, Any]:
     """Run all deterministic Stage 1–3 gates for a project without side effects."""
     from research_hub.design_brief import (
@@ -495,8 +518,24 @@ def assess_project_gates(
     from research_hub.direction_review import DirectionReviewError, check_five_axis_review
     from .core import safe_path
 
-    stage1_coverage = assess_stage1_coverage(workspace, project_id, policy=policy)
-    claim_grounding = assess_claim_grounding(workspace, project_id)
+    del run_verification  # Unused by Stage 1-3 gates; accepted for uniform snapshot wiring.
+    recs = records if records is not None else workspace.records(project_id)
+    arts = artifacts if artifacts is not None else workspace.artifacts(project_id)
+    sources = curated_sources if curated_sources is not None else _apply_source_curations(recs)
+    stage1_coverage = assess_stage1_coverage(
+        workspace,
+        project_id,
+        policy=policy,
+        records=recs,
+        artifacts=arts,
+        curated_sources=sources,
+    )
+    claim_grounding = assess_claim_grounding(
+        workspace,
+        project_id,
+        records=recs,
+        curated_sources=sources,
+    )
 
     proj_dir = workspace.project_dir(project_id)
     brief_path = safe_path(workspace.root, proj_dir / "design_brief.md")

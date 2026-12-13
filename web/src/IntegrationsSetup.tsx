@@ -180,6 +180,7 @@ export function IntegrationsSetup({
   workspace,
   t,
   projectId = "",
+  workspaceRoot,
   liveState,
   onLiveStateChange,
   openRequest = 0,
@@ -194,6 +195,7 @@ export function IntegrationsSetup({
   workspace: Workspace | null;
   t: Translate;
   projectId?: string;
+  workspaceRoot?: string;
   liveState?: IntegrationLiveState;
   onLiveStateChange?: Dispatch<SetStateAction<IntegrationLiveState>>;
   openRequest?: number;
@@ -1504,7 +1506,7 @@ export function IntegrationsSetup({
                       </span>
                     </div>
 
-                    <AgentConnectCard locale={currentLocale} t={t} />
+                    <AgentConnectCard locale={currentLocale} t={t} workspaceRoot={workspaceRoot} />
                   </>
                 )}
 
