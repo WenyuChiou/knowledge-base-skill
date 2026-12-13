@@ -17,15 +17,15 @@ Default language policy: respond in the user's language, but generate durable re
 | Zotero + Obsidian | Search/add/backfill papers, write Markdown notes, skip NotebookLM with `--no-nlm` |
 | Obsidian + NotebookLM | `import-folder`, dashboard, NotebookLM bundle/upload/generate |
 | Zotero + NotebookLM | Zotero-backed paper selection and NotebookLM operations |
-| No accounts yet | `research-hub dashboard --sample` |
+| No accounts yet | `research-hub open --demo` |
 
 ## First Commands
 
 ```bash
-research-hub dashboard --sample
+research-hub open --demo
 research-hub setup
 research-hub auto "topic" --no-nlm
-research-hub serve --dashboard
+research-hub open
 research-hub doctor --autofix
 ```
 
@@ -34,24 +34,35 @@ For local files without Zotero:
 ```bash
 research-hub setup --persona analyst
 research-hub import-folder ./papers --cluster my-local-review
-research-hub serve --dashboard
+research-hub open
 ```
 
 ## AI Host Integration
 
-For MCP hosts, configure:
+For MCP hosts, auto-configure or use `research-hub serve` / `research-hub-mcp --root <path>`:
 
-```json
-{ "mcpServers": { "research-hub": { "command": "research-hub", "args": ["serve"] } } }
+```bash
+research-hub install --mcp --platform claude-desktop --dry-run
+research-hub install --mcp --platform claude-code
+research-hub install --mcp --platform cursor
+research-hub install --mcp --platform antigravity
+research-hub install --mcp --platform codex
 ```
 
-Install host-specific skill files when useful:
+Or configure manually (add `"--root", "/path/to/workspace"` with `research-hub-mcp` to pin a workspace root):
+
+```json
+{ "mcpServers": { "research-hub": { "command": "research-hub-mcp", "args": ["--root", "/path/to/workspace"] } } }
+```
+
+Install host-specific skill files when useful (`antigravity` installs to `~/.agents/skills`):
 
 ```bash
 research-hub install --platform claude-code
 research-hub install --platform cursor
 research-hub install --platform codex
 research-hub install --platform gemini
+research-hub install --platform antigravity
 ```
 
 For Hermes, OpenClaw, or other hosts with `SKILL.md`/rules support,

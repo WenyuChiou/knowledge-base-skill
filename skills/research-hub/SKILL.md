@@ -95,7 +95,7 @@ For AI hosts such as Claude Code, Codex, Gemini CLI, Cursor, OpenClaw, Hermes, o
    research-hub notebooklm download --cluster project-topic
    ```
 
-7. For machine-readable automation, prefer `--json` flags when available, or use the MCP/REST surfaces exposed by `research-hub serve` (or in-browser W3C WebMCP `document.modelContext` when the workstation UI is open). For pure reads, prefer the read-only `workspace_inspect` MCP tool (`show`, `gates`, `blind-spots`, `flow-summary`, `citations-export`), and supply `expected_revision` on `curate-batch` / `screen-batch` calls.
+7. For machine-readable automation, prefer `--json` flags when available, or use the MCP/REST surfaces exposed by `research-hub serve` / `research-hub-mcp --root <path>` (or in-browser W3C WebMCP `document.modelContext` when the workstation UI is open). For pure reads, prefer the read-only `workspace_inspect` MCP tool (`show`, `gates`, `blind-spots`, `flow-summary`, `citations-export`). For batch workspace operations, use CLI fast-path subcommands (`research-hub project bootstrap`, `research-hub source curate-batch`, `research-hub source screen-batch`) or `workspace_project` MCP calls (supply `expected_revision` on `curate-batch` / `screen-batch`).
 
 ## Pick The Right Entry Point
 
@@ -108,7 +108,20 @@ For AI hosts such as Claude Code, Codex, Gemini CLI, Cursor, OpenClaw, Hermes, o
 | Hub SQLite project only (no accounts) | Step 3 `project record --kind source --batch` (`--dry-run` then authorized `--apply`) + optional `native-summary-import` / `native-summary-export` |
 | Headless batch CLI fallback (no host) | See [cli-workflows.md](references/cli-workflows.md) for `auto`, `discover`, `fit-check`, and maintenance commands |
 
-Native-only research never requires Hub installation, `doctor`, integration accounts, or launching a dashboard. `research-hub dashboard --sample` and `research-hub serve --workspace` are optional inspection demos—sample data is never the user's research result.
+Native-only research never requires Hub installation, `doctor`, integration accounts, or launching a dashboard. `research-hub open --demo` and `research-hub serve --workspace` are optional inspection demos—sample data is never the user's research result.
+
+## Stage Taxonomy Crosswalk
+
+| `ai-research-skills` (Stages 0–8) | `research-workflow-orchestrator` | Web UI `ResearchStageStepper` | Primary Hub / Skill Surface |
+|---|---|---|---|
+| **0. Setup** (coordinate + orient) | `orient` -> `scope` | *(workspace init / `open --demo`)* | `research-context-compressor`, `research-project-orienter` |
+| **1. Discover** (sources & triage) | `discover` | `stage1` Literature *(Collection)* | `research-hub`, `project bootstrap`, `literature-triage-matrix` |
+| **2. Compare & Gap** (curate, screen, topic) | `discover` -> `synthesize` | `stage2` Screening *(Inclusion)* | `source curate-batch`, `source screen-batch`, `gap-to-topic`, `zotero-library-curator` |
+| **3. Frame & Plan** (RQ, manifest, design brief) | `scope` -> `design` | `stage3` Evidence *(Grounding)* | `research-design-helper`, `project direction-review`, `project research-plan` |
+| **4. Design & Build** | `design` -> `execute` | `stage3` Evidence *(Grounding)* | Workspace artifacts / experiment matrix |
+| **5. Validate** (experiments & checks) | `execute` | `stage3` Evidence *(Grounding)* | `project gates`, `task` runs & receipts |
+| **6. Visualize** (synthesize claims & briefs) | `synthesize` | `stage3` Evidence *(Grounding)* | `paper-memory-builder`, `notebooklm-brief-verifier`, Smart Visual Studio |
+| **7–8. Draft / Review / Release** | `write` -> `release` | `stage4` Manuscript *(Delivery)* | `manuscript` scoped-pass/check, `project submission-readiness`, `academic-writing-skills` |
 
 ## Core Workflows
 
@@ -129,7 +142,7 @@ research-hub ingest --input ./handoff.json --cluster project-topic
 
 ### 3. Secondary CLI, Maintenance & MCP Reference
 
-See [cli-workflows.md](references/cli-workflows.md) for `auto`, `discover`/`fit-check`, `import-folder`, `crystal`, `memory`, `tidy`/`cleanup`, `research-hub install --platform {claude-code,codex,cursor,gemini,antigravity}`, `research-hub install --mcp --platform {claude-desktop,claude-code,cursor,antigravity,codex} [--dry-run]`, STDIO MCP (`research-hub serve`), and One-Shot topic seeding (`workspace_project(..., operation="bootstrap")`).
+See [cli-workflows.md](references/cli-workflows.md) for `auto`, `discover`/`fit-check`, `import-folder`, `crystal`, `memory`, `tidy`/`cleanup`, `research-hub open --demo`, `research-hub project bootstrap`, `research-hub source curate-batch` / `screen-batch`, `research-hub install --platform {claude-code,codex,cursor,gemini,antigravity}`, `research-hub install --mcp --platform {claude-desktop,claude-code,cursor,antigravity,codex} [--dry-run]`, STDIO MCP (`research-hub serve` or `research-hub-mcp --root <path>`), and One-Shot topic seeding (`workspace_project(..., operation="bootstrap")`).
 
 ## Guardrails
 

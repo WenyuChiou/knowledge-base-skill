@@ -37,13 +37,22 @@ research-hub doctor
 ```
 
 ### `install`
-Install portable `SKILL.md` files for hosts with known default skill
-directories.
+Install portable `SKILL.md` packs for hosts with known default skill
+directories, or auto-configure STDIO MCP server connections with `--mcp`.
 
 ```bash
-research-hub install --platform claude-code|codex|cursor|gemini
+research-hub install --platform claude-code|codex|cursor|gemini|antigravity [--dry-run]
 research-hub install --list
+research-hub install --mcp [--platform claude-desktop|claude-code|cursor|antigravity|codex] [--dry-run] [--mcp-target PATH]
 ```
+
+| Flag | Description |
+|---|---|
+| `--platform` | Skill target (`claude-code`, `codex`, `cursor`, `gemini`, `antigravity` -> `~/.agents/skills`), or MCP host when paired with `--mcp` (also accepts `claude-desktop`) |
+| `--list` | List skill-pack platforms and install status |
+| `--mcp` | Write the `research-hub` STDIO MCP entry (`claude-desktop` default `claude_desktop_config.json`, `claude-code` `~/.claude.json`, `cursor` `~/.cursor/mcp.json`, `antigravity` `~/.gemini/antigravity/mcp_config.json`, `codex` `~/.codex/config.toml`) |
+| `--dry-run` | Preview skill paths or MCP config changes without writing to disk |
+| `--mcp-target PATH` | Explicit MCP config file path override (requires `--mcp`) |
 
 OpenClaw, Hermes, and other agents can use research-hub through MCP/REST
 or manual `SKILL.md` loading, but they are not built-in installer targets
@@ -386,7 +395,7 @@ research-hub notebooklm read-briefing --cluster SLUG
 ## AI integration
 
 ### `open`
-Open the local visual researcher workspace in your default browser with zero legacy vault configuration required.
+Open the local visual researcher workspace in your default browser with zero legacy vault configuration required. Routed through the fast-path `cli_entry.py` dispatcher without importing legacy `research_hub.cli`.
 
 ```bash
 research-hub open --demo          # creates ~/research-hub-workspace and seeds offline sample projects if empty
@@ -394,27 +403,52 @@ research-hub open                 # opens ~/research-hub-workspace (or creates a
 research-hub open --root ./my-ws --port 8766 --no-browser
 ```
 
-`--demo` only populates a new or empty directory and never overwrites an existing workspace. Optional read-only integration flags `--obsidian-vault PATH` and `--library-snapshot PATH` behave identically to `serve --workspace`.
+| Flag | Description |
+|---|---|
+| `--root`, `--dir PATH` | Workspace directory (default: `~/research-hub-workspace`) |
+| `--demo` | Seed two offline sample projects only when directory is new or empty |
+| `--port PORT` | Loopback port for workspace UI (default: `8765`) |
+| `--no-browser` | Print workspace URL without opening a browser tab |
+| `--obsidian-vault PATH` | Authorize read-only metadata validation of an existing local vault |
+| `--library-snapshot PATH` | Read an explicit local Library metadata JSON snapshot |
+| `--human-approvals`, `--human-approve` | Enable local UI human-decision buttons after interactive operator confirmation |
 
-### `serve`
-Start MCP stdio server for Claude Desktop / Cursor / Claude.ai.
+`--demo` only populates a new or empty directory and never overwrites an existing workspace.
+
+### `serve` & `research-hub-mcp`
+Start the MCP server (default STDIO) or the legacy dashboard / `--workspace` HTTP server:
 
 ```bash
-research-hub serve
+research-hub serve [--mcp-transport stdio|streamable-http|sse] [--host 127.0.0.1] [--port 8765]
+research-hub-mcp [--root PATH] [--transport stdio|streamable-http|sse] [--host 127.0.0.1] [--port 8765]
 ```
 
-Add this to your Claude Desktop config:
+`research-hub-mcp --root <path>` validates that `<path>` is an existing non-symlink/non-reparse directory and sets `RESEARCH_HUB_WORKSPACE_ROOT` at startup so `workspace_*` MCP tools default to that workspace. HTTP transports (`streamable-http`, `sse`) bind loopback hosts only (`127.0.0.1`).
+
+Add this to your MCP host config (or run `research-hub install --mcp --platform <host>`):
 
 ```json
 {
   "mcpServers": {
     "research-hub": {
-      "command": "research-hub",
-      "args": ["serve"]
+      "command": "research-hub-mcp",
+      "args": ["--root", "/path/to/workspace"]
     }
   }
 }
 ```
+
+### `project bootstrap`, `source curate-batch`, & `source screen-batch`
+Fast-path workspace CLI commands routed directly through `cli_entry.py`:
+
+```bash
+research-hub project bootstrap --root ROOT --project PROJECT --topic "QUERY" [--limit 8] [--dry-run] [--json]
+research-hub source curate-batch --root ROOT --project PROJECT --file curate.json [--expected-revision DIGEST] [--json]
+research-hub source screen-batch --root ROOT --project PROJECT --file screen.json [--expected-revision DIGEST] [--json]
+```
+
+- `project bootstrap`: validates `--topic` (1–500 chars) and `--limit` (1–15, default `8`), retrieves candidates from OpenAlex with Crossref fallback, deduplicates by DOI/title, and records unverified starter candidates. `--dry-run` validates inputs and project existence without external search or DB writes.
+- `source curate-batch` / `source screen-batch`: reads a JSON file (`<= 2,100,000` bytes) containing either a 1–50 item array or `{"items": [...], "expected_revision": "..."}` and atomically writes `source_curation` or `screening` records (`--expected-revision` enables optimistic concurrency checks).
 
 21 MCP tools exposed. See [docs/mcp-tools.md](mcp-tools.md) for the
 full list.

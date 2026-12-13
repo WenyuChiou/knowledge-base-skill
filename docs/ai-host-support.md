@@ -37,11 +37,12 @@ does not establish an end-to-end research-hub smoke.
 
 | Host / surface | CLI | MCP | REST | `SKILL.md` installer | Manual `SKILL.md` | Current position |
 |---|---:|---:|---:|---:|---:|---|
-| Claude Code | Yes | Yes | Yes | Yes: `claude-code` | Yes | Verified core target. |
-| Codex CLI | Yes | Yes (STDIO / Streamable HTTP) | Yes | Yes: `codex` | Yes | Verified CLI + skill target; MCP integration not release-verified. |
-| Cursor | Partial | Yes | Yes | Yes: `cursor` | Yes | Installer writes skill files; MCP is the stronger tool path. |
+| Claude Code | Yes | Yes | Yes | Yes: `claude-code` | Yes | Verified core target; supports `install --mcp --platform claude-code`. |
+| Codex CLI | Yes | Yes (STDIO / Streamable HTTP) | Yes | Yes: `codex` | Yes | Verified CLI + skill target; `install --mcp --platform codex` writes `~/.codex/config.toml`; MCP integration not release-verified. |
+| Cursor | Partial | Yes | Yes | Yes: `cursor` | Yes | Installer writes skill files and MCP config (`~/.cursor/mcp.json`); MCP is the stronger tool path. |
 | Gemini CLI | Yes | No | Yes | Yes: `gemini` | Yes | Verified CLI + skill target. |
-| Claude Desktop | No | Yes | Yes | No | Manual via Claude ecosystem paths | Use MCP. Do not list as `install --platform`. |
+| Antigravity | Yes | Yes | Yes | Yes: `antigravity` (`~/.agents/skills`) | Yes | Installer writes skill files (`~/.agents/skills`) and MCP config (`~/.gemini/antigravity/mcp_config.json`). |
+| Claude Desktop | No | Yes | Yes | No | Manual via Claude ecosystem paths | Use MCP (`install --mcp`, default target `claude-desktop`). Do not list as skill `install --platform`. |
 | Continue.dev | No | Yes | Yes | No | Manual rules if available | Use MCP. |
 | Cline | No | Yes | Yes | No | Manual rules if available | Use MCP. |
 | Roo Code | No | Yes | Yes | No | Manual rules if available | Use MCP. |
@@ -54,9 +55,11 @@ does not establish an end-to-end research-hub smoke.
 
 [OpenAI's MCP documentation](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 confirms that Codex CLI supports STDIO and Streamable HTTP servers.
-research-hub's MCP entry point (`research-hub serve` or `research-hub-mcp`)
-uses STDIO; Codex's HTTP capability does not imply that research-hub
-provides an HTTP MCP endpoint.
+research-hub's MCP entry point (`research-hub serve` or `research-hub-mcp [--root <path>]`)
+defaults to STDIO (`--transport stdio`); `--root <path>` validates an existing
+non-symlink workspace directory and sets `RESEARCH_HUB_WORKSPACE_ROOT`.
+Codex's HTTP capability does not imply that research-hub provides a remote HTTP
+MCP endpoint (HTTP transports are loopback-only).
 
 CLI + skill remains the release-verified Codex route. Configure the server
 in Codex using the linked OpenAI instructions, then follow the verification
@@ -75,6 +78,7 @@ research-hub install --platform claude-code
 research-hub install --platform codex
 research-hub install --platform cursor
 research-hub install --platform gemini
+research-hub install --platform antigravity
 ```
 
 Do not add a new installer target until all of the following are true:
@@ -86,6 +90,37 @@ Do not add a new installer target until all of the following are true:
    `research-hub/SKILL.md`.
 4. `research-hub install --list` can reliably detect a complete install.
 5. README, `docs/setup.md`, and this matrix are updated together.
+
+## Built-In MCP Auto-Configuration (`install --mcp`)
+
+`research-hub install --mcp` writes the `research-hub` STDIO server entry
+without overwriting existing unrelated MCP servers (fail-closed on malformed or
+symlinked config files, with `--dry-run` preview and `--mcp-target PATH`
+override):
+
+```bash
+research-hub install --mcp [--platform claude-desktop|claude-code|cursor|antigravity|codex] [--dry-run]
+```
+
+| Host `--platform` | Default MCP config path | Format |
+|---|---|---|
+| `claude-desktop` (default) | OS-specific `claude_desktop_config.json` | JSON (`mcpServers`) |
+| `claude-code` | `~/.claude.json` | JSON (`mcpServers`) |
+| `cursor` | `~/.cursor/mcp.json` | JSON (`mcpServers`) |
+| `antigravity` | `~/.gemini/antigravity/mcp_config.json` | JSON (`mcpServers`) |
+| `codex` | `~/.codex/config.toml` | TOML (`[mcp_servers.research-hub]`) |
+
+For workspace-scoped MCP sessions, start the server directly with
+`research-hub-mcp --root <path>` (or set `RESEARCH_HUB_WORKSPACE_ROOT`).
+
+## Workspace Fast-Path & Batch CLI
+
+AI hosts with shell access can drive the visual workspace and batch endpoints
+through `cli_entry.py` fast-path commands (without importing legacy CLI setup):
+
+- `research-hub open --demo`: initializes `~/research-hub-workspace` with two offline sample projects only when empty and launches the local workspace UI.
+- `research-hub project bootstrap --root <path> --project <id> --topic "<query>" [--limit 8] [--dry-run] [--json]`: retrieves OpenAlex/Crossref leads (`limit` 1–15), deduplicates, and records unverified candidates.
+- `research-hub source curate-batch --root <path> --project <id> --file curate.json [--expected-revision <digest>] [--json]` and `research-hub source screen-batch --root <path> --project <id> --file screen.json [--expected-revision <digest>] [--json]`: atomically record 1–50 curation or screening items per call (JSON file `<= 2,100,000` bytes).
 
 ## Runtime LLM CLI Adapters
 
