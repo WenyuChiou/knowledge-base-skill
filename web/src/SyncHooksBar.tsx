@@ -36,6 +36,12 @@ export interface NotebookLmUploadResponse {
   notebook_url: string;
   uploaded_count: number;
   skipped_duplicates: number;
+  verified_duplicates?: number;
+  title_collision_skipped?: number;
+  possible_duplicates?: { source_id: string; title: string; doi?: string; reason?: string }[];
+  written_count?: number;
+  preserved_count?: number;
+  preserved_files?: string[];
   failed_count: number;
   failed_sources?: { source_id: string; title: string; error: string }[];
   receipt_file?: string;
@@ -126,6 +132,15 @@ interface SyncLabels {
   nlmUploadReceipt: (uploaded: number, skipped: number) => string;
   nlmPartialReceipt: (uploaded: number, failed: number) => string;
   nlmFailedReceipt: (failed: number) => string;
+  nlmScopeBreakdown: (
+    target: number,
+    full: number,
+    abstractOnly: number,
+    metaOnly: number,
+    excluded: number,
+  ) => [string, string, string, string];
+  nlmCollisionNotice: (skipped: number) => string;
+  nlmPreservedNotice: (count: number) => string;
   nlmReceipt: (total: number, full: number, rest: number) => string;
   nlmOpenBtn: string;
   nlmOpenNotebookBtn: string;
@@ -188,6 +203,16 @@ const LABELS: Record<Locale, SyncLabels> = {
       `⚠ 已上傳 ${uploaded} 篇至 NotebookLM，另有 ${failed} 篇上傳失敗`,
     nlmFailedReceipt: (failed: number) =>
       `✕ NotebookLM 上傳失敗（${failed} 篇未能上傳）`,
+    nlmScopeBreakdown: (target, full, abstractOnly, metaOnly, excluded) => [
+      `• 目標同步範圍：${target} 篇`,
+      `• 全文證據範圍：${full} 篇`,
+      `• 僅摘要回退：${abstractOnly} 篇`,
+      `• 僅書目 ${metaOnly} 篇（另略過已排除 ${excluded} 篇）`,
+    ],
+    nlmCollisionNotice: (skipped) =>
+      `⚠ 同名標題碰撞略過 ${skipped} 篇（請確認是否為重複文獻）：`,
+    nlmPreservedNotice: (count) =>
+      `✓ 已保留既有編輯檔案 ${count} 份（未覆寫）：`,
     nlmReceipt: (total: number, full: number, rest: number) =>
       `✓ ${total} 篇已封裝 · 全文 ${full} / 摘要 ${rest}`,
     nlmOpenBtn: "開啟 NotebookLM ↗",
@@ -267,6 +292,16 @@ const LABELS: Record<Locale, SyncLabels> = {
       `⚠ 已上传 ${uploaded} 篇至 NotebookLM，另有 ${failed} 篇上传失败`,
     nlmFailedReceipt: (failed: number) =>
       `✕ NotebookLM 上传失败（${failed} 篇未能上传）`,
+    nlmScopeBreakdown: (target, full, abstractOnly, metaOnly, excluded) => [
+      `• 目标同步范围：${target} 篇`,
+      `• 全文证据范围：${full} 篇`,
+      `• 仅摘要回退：${abstractOnly} 篇`,
+      `• 仅书目 ${metaOnly} 篇（另跳过已排除 ${excluded} 篇）`,
+    ],
+    nlmCollisionNotice: (skipped) =>
+      `⚠ 同名标题冲突跳过 ${skipped} 篇（请确认是否为重复文献）：`,
+    nlmPreservedNotice: (count) =>
+      `✓ 已保留既有编辑文件 ${count} 份（未覆盖）：`,
     nlmReceipt: (total: number, full: number, rest: number) =>
       `✓ ${total} 篇已打包 · 全文 ${full} / 摘要 ${rest}`,
     nlmOpenBtn: "打开 NotebookLM ↗",
@@ -346,6 +381,16 @@ const LABELS: Record<Locale, SyncLabels> = {
       `⚠ Uploaded ${uploaded} to NotebookLM (${failed} failed)`,
     nlmFailedReceipt: (failed: number) =>
       `✕ NotebookLM upload failed (${failed} source(s) failed)`,
+    nlmScopeBreakdown: (target, full, abstractOnly, metaOnly, excluded) => [
+      `• Target scope: ${target} source(s)`,
+      `• Full-text evidence: ${full}`,
+      `• Abstract-only fallback: ${abstractOnly}`,
+      `• Metadata-only: ${metaOnly} (${excluded} excluded skipped)`,
+    ],
+    nlmCollisionNotice: (skipped) =>
+      `⚠ Skipped ${skipped} possible title collision(s) — inspect before forcing:`,
+    nlmPreservedNotice: (count) =>
+      `✓ Preserved ${count} existing edited export file(s):`,
     nlmReceipt: (total: number, full: number, rest: number) =>
       `✓ ${total} packed · Full-text ${full} / Abstract ${rest}`,
     nlmOpenBtn: "Open NotebookLM ↗",
@@ -628,6 +673,25 @@ export function SyncHooksPanel({
   const fullTextCount = useMemo(
     () => targetSources.filter((r) => rawScopeOf(r) === "full-text").length,
     [targetSources],
+  );
+  const abstractOnlyCount = useMemo(
+    () => targetSources.filter((r) => rawScopeOf(r) === "abstract-only").length,
+    [targetSources],
+  );
+  const metadataOnlyCount = Math.max(
+    0,
+    targetSources.length - fullTextCount - abstractOnlyCount,
+  );
+  const excludedCount = useMemo(
+    () =>
+      allSourceRecords.filter((record) => {
+        if (record.data.archived === true) return false;
+        const latestRec = latestScreening?.get(record.id);
+        return latestRec
+          ? latestRec.data.decision === "exclude"
+          : record.data.screening === "exclude";
+      }).length,
+    [allSourceRecords, latestScreening],
   );
   const abstractOrMetaCount = targetSources.length - fullTextCount;
   const resolvedCiteKeyMap = useMemo(
@@ -937,6 +1001,22 @@ export function SyncHooksPanel({
             <SyncStatusPill tone={nlmPill.tone} label={nlmPill.label} />
           </div>
 
+          {targetSources.length > 0 && (
+            <div className="sync-nlm-breakdown small muted" aria-label="NotebookLM upload scope breakdown">
+              {copy
+                .nlmScopeBreakdown(
+                  targetSources.length,
+                  fullTextCount,
+                  abstractOnlyCount,
+                  metadataOnlyCount,
+                  excludedCount,
+                )
+                .map((line) => (
+                  <div key={line}>{line}</div>
+                ))}
+            </div>
+          )}
+
           <div className="sync-card-actions">
             {backendHooksAvailable ? (
               <>
@@ -1015,6 +1095,45 @@ export function SyncHooksPanel({
                     </li>
                   ))}
                 </ul>
+              )}
+              {((nlmUploadResult.title_collision_skipped ?? 0) > 0 ||
+                (nlmUploadResult.possible_duplicates?.length ?? 0) > 0) && (
+                <div className="sync-collision-notice small" role="status">
+                  <strong>
+                    {copy.nlmCollisionNotice(
+                      nlmUploadResult.title_collision_skipped ??
+                        nlmUploadResult.possible_duplicates?.length ??
+                        0,
+                    )}
+                  </strong>
+                  {nlmUploadResult.possible_duplicates &&
+                    nlmUploadResult.possible_duplicates.length > 0 && (
+                      <ul className="sync-failed-list">
+                        {nlmUploadResult.possible_duplicates.map((item, idx) => (
+                          <li key={item.source_id || `${item.title}-${idx}`}>
+                            <span>{item.title || item.source_id}</span>
+                            {item.doi ? ` (${item.doi})` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                </div>
+              )}
+              {((nlmUploadResult.preserved_count ?? 0) > 0 ||
+                (nlmUploadResult.preserved_files?.length ?? 0) > 0) && (
+                <div className="sync-preserved-notice small" role="status">
+                  <span>
+                    {copy.nlmPreservedNotice(
+                      nlmUploadResult.preserved_count ??
+                        nlmUploadResult.preserved_files?.length ??
+                        0,
+                    )}
+                  </span>{" "}
+                  {nlmUploadResult.preserved_files &&
+                    nlmUploadResult.preserved_files.length > 0 && (
+                      <code>{nlmUploadResult.preserved_files.join(", ")}</code>
+                    )}
+                </div>
               )}
             </div>
           )}

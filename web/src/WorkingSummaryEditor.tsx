@@ -51,11 +51,30 @@ export function SavedWorkingSummary({record, t}: {record: ResearchRecord; t: Tra
   return saved ? <section aria-label={t("workingSummaryTitle")}><h4>{t("workingSummaryTitle")}</h4>
     <ReadText value={saved.text}/><p className="small muted">{t("workingSummaryHelp")}</p></section> : null;
 }
+export interface ObservationDraftEntry {
+  projectId: string;
+  sourceId: string;
+  artifactId: string;
+  artifactSha256: string;
+  text: string;
+}
+export type ObservationDraftMap = Record<string, ObservationDraftEntry>;
+
+export function observationDraftKey(
+  projectId: string,
+  sourceId: string,
+  artifactId: string,
+): string {
+  return `${projectId}:${sourceId}:${artifactId}`;
+}
+
 interface Props {
   record: ResearchRecord;
   scope?: ObservationReadScope;
   /** Only a page navigation may suspend an otherwise-open reader session. */
   suspended?: boolean;
+  observationDrafts?: ObservationDraftMap;
+  onObservationDraftChange?: (key: string, entry: ObservationDraftEntry | null) => void;
   t: Translate;
   onOpen?: () => void;
   onSessionChange?: (open: boolean, sourceRecordId: string) => void;
@@ -65,17 +84,38 @@ interface Props {
 /** Selection is always explicit, including when a source has several reports. */
 export function WorkingSummaryEditor(props: Props) {
   const artifacts = props.scope?.active || props.suspended ? registeredObservationArtifacts(props.record, props.scope) : [];
+  const { scope, suspended, record, observationDrafts, onObservationDraftChange } = props;
+  useEffect(() => {
+    if (!scope || scope.active || suspended || !observationDrafts || !onObservationDraftChange) return;
+    const prefix = `${scope.projectId}:${record.id}:`;
+    for (const key of Object.keys(observationDrafts)) {
+      if (key.startsWith(prefix)) {
+        onObservationDraftChange(key, null);
+      }
+    }
+  }, [scope?.active, scope?.projectId, suspended, record.id, observationDrafts, onObservationDraftChange]);
   // Refresh and temporarily hiding this reader are not selection changes or Cancel.
   // Validate binding even while hidden; active still gates requests and side effects.
   const identity = JSON.stringify([props.scope?.projectId,
     props.record.id, artifacts.map(a => [a.id, a.sha256, a.path, a.current])]);
   return <SummarySelection key={identity} {...props} artifacts={artifacts}/>;
 }
-function SummarySelection({record, scope, t, onOpen, onSessionChange, onSaved, artifacts}: Props & {artifacts: Artifact[]}) {
-  const [selected, setSelected] = useState<Artifact>();
+function SummarySelection({record, scope, observationDrafts, onObservationDraftChange, t, onOpen, onSessionChange, onSaved, artifacts}: Props & {artifacts: Artifact[]}) {
+  const matchingDraftArtifact = scope
+    ? artifacts.find((artifact) => {
+        const entry = observationDrafts?.[observationDraftKey(scope.projectId, record.id, artifact.id)];
+        return Boolean(entry && entry.artifactSha256 === artifact.sha256);
+      })
+    : undefined;
+  const [selected, setSelected] = useState<Artifact | undefined>(() => matchingDraftArtifact);
   const opener = useRef<HTMLButtonElement | null>(null);
   const active = useRef(Boolean(scope?.active));
   active.current = Boolean(scope?.active);
+  useEffect(() => {
+    if (!selected && matchingDraftArtifact && scope?.active) {
+      setSelected(matchingDraftArtifact);
+    }
+  }, [selected, matchingDraftArtifact, scope?.active]);
   useEffect(() => {
     onSessionChange?.(Boolean(selected), record.id);
   }, [selected, record.id, onSessionChange]);
@@ -90,7 +130,10 @@ function SummarySelection({record, scope, t, onOpen, onSessionChange, onSaved, a
       {t("workingSummaryReview")}{artifact.path ? ` · ${artifact.path.split("/").pop()}` : artifacts.length > 1 ? ` (${index + 1})` : ""}
     </button>)}</div>
     {selected && <SummarySession key={`${selected.id}:${selected.sha256}`} sourceId={record.id} selection={{kind:"observation", artifact:selected}}
-      projectId={scope.projectId} active={scope.active} t={t} onSaved={onSaved} onClose={() => {
+      projectId={scope.projectId} active={scope.active}
+      savedObservationDraft={observationDrafts?.[observationDraftKey(scope.projectId, record.id, selected.id)]}
+      onObservationDraftChange={onObservationDraftChange}
+      t={t} onSaved={onSaved} onClose={() => {
         if (!active.current) return;
         setSelected(undefined);
         // React enables the opener before the queued focus restoration.
@@ -104,13 +147,17 @@ interface RecoveryDraft {
 type RecoveryUpdate = {kind:"capture"; draft:RecoveryDraft} | {kind:"invalidate" | "discard"; id:string};
 type Phase = "loading" | "ready" | "saving" | "checking" | "blocked" | "saved";
 type Selection = {kind:"observation"; artifact:Artifact} | {kind:"task"; provenance:TaskProvenance};
-function SummarySession({sourceId, selection, projectId, active, t, onClose, onSaved, onSavePendingChange, onRecoveryChange}: {
-  sourceId: string; selection: Selection; projectId: string; active: boolean; t: Translate;
+function SummarySession({sourceId, selection, projectId, active, savedObservationDraft, onObservationDraftChange, t, onClose, onSaved, onSavePendingChange, onRecoveryChange}: {
+  sourceId: string; selection: Selection; projectId: string; active: boolean;
+  savedObservationDraft?: ObservationDraftEntry;
+  onObservationDraftChange?: (key: string, entry: ObservationDraftEntry | null) => void;
+  t: Translate;
   onClose: () => void; onSaved?: () => Promise<void>; onSavePendingChange?:(pending:boolean)=>void; onRecoveryChange?:(update:RecoveryUpdate)=>void;
 }) {
   const artifact = selection.kind === "observation" ? selection.artifact : undefined;
   const provenance = selection.kind === "task" ? selection.provenance : undefined;
   const selectionId = artifact?.id ?? provenance!.task_id;
+  const obsDraftKey = artifact ? observationDraftKey(projectId, sourceId, artifact.id) : null;
   const [context, setContext] = useState<SummaryContext>();
   const [draft, setDraft] = useState("");
   const [phase, setPhase] = useState<Phase>("loading");
@@ -122,6 +169,8 @@ function SummarySession({sourceId, selection, projectId, active, t, onClose, onS
   const busy = useRef(false);
   const latestDraft = useRef("");
   const initialDraft = useRef("");
+  const savedObservationDraftRef = useRef(savedObservationDraft);
+  savedObservationDraftRef.current = savedObservationDraft;
   const attempted = useRef<{text: string; revision: string; draft: string} | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -136,6 +185,19 @@ function SummarySession({sourceId, selection, projectId, active, t, onClose, onS
   }
   function editDraft(value: string) {
     updateDraft(value);
+    if (artifact && obsDraftKey) {
+      if (value === initialDraft.current && !attempted.current) {
+        onObservationDraftChange?.(obsDraftKey, null);
+      } else {
+        onObservationDraftChange?.(obsDraftKey, {
+          projectId,
+          sourceId,
+          artifactId: artifact.id,
+          artifactSha256: artifact.sha256,
+          text: value,
+        });
+      }
+    }
     // Capture raw user edits synchronously, before a parent refresh can unmount
     // this session. Recovery is never an input to context validation or saving.
     // After any save attempt, even a reversion to the initial text can be a
@@ -145,6 +207,7 @@ function SummarySession({sourceId, selection, projectId, active, t, onClose, onS
       : {kind:"capture", draft:{id, provenance, revision:context.revision, text:value, invalidated:false}});
   }
   function close() {
+    if (obsDraftKey) onObservationDraftChange?.(obsDraftKey, null);
     onRecoveryChange?.({kind:"discard", id});
     onClose();
   }
@@ -165,7 +228,12 @@ function SummarySession({sourceId, selection, projectId, active, t, onClose, onS
     void read(controller.signal).then(item => {
       if (!alive.current || controller.signal.aborted) return;
       initialDraft.current = bound(item.working_summary) ? item.working_summary!.text : item.draft_text;
-      setContext(item); updateDraft(initialDraft.current); setPhase("ready");
+      const storedDraft = savedObservationDraftRef.current;
+      const restoredText =
+        artifact && storedDraft && storedDraft.artifactSha256 === artifact.sha256
+          ? storedDraft.text
+          : initialDraft.current;
+      setContext(item); updateDraft(restoredText); setPhase("ready");
     }).catch(failure => {
       if (!alive.current || controller.signal.aborted) return;
       setPhase("blocked"); setMessage(isForbiddenRequest(failure) ? "workingSummaryForbidden" : "workingSummaryLoadFailed");
@@ -192,6 +260,7 @@ function SummarySession({sourceId, selection, projectId, active, t, onClose, onS
     })();
   }, [active, phase, onSaved]);
   async function announceSaved() {
+    if (obsDraftKey) onObservationDraftChange?.(obsDraftKey, null);
     onRecoveryChange?.({kind:"discard", id});
     pendingRefresh.current = true;
     setPhase("saved"); setMessage("workingSummarySaved");

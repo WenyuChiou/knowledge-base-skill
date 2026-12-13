@@ -106,6 +106,7 @@ export interface LocalIntegrationsCapability {
 }
 export interface Workspace {
   ok: true;
+  workspace_root?: string;
   projects: Project[];
   capabilities: {
     obsidian_validation?: {
@@ -686,5 +687,40 @@ export interface SubmissionWaiverMutationResponse {
   ok: true;
   readiness?: SubmissionReadinessResponse;
   waivers?: SubmissionWaiver[];
+  [key: string]: unknown;
+}
+
+export interface WorkspaceHygieneCategory {
+  count?: number;
+  bytes?: number;
+  items?: string[];
+  eligible?: boolean;
+  sqlite_bytes?: number;
+  wal_bytes?: number;
+  shm_bytes?: number;
+  freelist_bytes?: number;
+  reclaimable_bytes?: number;
+  preserved_user_edits?: string[];
+}
+
+export interface WorkspaceHygieneReport {
+  ok: true;
+  dry_run: boolean;
+  applied: boolean;
+  reclaimable_count: number;
+  reclaimable_bytes: number;
+  preserved_user_edits: string[];
+  categories: Record<string, WorkspaceHygieneCategory>;
+  protected_summary?: Record<string, unknown>;
+}
+
+export interface WorkspaceHygieneCleanupResponse {
+  ok: true;
+  dry_run: boolean;
+  applied: boolean;
+  deleted_count: number;
+  reclaimed_bytes: number;
+  preserved_user_edits?: string[];
+  categories?: Record<string, WorkspaceHygieneCategory>;
   [key: string]: unknown;
 }

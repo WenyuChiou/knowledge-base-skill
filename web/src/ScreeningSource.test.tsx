@@ -65,9 +65,8 @@ function serve(records: ResearchRecord[]) {
   return fetch;
 }
 async function card(id = "decision-a") {
-  const adv = await screen.findByText("Add sources & batch tools", { selector: "summary" });
-  const details = adv.closest("details");
-  if (details && !details.open) adv.click();
+  const adv = await screen.findByRole("button", { name: "Add sources & batch tools" });
+  if (adv.getAttribute("aria-expanded") !== "true") adv.click();
   await screen.findByRole("heading", { name: "Screening decisions" });
   return document.getElementById(`record-${id}`)!;
 }
@@ -206,9 +205,8 @@ it("keeps duplicate-title same-year source options uniquely identifiable while k
     },
   ]);
   render(<App />);
-  const adv = await screen.findByText("Add sources & batch tools", { selector: "summary" });
-  const details = adv.closest("details");
-  if (details && !details.open) adv.click();
+  const adv = await screen.findByRole("button", { name: "Add sources & batch tools" });
+  if (adv.getAttribute("aria-expanded") !== "true") adv.click();
   const heading = await screen.findByRole("heading", { name: "Screening decisions" });
   const section = heading.closest("section")!;
   const select = within(section).getByRole("combobox", { name: /^Source/ });

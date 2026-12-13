@@ -1,4 +1,19 @@
 import { LibraryCollection } from "./LibraryCollection";
+import {
+  inspectQuickPasteInput,
+  parseQuickPasteInput,
+  SourceEntryForm,
+  type ParsedBibtexSource,
+  type ParsedDoiQuickPaste,
+  type QuickPasteResult,
+} from "./SourceEntryForm";
+export {
+  inspectQuickPasteInput,
+  parseQuickPasteInput,
+  type ParsedBibtexSource,
+  type ParsedDoiQuickPaste,
+  type QuickPasteResult,
+};
 import { buildShortCiteKeyMap, formatShortCiteKey } from "./citations";
 import { applySourceCurations, buildLiteratureSummaryStats, categoryName, readingScopeTone, type ScopeTone } from "./LiteratureLibrary";
 import {
@@ -10,7 +25,7 @@ import { DiscoveryPanel } from "./Discovery";
 import { ComposerSessions } from "./composerSession";
 import { artifactReference } from "./sourceStorage";
 import { linkedSourceArtifact, sourceArtifactLabels } from "./sourceArtifact";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   addProjectDependency,
   api,
@@ -43,6 +58,7 @@ import {
 import { TaskCard, TaskComposer } from "./Tasks";
 import { ManuscriptTools } from "./ManuscriptTools";
 import { DeliveryPanel, SubmissionReadinessPanel } from "./Delivery";
+import { WorkspaceHygieneCard } from "./WorkspaceHygieneCard";
 import { ReturningWork } from "./ReturningWork";
 import { AbstractDraftComposer } from "./AbstractDraft";
 import { TextIntakeForm } from "./TextIntakeForm";
@@ -107,6 +123,7 @@ export interface PagesProps {
   navigate: (page: Page, focusId?: string) => void;
   inspectorDockedOpen?: boolean;
   onSelectedSourceChange?: (sourceId: string | null) => void;
+  onVisibleSourcesChange?: (visibleIds: string[]) => void;
   onLiteratureViewModeChange?: (
     mode: "split" | "table" | "matrix" | "timeline",
   ) => void;
@@ -117,245 +134,13 @@ export interface PagesProps {
 }
 const textValue = (value: unknown) => String(value ?? "");
 
-export interface ParsedBibtexSource {
-  kind: "bibtex";
-  title: string;
-  authors: string;
-  year: string;
-  venue: string;
-  doi: string;
-  locator: string;
-  abstract: string;
-}
-
-export interface ParsedDoiQuickPaste {
-  kind: "doi";
-  doi: string;
-  locator: string;
-}
-
-export type QuickPasteResult = ParsedBibtexSource | ParsedDoiQuickPaste;
-
-function cleanBibtexValue(raw: string): string {
-  return raw
-    .replace(/\\([{}"'])/g, "$1")
-    .replace(/[{}]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function countChar(text: string, ch: string): number {
-  let count = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === ch) count++;
-  }
-  return count;
-}
-
-function unwrapOuterPair(text: string, open: string, close: string): string {
-  if (!text.startsWith(open) || !text.endsWith(close)) return text;
-  let depth = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] === open) depth++;
-    else if (text[i] === close) depth--;
-    if (depth === 0) {
-      return i === text.length - 1 ? text.slice(1, -1).trim() : text;
-    }
-  }
-  return text;
-}
-
-function normalizeBareDoi(raw: string): string {
-  let doi = raw.trim().replace(/[.,;]+$/, "").trim();
-  while (
-    (doi.startsWith("(") && doi.endsWith(")")) ||
-    (doi.startsWith("[") && doi.endsWith("]"))
-  ) {
-    const next =
-      doi.startsWith("(") ? unwrapOuterPair(doi, "(", ")") : unwrapOuterPair(doi, "[", "]");
-    if (next === doi) break;
-    doi = next;
-  }
-  doi = doi
-    .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "")
-    .replace(/^doi:\s*/i, "")
-    .trim();
-  while (doi) {
-    const trimmed = doi.replace(/[.,;]+$/, "").trimEnd();
-    if (trimmed !== doi) {
-      doi = trimmed;
-      continue;
-    }
-    if (doi.endsWith(")") && countChar(doi, ")") > countChar(doi, "(")) {
-      doi = doi.slice(0, -1).trimEnd();
-      continue;
-    }
-    if (doi.endsWith("]") && countChar(doi, "]") > countChar(doi, "[")) {
-      doi = doi.slice(0, -1).trimEnd();
-      continue;
-    }
-    break;
-  }
-  return doi;
-}
-
-export function parseQuickPasteInput(rawInput: string): QuickPasteResult | null {
-  const input = rawInput.trim();
-  if (!input) return null;
-
-  const bibMatch = input.match(/^@([a-zA-Z]+)\s*([{(])/);
-  if (bibMatch) {
-    const openChar = bibMatch[2];
-    const closeChar = openChar === "{" ? "}" : ")";
-    const startIdx = bibMatch[0].length;
-    const fields: Record<string, string> = {};
-    let i = startIdx;
-    let depth = 0;
-    while (i < input.length) {
-      const ch = input[i];
-      if (ch === "{") depth++;
-      else if (ch === "}") depth = Math.max(0, depth - 1);
-      else if (ch === "," && depth === 0) {
-        i++;
-        break;
-      }
-      i++;
-    }
-
-    while (i < input.length) {
-      while (i < input.length && /[\s,]/.test(input[i])) i++;
-      if (i >= input.length || input[i] === closeChar) break;
-
-      const nameStart = i;
-      while (i < input.length && /[a-zA-Z0-9_-]/.test(input[i])) i++;
-      const fieldName = input.slice(nameStart, i).toLowerCase();
-      while (i < input.length && /\s/.test(input[i])) i++;
-      if (!fieldName || input[i] !== "=") {
-        while (i < input.length && input[i] !== "," && input[i] !== closeChar) i++;
-        continue;
-      }
-      i++;
-      while (i < input.length && /\s/.test(input[i])) i++;
-
-      let value = "";
-      if (input[i] === "{") {
-        const valStart = i + 1;
-        i++;
-        let braceDepth = 1;
-        while (i < input.length && braceDepth > 0) {
-          if (input[i] === "\\" && i + 1 < input.length) {
-            i += 2;
-            continue;
-          }
-          if (input[i] === "{") braceDepth++;
-          else if (input[i] === "}") braceDepth--;
-          i++;
-        }
-        value = input.slice(valStart, braceDepth === 0 ? i - 1 : i);
-      } else if (input[i] === '"') {
-        i++;
-        const valStart = i;
-        let braceDepth = 0;
-        while (i < input.length) {
-          if (input[i] === "\\" && i + 1 < input.length) {
-            i += 2;
-            continue;
-          }
-          if (input[i] === "{") braceDepth++;
-          else if (input[i] === "}") braceDepth = Math.max(0, braceDepth - 1);
-          else if (input[i] === '"' && braceDepth === 0) break;
-          i++;
-        }
-        value = input.slice(valStart, i);
-        if (input[i] === '"') i++;
-      } else {
-        const valStart = i;
-        while (i < input.length && input[i] !== "," && input[i] !== closeChar) i++;
-        value = input.slice(valStart, i);
-      }
-
-      if (fieldName) {
-        fields[fieldName] = value.trim();
-      }
-      while (i < input.length && input[i] !== "," && input[i] !== closeChar) i++;
-      if (input[i] === ",") i++;
-    }
-
-    const doi = fields.doi ? normalizeBareDoi(cleanBibtexValue(fields.doi)) : "";
-    const rawUrl = fields.url ? cleanBibtexValue(fields.url) : "";
-    const url = rawUrl && safeSourceUrl(rawUrl) ? rawUrl : "";
-    const rawAuthor = fields.author ? cleanBibtexValue(fields.author) : "";
-    const authors = rawAuthor
-      ? rawAuthor
-          .split(/\s+and\s+/i)
-          .map((a) => a.trim())
-          .filter(Boolean)
-          .join("; ")
-      : "";
-    const yearMatch = (fields.year ?? "").match(/\b(\d{4})\b/);
-    return {
-      kind: "bibtex",
-      title: fields.title ? cleanBibtexValue(fields.title) : "",
-      authors,
-      year: yearMatch ? yearMatch[1] : "",
-      venue: cleanBibtexValue(fields.journal || fields.booktitle || fields.publisher || ""),
-      doi,
-      locator: url || (doi ? `https://doi.org/${doi}` : ""),
-      abstract: fields.abstract ? cleanBibtexValue(fields.abstract) : "",
-    };
-  }
-
-  const candidateDoi = normalizeBareDoi(input);
-  if (/^10\.\d{4,9}\/\S+$/.test(candidateDoi)) {
-    return {
-      kind: "doi",
-      doi: candidateDoi,
-      locator: `https://doi.org/${candidateDoi}`,
-    };
-  }
-
-  return null;
-}
-
-function parseSourceListInput(raw: string, preferSemicolon = false): string[] {
-  const delimiter = preferSemicolon || /[;；\n]/.test(raw) ? /[;；\n]+/ : /[,，]+/;
-  return raw
-    .split(delimiter)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function parseTagsListInput(raw: string): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const part of raw.split(/[,，;；\n]+/)) {
-    const cleaned = part.trim().replace(/^#+/, "").trim();
-    if (!cleaned) continue;
-    const key = cleaned.toLocaleLowerCase();
-    if (!seen.has(key)) {
-      seen.add(key);
-      out.push(cleaned);
-    }
-  }
-  return out;
-}
-
-function normalizeReadingScopeOption(raw: unknown): string {
-  if (typeof raw !== "string") return "";
-  const key = raw.trim().toLowerCase();
-  if (key === "full-text" || key === "fulltext") return "full-text";
-  if (key === "abstract" || key === "abstract-only" || key === "abstract_only") return "abstract";
-  if (key === "metadata" || key === "metadata-only" || key === "metadata_only") return "metadata";
-  return "";
-}
-
 function normalizeCanonicalScope(raw: unknown): string {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
-  const key = trimmed.toLowerCase();
-  if (key === "abstract_only") return "abstract-only";
-  if (key === "metadata_only") return "metadata-only";
-  if (key === "fulltext") return "full-text";
+  const key = trimmed.toLowerCase().replace(/[\s_]+/g, "-");
+  if (key === "abstract-only" || key === "abstract") return "abstract-only";
+  if (key === "metadata-only" || key === "metadata") return "metadata-only";
+  if (key === "fulltext" || key === "full-text" || key === "full") return "full-text";
   return trimmed;
 }
 
@@ -368,335 +153,15 @@ function ManualAddSourceForm({
   t: Translate;
   onSave: (data: Record<string, unknown>) => Promise<void>;
 }) {
-  const [quickPaste, setQuickPaste] = useState("");
-  const [quickPasteNote, setQuickPasteNote] = useState<{
-    tone: "neutral" | "error";
-    text: string;
-  } | null>(null);
-  const [lookupBusy, setLookupBusy] = useState(false);
-
-  const [title, setTitle] = useState("");
-  const [locator, setLocator] = useState("");
-  const [doi, setDoi] = useState("");
-  const [readingScope, setReadingScope] = useState("");
-  const [category, setCategory] = useState("");
-  const [tags, setTags] = useState("");
-  const [year, setYear] = useState("");
-  const [authors, setAuthors] = useState("");
-  const [venue, setVenue] = useState("");
-  const [relevance, setRelevance] = useState("");
-  const [abstractText, setAbstractText] = useState("");
-  const [summary, setSummary] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
-  const [savedNote, setSavedNote] = useState(false);
-
-  async function handleQuickPasteApply() {
-    const parsed = parseQuickPasteInput(quickPaste);
-    setQuickPasteNote(null);
-    if (!parsed) {
-      setQuickPasteNote({ tone: "error", text: t("quickPasteInvalid") });
-      return;
-    }
-    if (parsed.kind === "bibtex") {
-      setTitle(parsed.title);
-      setLocator(parsed.locator);
-      setDoi(parsed.doi);
-      setYear(parsed.year);
-      setAuthors(parsed.authors);
-      setVenue(parsed.venue);
-      setAbstractText(parsed.abstract);
-      setReadingScope(parsed.abstract ? "abstract" : "metadata");
-      return;
-    }
-
-    setTitle("");
-    setDoi(parsed.doi);
-    setLocator(parsed.locator);
-    setAuthors("");
-    setYear("");
-    setVenue("");
-    setAbstractText("");
-    setReadingScope("metadata");
-    setLookupBusy(true);
-    try {
-      const value = await api<{
-        ok: true;
-        results: SearchResult[];
-      }>(`/projects/${segment(projectId)}/search`, {
-        query: parsed.doi,
-        limit: 5,
-      });
-      const normDoi = parsed.doi.toLowerCase();
-      const match = value.results.find(
-        (item) => normalizeBareDoi(item.doi ?? "").toLowerCase() === normDoi,
-      );
-      if (!match) {
-        setQuickPasteNote({ tone: "neutral", text: t("quickPasteLookupEmpty") });
-        return;
-      }
-      setTitle(match.title || "");
-      setLocator(match.locator || parsed.locator);
-      setDoi(match.doi ? normalizeBareDoi(match.doi) : parsed.doi);
-      setAuthors(
-        Array.isArray(match.authors) && match.authors.length > 0
-          ? match.authors.join("; ")
-          : "",
-      );
-      setYear(
-        match.year !== undefined && match.year !== null && String(match.year).trim()
-          ? String(match.year).trim()
-          : "",
-      );
-      setVenue((match.venue ?? match.journal ?? "").trim());
-      const abs = typeof match.abstract === "string" ? match.abstract.trim() : "";
-      setAbstractText(abs);
-      const normScope = normalizeReadingScopeOption(match.reading_scope);
-      setReadingScope(abs ? (normScope || "abstract") : (normScope || "metadata"));
-    } catch (failure) {
-      setQuickPasteNote({
-        tone: "error",
-        text: failure instanceof Error ? failure.message : String(failure),
-      });
-    } finally {
-      setLookupBusy(false);
-    }
-  }
-
   return (
-    <form
-      className="record-form"
-      aria-busy={busy || lookupBusy}
-      onSubmit={async (event) => {
-        event.preventDefault();
-        if (busy) return;
-        setBusy(true);
-        setError(null);
-        setSavedNote(false);
-        try {
-          const payload: Record<string, unknown> = {
-            title: title.trim(),
-            locator: locator.trim(),
-            identity_status: "unverified",
-          };
-          if (doi.trim()) payload.doi = doi.trim();
-          if (category.trim()) payload.category = category.trim();
-          const parsedTags = parseTagsListInput(tags);
-          if (parsedTags.length) payload.tags = parsedTags;
-          if (year.trim()) payload.year = year.trim();
-          const parsedAuthors = parseSourceListInput(authors, true);
-          if (parsedAuthors.length) payload.authors = parsedAuthors;
-          if (venue.trim()) payload.venue = venue.trim();
-          if (relevance.trim()) payload.relevance = relevance.trim();
-          if (abstractText.trim()) payload.abstract = abstractText.trim();
-          if (summary.trim()) payload.summary = summary.trim();
-          if (readingScope.trim()) payload.reading_scope = readingScope.trim();
-          await onSave(payload);
-          setQuickPaste("");
-          setQuickPasteNote(null);
-          setTitle("");
-          setLocator("");
-          setDoi("");
-          setReadingScope("");
-          setCategory("");
-          setTags("");
-          setYear("");
-          setAuthors("");
-          setVenue("");
-          setRelevance("");
-          setAbstractText("");
-          setSummary("");
-          setSavedNote(true);
-        } catch (failure) {
-          setError(failure);
-        } finally {
-          setBusy(false);
-        }
-      }}
-    >
-      <div className="quick-paste-box">
-        <div className="field field-wide">
-          <label htmlFor={`quick-paste-${projectId}`}>{t("quickPasteLabel")}</label>
-          <textarea
-            id={`quick-paste-${projectId}`}
-            rows={2}
-            value={quickPaste}
-            placeholder={t("quickPastePlaceholder")}
-            disabled={busy || lookupBusy}
-            onChange={(e) => setQuickPaste(e.target.value)}
-          />
-        </div>
-        <div className="button-row">
-          <button
-            type="button"
-            className="button secondary small"
-            disabled={busy || lookupBusy || !quickPaste.trim()}
-            onClick={() => void handleQuickPasteApply()}
-          >
-            {lookupBusy ? t("quickPasteLookingUp") : t("quickPasteApply")}
-          </button>
-        </div>
-        {quickPasteNote && (
-          <p
-            role={quickPasteNote.tone === "error" ? "alert" : "status"}
-            className={quickPasteNote.tone === "error" ? "small bad-text" : "small muted"}
-          >
-            {quickPasteNote.text}
-          </p>
-        )}
-      </div>
-      <fieldset disabled={busy || lookupBusy}>
-        <div className="form-grid">
-          <div className="field">
-            <label htmlFor={`add-source-title-${projectId}`}>
-              {t("title")} <span aria-hidden="true" className="required-dot"> ·</span>
-            </label>
-            <input
-              id={`add-source-title-${projectId}`}
-              name="title"
-              required
-              maxLength={2000}
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor={`add-source-locator-${projectId}`}>
-              {t("locator")} <span aria-hidden="true" className="required-dot"> ·</span>
-            </label>
-            <input
-              id={`add-source-locator-${projectId}`}
-              name="locator"
-              required
-              maxLength={2000}
-              value={locator}
-              onChange={(e) => setLocator(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor={`add-source-doi-${projectId}`}>{t("doi")}</label>
-            <input
-              id={`add-source-doi-${projectId}`}
-              name="doi"
-              maxLength={2000}
-              value={doi}
-              onChange={(e) => setDoi(e.target.value)}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor={`add-source-scope-${projectId}`}>{t("catalogDeclareScope")}</label>
-            <select
-              id={`add-source-scope-${projectId}`}
-              name="reading_scope"
-              value={readingScope}
-              onChange={(e) => setReadingScope(e.target.value)}
-            >
-              <option value="">{t("catalogUnknownScope")}</option>
-              <option value="full-text">{t("catalogFullTextDeclared")}</option>
-              <option value="abstract">{t("catalogAbstractOnly")}</option>
-              <option value="metadata">{t("catalogMetadataOnly")}</option>
-            </select>
-          </div>
-          <div className="field">
-            <label htmlFor={`add-source-category-${projectId}`}>{t("catalogCategory")}</label>
-            <input
-              id={`add-source-category-${projectId}`}
-              name="category"
-              maxLength={2000}
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            />
-            <small>{t("catalogMetaCategoryHint")}</small>
-          </div>
-          <div className="field">
-            <label htmlFor={`add-source-tags-${projectId}`}>{t("catalogMetaTags")}</label>
-            <input
-              id={`add-source-tags-${projectId}`}
-              name="tags"
-              maxLength={2000}
-              value={tags}
-              onChange={(e) => setTags(e.target.value)}
-            />
-            <small>{t("catalogMetaTagsHint")}</small>
-          </div>
-          <div className="field">
-            <label htmlFor={`add-source-year-${projectId}`}>{t("catalogYear")}</label>
-            <input
-              id={`add-source-year-${projectId}`}
-              name="year"
-              pattern="[0-9]{4}"
-              maxLength={2000}
-              value={year}
-              onChange={(e) => setYear(e.target.value)}
-            />
-            <small>{t("catalogMetaYearHint")}</small>
-          </div>
-          <div className="field">
-            <label htmlFor={`add-source-authors-${projectId}`}>{t("catalogMetaAuthors")}</label>
-            <input
-              id={`add-source-authors-${projectId}`}
-              name="authors"
-              maxLength={2000}
-              value={authors}
-              onChange={(e) => setAuthors(e.target.value)}
-            />
-            <small>{t("catalogMetaAuthorsHint")}</small>
-          </div>
-          <div className="field">
-            <label htmlFor={`add-source-venue-${projectId}`}>{t("catalogMetaVenue")}</label>
-            <input
-              id={`add-source-venue-${projectId}`}
-              name="venue"
-              maxLength={2000}
-              value={venue}
-              onChange={(e) => setVenue(e.target.value)}
-            />
-          </div>
-          <div className="field field-wide">
-            <label htmlFor={`add-source-relevance-${projectId}`}>{t("catalogRelevance")}</label>
-            <textarea
-              id={`add-source-relevance-${projectId}`}
-              name="relevance"
-              rows={2}
-              maxLength={40000}
-              value={relevance}
-              onChange={(e) => setRelevance(e.target.value)}
-            />
-          </div>
-          <div className="field field-wide">
-            <label htmlFor={`add-source-abstract-${projectId}`}>{t("librarySavedAbstract")}</label>
-            <textarea
-              id={`add-source-abstract-${projectId}`}
-              name="abstract"
-              rows={3}
-              maxLength={40000}
-              value={abstractText}
-              onChange={(e) => setAbstractText(e.target.value)}
-            />
-          </div>
-          <div className="field field-wide">
-            <label htmlFor={`add-source-summary-${projectId}`}>{t("catalogMetaSummary")}</label>
-            <textarea
-              id={`add-source-summary-${projectId}`}
-              name="summary"
-              rows={3}
-              maxLength={40000}
-              value={summary}
-              onChange={(e) => setSummary(e.target.value)}
-            />
-          </div>
-        </div>
-        <button className="button primary" type="submit">
-          {busy ? t("saving") : t("addSource")}
-        </button>
-      </fieldset>
-      {error !== null && <ErrorMessage error={error} t={t} />}
-      {savedNote && (
-        <p role="status" className="saved-note">
-          ✓ {t("saved")}
-        </p>
-      )}
-    </form>
+    <SourceEntryForm
+      projectId={projectId}
+      t={t}
+      idPrefix={`manual-add-${projectId}`}
+      showSavedNote={true}
+      resetOnSave={true}
+      onSubmitSource={(payload) => onSave(payload as unknown as Record<string, unknown>)}
+    />
   );
 }
 
@@ -719,6 +184,7 @@ export function ProjectPages({
   navigate: parentNavigate,
   inspectorDockedOpen,
   onSelectedSourceChange,
+  onVisibleSourcesChange,
   onLiteratureViewModeChange,
   requestedLiteratureView,
 }: PagesProps) {
@@ -764,7 +230,7 @@ export function ProjectPages({
     },
   );
   const [catalogToolsOpen, setCatalogToolsOpen] = useState(false);
-  const catalogAdvancedRef = useRef<HTMLDetailsElement>(null);
+  const catalogAdvancedRef = useRef<HTMLDivElement>(null);
   const [addedSearchIds, setAddedSearchIds] = useState<string[]>([]);
   const [intakeOpen, setIntakeOpen] = useState(false);
   const [intakeIntent, setIntakeIntent] = useState(0);
@@ -905,7 +371,9 @@ export function ProjectPages({
     setCatalogToolsOpen(true);
     requestAnimationFrame(() => {
       catalogAdvancedRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-      catalogAdvancedRef.current?.querySelector<HTMLInputElement>("input")?.focus();
+      catalogAdvancedRef.current
+        ?.querySelector<HTMLElement>("textarea, input")
+        ?.focus();
     });
   }
   function openSavedText(saved: SavedText) {
@@ -935,47 +403,77 @@ export function ProjectPages({
   const [searchWarnings, setSearchWarnings] = useState<string[]>([]);
   const records = (kind: string) =>
     detail.records.filter((record) => record.kind === kind);
-  const sources = records("source");
-  const allCuratedSources = applySourceCurations(sources, records("source_curation"));
-  const shortCiteKeyMap = buildShortCiteKeyMap(allCuratedSources);
-  const curatedActiveSources = allCuratedSources.filter(
-    (item) => item.data.archived !== true,
+  const sources = useMemo(
+    () => detail.records.filter((record) => record.kind === "source"),
+    [detail.records],
   );
-  const titleCounts = new Map<string, number>();
-  for (const source of curatedActiveSources) {
-    const label = textValue(source.data.title).trim();
-    titleCounts.set(label, (titleCounts.get(label) ?? 0) + 1);
-  }
-  const baseSourceOptions = curatedActiveSources.map((source) => {
-    const title = textValue(source.data.title).trim();
-    const fallback = textValue(source.data.year || source.data.doi || source.data.locator).trim() || source.id.slice(0, 6);
-    const label = !title ? source.id : (titleCounts.get(title) ?? 0) > 1 ? `${title} (${fallback})` : title;
-    return { source, title, label };
-  });
-  const baseCounts = new Map<string, number>();
-  for (const option of baseSourceOptions) {
-    baseCounts.set(option.label, (baseCounts.get(option.label) ?? 0) + 1);
-  }
-  const refinedSourceOptions = baseSourceOptions.map(({ source, title, label }) => {
-    if ((baseCounts.get(label) ?? 0) <= 1) {
-      return { source, label };
+  const sourceById = useMemo(
+    () => new Map(sources.map((item) => [item.id, item])),
+    [sources],
+  );
+  const allCuratedSources = useMemo(
+    () =>
+      applySourceCurations(
+        sources,
+        detail.records.filter((record) => record.kind === "source_curation"),
+      ),
+    [sources, detail.records],
+  );
+  const shortCiteKeyMap = useMemo(
+    () => buildShortCiteKeyMap(allCuratedSources),
+    [allCuratedSources],
+  );
+  const curatedActiveSources = useMemo(
+    () => allCuratedSources.filter((item) => item.data.archived !== true),
+    [allCuratedSources],
+  );
+  const { sourceOptions, sourceOptionLabelById } = useMemo(() => {
+    const titleCounts = new Map<string, number>();
+    for (const source of curatedActiveSources) {
+      const label = textValue(source.data.title).trim();
+      titleCounts.set(label, (titleCounts.get(label) ?? 0) + 1);
     }
-    const detailPart = [
-      textValue(source.data.year).trim(),
-      textValue(source.data.doi || source.data.locator).trim() || source.id.slice(0, 6),
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    return { source, label: `${title || source.id} (${detailPart})` };
-  });
-  const refinedCounts = new Map<string, number>();
-  for (const option of refinedSourceOptions) {
-    refinedCounts.set(option.label, (refinedCounts.get(option.label) ?? 0) + 1);
-  }
-  const sourceOptions = refinedSourceOptions.map(({ source, label }) => ({
-    value: source.id,
-    label: (refinedCounts.get(label) ?? 0) > 1 ? `${label} · ${source.id.slice(0, 6)}` : label,
-  }));
+    const baseSourceOptions = curatedActiveSources.map((source) => {
+      const title = textValue(source.data.title).trim();
+      const fallback =
+        textValue(source.data.year || source.data.doi || source.data.locator).trim() ||
+        source.id.slice(0, 6);
+      const label = !title
+        ? source.id
+        : (titleCounts.get(title) ?? 0) > 1
+          ? `${title} (${fallback})`
+          : title;
+      return { source, title, label };
+    });
+    const baseCounts = new Map<string, number>();
+    for (const option of baseSourceOptions) {
+      baseCounts.set(option.label, (baseCounts.get(option.label) ?? 0) + 1);
+    }
+    const refinedSourceOptions = baseSourceOptions.map(({ source, title, label }) => {
+      if ((baseCounts.get(label) ?? 0) <= 1) {
+        return { source, label };
+      }
+      const detailPart = [
+        textValue(source.data.year).trim(),
+        textValue(source.data.doi || source.data.locator).trim() || source.id.slice(0, 6),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      return { source, label: `${title || source.id} (${detailPart})` };
+    });
+    const refinedCounts = new Map<string, number>();
+    for (const option of refinedSourceOptions) {
+      refinedCounts.set(option.label, (refinedCounts.get(option.label) ?? 0) + 1);
+    }
+    const nextOptions = refinedSourceOptions.map(({ source, label }) => ({
+      value: source.id,
+      label: (refinedCounts.get(label) ?? 0) > 1 ? `${label} · ${source.id.slice(0, 6)}` : label,
+    }));
+    return {
+      sourceOptions: nextOptions,
+      sourceOptionLabelById: new Map(nextOptions.map((option) => [option.value, option.label])),
+    };
+  }, [curatedActiveSources]);
   const next = nextOperation(detail);
   const pending =
     detail.tasks.find((task) => task.status === "awaiting_human") ??
@@ -1488,6 +986,9 @@ export function ProjectPages({
               </dl>
             </Panel>
             <Readiness workspace={workspace} t={t} />
+            <Panel title={t("hygieneTitle")}>
+              <WorkspaceHygieneCard locale={locale} t={t} />
+            </Panel>
           </aside>
         </div>
       </div>
@@ -1501,6 +1002,7 @@ export function ProjectPages({
           requestedView={literatureViewRequest}
           pageSuspended={page !== "literature"}
           onWorkingSummarySaved={() => onSaved(t("workingSummarySaved"))}
+          onEvidenceLinked={() => onSaved(t("linkFullTextDone"))}
           observationRead={{projectId:detail.project.id, artifacts:detail.artifacts, active:page === "literature", revision:observationRevision}}
           onScreen={async (sourceId, decision, rationale) => {
             await saveRecord("screening", {source_id:sourceId, decision, rationale});
@@ -1521,6 +1023,7 @@ export function ProjectPages({
           onOpenAddTools={openAddSourceTools}
           inspectorDockedOpen={inspectorDockedOpen}
           onSelectedSourceChange={onSelectedSourceChange}
+          onVisibleSourcesChange={onVisibleSourcesChange}
           onLiteratureViewModeChange={onLiteratureViewModeChange}
           requestedLiteratureView={requestedLiteratureView}
           onPrepare={(record) => {
@@ -1531,8 +1034,17 @@ export function ProjectPages({
             navigate("literature", "record-" + record.id);
           }} />
         {selectedDiscovery && discoveryPanel}
-        <details ref={catalogAdvancedRef} className="catalog-advanced" open={catalogToolsOpen} onToggle={(event) => setCatalogToolsOpen(event.currentTarget.open)}>
-          <summary>{t("catalogAdvanced")}</summary>
+        <div ref={catalogAdvancedRef} className="catalog-advanced">
+          <button
+            type="button"
+            className="catalog-advanced-toggle"
+            aria-expanded={catalogToolsOpen}
+            onClick={() => setCatalogToolsOpen((open) => !open)}
+          >
+            {t("catalogAdvanced")}
+          </button>
+          {catalogToolsOpen && (
+            <div className="catalog-advanced-body">
 
         <Panel
           title={t("search")}
@@ -1797,9 +1309,8 @@ export function ProjectPages({
         </div>
         <Panel title={t("screening")}>
             {recordList(records("screening"), "noScreening", (record) => {
-              const source = sources.find(
-                (item) => item.id === record.data.source_id,
-              );
+              const source = sourceById.get(String(record.data.source_id));
+              const scopeTone = source ? readingScopeTone(source) : "metadata";
               return (
                 <>
                   <div className="record-title">
@@ -1820,9 +1331,11 @@ export function ProjectPages({
                       <p>
                         {t("intakeDeclaredScope")}:{" "}
                         {t(
-                          source.data.reading_scope === "abstract"
+                          scopeTone === "abstract"
                             ? "intakeScopeAbstract"
-                            : "intakeScopeUnknown",
+                            : scopeTone === "full"
+                              ? "catalogFullTextDeclared"
+                              : "intakeScopeUnknown",
                         )}
                       </p>
                       <button
@@ -1868,7 +1381,9 @@ export function ProjectPages({
               />
             </Disclosure>
         </Panel>
-        </details>
+            </div>
+          )}
+        </div>
       </div>
 
       <div hidden={page !== "evidence"} className="page-content">
@@ -2101,7 +1616,7 @@ export function ProjectPages({
                             <label key={src.id} className="evidence-picker-item">
                               <input type="checkbox" name="source_ids" value={src.id} />
                               <span className="evidence-picker-title">
-                                {sourceOptions.find((option) => option.value === src.id)?.label ||
+                                {sourceOptionLabelById.get(src.id) ||
                                   textValue(src.data.title) ||
                                   src.id}
                               </span>
@@ -2222,9 +1737,27 @@ export function ProjectPages({
                   detail: (gates?.research_plan?.blocking_reasons ?? []).join("; "),
                 },
               ];
-              const staleKeys = new Set(
-                (stale?.stale_nodes ?? []).map((n) => `${n.kind}:${n.id}`),
+              const staleNodesByKey = new Map(
+                (stale?.stale_nodes ?? []).map((n) => [`${n.kind}:${n.id}`, n]),
               );
+              const relinkableUpstreamKinds = new Set([
+                "artifact",
+                "figure",
+                "table",
+                "manuscript",
+                "source",
+                "analysis",
+              ]);
+              const isRelinkableTrigger = (trigger: string) =>
+                trigger.startsWith("upstream_superseded:") ||
+                trigger.startsWith("superseded_by:") ||
+                trigger === "upstream_artifact_stale" ||
+                trigger === "upstream_hash_changed" ||
+                trigger === "artifact_modified_or_missing" ||
+                trigger === "upstream_source_changed" ||
+                trigger === "evidence_artifact_stale" ||
+                trigger === "upstream_record_changed" ||
+                trigger === "manuscript_alignment_stale";
               return (
                 <>
                   <div className="p1-gate-strip">
@@ -2243,13 +1776,21 @@ export function ProjectPages({
                       <span className="count">{dependencies.length}</span>
                     </div>
                     {depLoading && <p className="small muted">…</p>}
-                    {depError && <p className="small">{depError}</p>}
+                    {depError && <p className="small" role="status">{depError}</p>}
                     {dependencies.length ? (
                       <div className="p1-dep-list">
                         {dependencies.map((dep) => {
-                          const isStale =
-                            staleKeys.has(`${dep.upstream_kind}:${dep.upstream_id}`) ||
-                            staleKeys.has(`${dep.downstream_kind}:${dep.downstream_id}`);
+                          const upstreamNode = staleNodesByKey.get(
+                            `${dep.upstream_kind}:${dep.upstream_id}`,
+                          );
+                          const downstreamNode = staleNodesByKey.get(
+                            `${dep.downstream_kind}:${dep.downstream_id}`,
+                          );
+                          const isStale = Boolean(upstreamNode || downstreamNode);
+                          const canRelink =
+                            Boolean(upstreamNode) &&
+                            relinkableUpstreamKinds.has(dep.upstream_kind) &&
+                            upstreamNode!.triggers.some(isRelinkableTrigger);
                           return (
                             <div key={dep.id} className="p1-dep-row">
                               <span className="p1-dep-edge">
@@ -2264,42 +1805,81 @@ export function ProjectPages({
                                     <span className="badge stale-amber">
                                       {t("dependenciesStaleNode")}
                                     </span>
-                                    <button
-                                      type="button"
-                                      className="button secondary small"
-                                      disabled={depBusy}
-                                      onClick={async () => {
-                                        setDepError(null);
-                                        setDepBusy(true);
-                                        try {
-                                          const res = await api<{
-                                            ok: true;
-                                            dependency?: import("./types").ArtifactDependency;
-                                            dependencies?: import("./types").ArtifactDependency[];
-                                          }>(
-                                            `/projects/${segment(detail.project.id)}/dependencies/${segment(dep.id)}/relink`,
-                                            {},
-                                          );
-                                          if (Array.isArray(res?.dependencies)) {
-                                            setDependencies(res.dependencies);
-                                          } else if (res?.dependency) {
-                                            const updated = res.dependency;
-                                            setDependencies((prev) =>
-                                              prev.map((item) =>
-                                                item.id === dep.id ? updated : item,
-                                              ),
-                                            );
-                                          }
-                                          await onSaved(t("dependenciesRelinked"));
-                                        } catch (err) {
-                                          setDepError(err instanceof Error ? err.message : String(err));
-                                        } finally {
-                                          setDepBusy(false);
+                                    {upstreamNode && (
+                                      <button
+                                        type="button"
+                                        className="button secondary small"
+                                        disabled={depBusy || !canRelink}
+                                        title={
+                                          !canRelink
+                                            ? t("dependenciesNotRelinkable")
+                                            : undefined
                                         }
-                                      }}
-                                    >
-                                      {t("staleRelinkLatest")}
-                                    </button>
+                                        onClick={async () => {
+                                          if (!canRelink) return;
+                                          setDepError(null);
+                                          setDepBusy(true);
+                                          try {
+                                            const res = await api<{
+                                              ok: true;
+                                              dependency?: import("./types").ArtifactDependency;
+                                              dependencies?: import("./types").ArtifactDependency[];
+                                              relinked?: boolean;
+                                              hash_updated?: boolean;
+                                              noop_reason?: string;
+                                              remaining_stale_reasons?: string[];
+                                            }>(
+                                              `/projects/${segment(detail.project.id)}/dependencies/${segment(dep.id)}/relink`,
+                                              {},
+                                            );
+                                            if (Array.isArray(res?.dependencies)) {
+                                              setDependencies(res.dependencies);
+                                            } else if (res?.dependency) {
+                                              const updated = res.dependency;
+                                              setDependencies((prev) =>
+                                                prev.map((item) =>
+                                                  item.id === dep.id ? updated : item,
+                                                ),
+                                              );
+                                            }
+                                            const remaining = Array.isArray(
+                                              res?.remaining_stale_reasons,
+                                            )
+                                              ? res.remaining_stale_reasons.filter(Boolean)
+                                              : [];
+                                            if (
+                                              res?.relinked === false &&
+                                              res?.hash_updated === false
+                                            ) {
+                                              const detailText =
+                                                res?.noop_reason || remaining.join(", ");
+                                              setDepError(
+                                                detailText
+                                                  ? `${t("dependenciesRelinkNoop")} (${detailText})`
+                                                  : t("dependenciesRelinkNoop"),
+                                              );
+                                            } else if (remaining.length > 0) {
+                                              await onSaved(
+                                                `${t("dependenciesRelinkedRemaining")} (${remaining.join(", ")})`,
+                                              );
+                                            } else if (
+                                              res?.hash_updated &&
+                                              res?.relinked === false
+                                            ) {
+                                              await onSaved(t("dependenciesHashRefreshed"));
+                                            } else {
+                                              await onSaved(t("dependenciesRelinked"));
+                                            }
+                                          } catch (err) {
+                                            setDepError(err instanceof Error ? err.message : String(err));
+                                          } finally {
+                                            setDepBusy(false);
+                                          }
+                                        }}
+                                      >
+                                        {t("staleRelinkLatest")}
+                                      </button>
+                                    )}
                                   </>
                                 )}
                                 <button
@@ -2599,6 +2179,7 @@ export function ProjectPages({
                         approvalMessage={
                           workspace.capabilities.approval.message
                         }
+                        workspaceRoot={workspace.workspace_root}
                         t={t}
                         onSaved={onSaved}
                       />
@@ -2653,12 +2234,16 @@ export function ProjectPages({
               />
             </Panel>
             <Readiness workspace={workspace} t={t} />
+            <Panel title={t("hygieneTitle")}>
+              <WorkspaceHygieneCard locale={locale} t={t} />
+            </Panel>
           </aside>
         </div>
         <div id="review-submission-readiness" tabIndex={-1}>
           <SubmissionReadinessPanel
             projectId={detail.project.id}
             projectRevision={detail.revision}
+            workspaceRoot={workspace.workspace_root}
             t={t}
             onSaved={onSaved}
           />
@@ -2668,6 +2253,7 @@ export function ProjectPages({
             projectId={detail.project.id}
             tasks={detail.tasks}
             actions={detail.actions ?? []}
+            workspaceRoot={workspace.workspace_root}
             t={t}
             onSaved={onSaved}
           />

@@ -64,5 +64,5 @@ it("counts only structurally valid persisted working text as summary-present and
   expect(screen.getByText(saved.text)).toBeVisible();
   expect(sourceObservations(valid).savedSummary).toBeNull();
   rerender(<LibraryCollection sources={[{...valid,data:{...valid.data,abstract:"Original abstract"}}]} screenings={[]} t={t} onScreen={vi.fn()} onPrepare={vi.fn()}/>);
-  expect(screen.getByText("Original abstract")).toBeVisible();expect(screen.getByText(saved.text)).toBeVisible();
+  expect(screen.getAllByText("Original abstract").length).toBeGreaterThan(0);expect(screen.getByText(saved.text)).toBeVisible();
 });

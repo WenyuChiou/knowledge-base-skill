@@ -211,12 +211,13 @@ export const SynthesisMatrix = memo(function SynthesisMatrix({
     () => (selectedId ? sources.findIndex((record) => record.id === selectedId) : -1),
     [sources, selectedId],
   );
-  const effectiveLimit =
-    selectedIndex >= visibleLimit ? selectedIndex + 1 : visibleLimit;
-  const displayedSources = useMemo(
-    () => sources.slice(0, effectiveLimit),
-    [sources, effectiveLimit],
-  );
+  const displayedSources = useMemo(() => {
+    const base = sources.slice(0, visibleLimit);
+    if (selectedIndex >= visibleLimit && selectedIndex < sources.length) {
+      base.push(sources[selectedIndex]);
+    }
+    return base;
+  }, [sources, visibleLimit, selectedIndex]);
 
   if (sources.length === 0) {
     return (
@@ -305,7 +306,7 @@ export const SynthesisMatrix = memo(function SynthesisMatrix({
               const scopeGlyph = tone === "full" || tone === "abstract" ? "●" : "○";
 
               return (
-                <tr key={record.id} className={isSelected ? "is-selected" : undefined}>
+                <tr key={record.id} data-source-id={record.id} className={isSelected ? "is-selected" : undefined}>
                   <td className="vr-matrix-paper-cell">
                     <button
                       type="button"
@@ -417,10 +418,10 @@ export const SynthesisMatrix = memo(function SynthesisMatrix({
               type="button"
               className="button secondary small"
               onClick={() =>
-                setVisibleLimit((limit) => Math.max(limit, effectiveLimit) + MATRIX_PAGE_SIZE)
+                setVisibleLimit((limit) => Math.max(limit, visibleLimit) + MATRIX_PAGE_SIZE)
               }
             >
-              {c.showMore(Math.min(MATRIX_PAGE_SIZE, sources.length - displayedSources.length))}
+              {c.showMore(Math.min(MATRIX_PAGE_SIZE, sources.length - Math.min(visibleLimit, sources.length)))}
             </button>
             <button
               type="button"

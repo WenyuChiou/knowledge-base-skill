@@ -14,6 +14,7 @@ import { AbstractDraftReview, uncertainMutation } from "./AbstractDraft";
 import type { Operation, Task, TaskPreviewResponse } from "./types";
 import { TaskWorkingSummaryEditor } from "./WorkingSummaryEditor";
 import { taskFreshnessStatus } from "./taskFreshness";
+import { HumanApproveNotice } from "./HumanApproveNotice";
 
 export interface TaskComposerProps {
   projectId: string;
@@ -156,24 +157,21 @@ function ImportHostOutputForm({
         return;
       }
       const obj = parsed as Record<string, unknown>;
-      const hasKnownField =
-        "prose" in obj ||
-        "status" in obj ||
-        "input_hash" in obj ||
-        "artifacts" in obj;
-      if (!hasKnownField) {
-        setFileError(t("importJsonInvalid"));
+      const expectedTaskHash = (task.input_hash ?? "").trim();
+      if (typeof obj.input_hash !== "string" || !obj.input_hash.trim()) {
+        setFileError(t("importJsonMissingHash"));
         return;
       }
-      let nextInputHash: string | null = null;
-      if ("input_hash" in obj && obj.input_hash !== undefined && obj.input_hash !== null) {
-        if (typeof obj.input_hash !== "string") {
-          setFileError(t("importJsonInvalid"));
-          return;
-        }
-        nextInputHash = obj.input_hash.trim();
+      const nextInputHash = obj.input_hash.trim();
+      if (
+        !expectedTaskHash ||
+        nextInputHash.toLowerCase() !== expectedTaskHash.toLowerCase()
+      ) {
+        setFileError(t("importJsonHashMismatch"));
+        return;
       }
-      let nextProse: string | null = null;
+
+      let nextProse = "";
       if ("prose" in obj && obj.prose !== undefined && obj.prose !== null) {
         if (typeof obj.prose !== "string") {
           setFileError(t("importJsonInvalid"));
@@ -181,7 +179,7 @@ function ImportHostOutputForm({
         }
         nextProse = obj.prose;
       }
-      let nextStatus: "completed" | "failed" | null = null;
+      let nextStatus: "completed" | "failed" = "completed";
       if ("status" in obj && obj.status !== undefined && obj.status !== null) {
         if (obj.status !== "completed" && obj.status !== "failed") {
           setFileError(t("importJsonInvalid"));
@@ -189,7 +187,7 @@ function ImportHostOutputForm({
         }
         nextStatus = obj.status;
       }
-      let nextArtifactsText: string | null = null;
+      let nextArtifactsText = "";
       if ("artifacts" in obj && obj.artifacts !== undefined && obj.artifacts !== null) {
         if (typeof obj.artifacts === "string") {
           nextArtifactsText = obj.artifacts;
@@ -200,13 +198,15 @@ function ImportHostOutputForm({
               !item ||
               typeof item !== "object" ||
               typeof (item as { path?: unknown }).path !== "string" ||
-              typeof (item as { sha256?: unknown }).sha256 !== "string"
+              !(item as { path: string }).path.trim() ||
+              typeof (item as { sha256?: unknown }).sha256 !== "string" ||
+              !/^[0-9a-fA-F]{64}$/.test((item as { sha256: string }).sha256.trim())
             ) {
               setFileError(t("importJsonInvalid"));
               return;
             }
             const entry = item as { path: string; sha256: string };
-            lines.push(`${entry.path} | ${entry.sha256}`);
+            lines.push(`${entry.path.trim()} | ${entry.sha256.trim()}`);
           }
           nextArtifactsText = lines.join("\n");
         } else {
@@ -215,19 +215,13 @@ function ImportHostOutputForm({
         }
       }
 
-      if (nextInputHash !== null) {
-        inputHashEditedRef.current = true;
-        setInputHash(nextInputHash);
-      }
-      if (nextProse !== null) {
-        setProse(nextProse);
-      }
-      if (nextStatus !== null) {
-        setStatus(nextStatus);
-      }
-      if (nextArtifactsText !== null) {
-        setArtifactsText(nextArtifactsText);
-      }
+      inputHashEditedRef.current = false;
+      setInputHash(nextInputHash);
+      setProse(nextProse);
+      setStatus(nextStatus);
+      setArtifactsText(nextArtifactsText);
+      setSavedNote(false);
+      setError(null);
     } catch {
       setFileError(t("importJsonInvalid"));
     } finally {
@@ -387,6 +381,7 @@ export interface TaskCardProps {
   runnerAvailable?: boolean;
   onReturnToSource?: (sourceId: string) => void;
   approvalMessage: string;
+  workspaceRoot?: string;
   t: Translate;
   onSaved: (message: string) => Promise<void>;
 }
@@ -394,6 +389,7 @@ export function TaskCard({
   task,
   active = true,
   approvalMessage,
+  workspaceRoot,
   t,
   onSaved,
   runnerAvailable = false,
@@ -889,7 +885,7 @@ export function TaskCard({
             />
           ) : (
             <>
-              <p>{t("approvalUnavailable")}</p>
+              <HumanApproveNotice workspaceRoot={workspaceRoot} className="" t={t} />
               <pre className="cli-instruction">{approvalMessage}</pre>
               <button className="button secondary" disabled>
                 {t("recordDecision")}

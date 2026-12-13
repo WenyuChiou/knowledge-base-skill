@@ -74,6 +74,8 @@ afterEach(() => {
 });
 async function selectAndPrepare() {
   const user = userEvent.setup();
+  const adv = await screen.findByRole("button", { name: t("catalogAdvanced") });
+  if (adv.getAttribute("aria-expanded") !== "true") await user.click(adv);
   await user.click(
     await screen.findByRole("button", { name: t("abstractOpen") }),
   );

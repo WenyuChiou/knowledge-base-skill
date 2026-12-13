@@ -59,12 +59,10 @@ afterEach(() => {
   window.localStorage.clear();
 });
 async function openCatalogTools(user: ReturnType<typeof userEvent.setup>) {
-  const summary = await screen.findByText(t("catalogAdvanced"), {
-    selector: "summary",
-  });
+  const summary = await screen.findByRole("button", { name: t("catalogAdvanced") });
   expect(summary).toBeVisible();
-  if (!summary.closest("details")!.open) await user.click(summary);
-  expect(summary.closest("details")).toHaveAttribute("open");
+  if (summary.getAttribute("aria-expanded") !== "true") await user.click(summary);
+  expect(summary).toHaveAttribute("aria-expanded", "true");
 }
 async function setup(mode: string) {
   window.history.replaceState({}, "", "/#literature");
@@ -132,8 +130,8 @@ async function setup(mode: string) {
   vi.stubGlobal("fetch", fetch);
   const user = userEvent.setup();
   render(<App />);
-  await screen.findByRole("heading", { name: "Screening decisions" });
   await openCatalogTools(user);
+  await screen.findByRole("heading", { name: "Screening decisions" });
   await user.click(
     within(document.getElementById("record-source-a")!).getByRole("button", {
       name: t("abstractOpen"),
@@ -301,8 +299,8 @@ it.each(["unsent", "legacy-unknown", "durable-unknown"])(
       screen.getByRole("combobox", { name: t("chooseProject") }),
       "selected",
     );
-    await screen.findByRole("heading", { name: "Screening decisions" });
     await openCatalogTools(user);
+    await screen.findByRole("heading", { name: "Screening decisions" });
     await user.click(
       within(document.getElementById("record-source-a")!).getByRole("button", {
         name: t("abstractOpen"),
@@ -577,13 +575,14 @@ it.each(["successful", "failed"])(
       screen.getByRole("combobox", { name: t("chooseProject") }),
       "other",
     );
+    await openCatalogTools(user);
     await screen.findByRole("heading", { name: "Screening decisions" });
     await user.selectOptions(
       screen.getByRole("combobox", { name: t("chooseProject") }),
       "selected",
     );
-    await screen.findByRole("heading", { name: "Screening decisions" });
     await openCatalogTools(user);
+    await screen.findByRole("heading", { name: "Screening decisions" });
     await user.click(
       within(document.getElementById("record-source-a")!).getByRole("button", {
         name: t("abstractOpen"),

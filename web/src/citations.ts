@@ -109,18 +109,21 @@ const SCOPE_RANK: Record<string, number> = {
   "note-metadata": 1,
   "metadata-only": 1,
   metadata_only: 1,
+  "metadata only": 1,
   metadata: 1,
   "title-only": 1,
   "abstract-snippet": 2,
   snippet: 2,
   "abstract-only": 3,
   abstract_only: 3,
+  "abstract only": 3,
   abstract: 3,
   "selected-sections": 4,
   "partial-body": 4,
   excerpt: 4,
   "full-text": 5,
   fulltext: 5,
+  "full text": 5,
 };
 
 const RANK_CANONICAL: Record<number, string> = {
@@ -134,12 +137,18 @@ const RANK_CANONICAL: Record<number, string> = {
 
 const SCOPE_ALIASES: Record<string, string> = {
   fulltext: "full-text",
+  "full-text": "full-text",
+  "full text": "full-text",
   abstract_only: "abstract-only",
+  "abstract-only": "abstract-only",
+  "abstract only": "abstract-only",
   metadata_only: "metadata-only",
+  "metadata-only": "metadata-only",
+  "metadata only": "metadata-only",
 };
 
 function canonicalScopeAlias(value: string): string {
-  return SCOPE_ALIASES[value.toLowerCase()] ?? value;
+  return SCOPE_ALIASES[value.trim().toLowerCase()] ?? value;
 }
 
 /** Resolve canonical reading_scope, failing closed to the narrower level on disagreement (mirrors core.py). */

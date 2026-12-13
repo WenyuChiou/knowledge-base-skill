@@ -23,17 +23,18 @@ import {
   resolveObsidianVaultName,
   resolveReadingScope,
 } from "./citations";
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { safeSourceUrl } from "./api";
+import { api, safeSourceUrl, segment } from "./api";
 import { useCompactReadingLayout } from "./readingLayout";
 import { MutationForm, ReadText, SourceLink, ErrorMessage } from "./components";
+import { SourceEntryForm, type SourceEntryPayload } from "./SourceEntryForm";
 import { obsidianStatusLabel, pickLocale, statusLabel, type Translate } from "./i18n";
 import type { IntegrationLiveState, Locale, ResearchRecord, Workspace } from "./types";
 import { SourceObservations } from "./ObservationHistory";
 import type { ObservationTextContext } from "./sourceObservations";
 import { ObservationPreview, observationArtifacts, type ObservationReadScope } from "./ObservationPreview";
-import { SavedWorkingSummary, WorkingSummaryEditor, workingSummary } from "./WorkingSummaryEditor";
+import { SavedWorkingSummary, WorkingSummaryEditor, workingSummary, type ObservationDraftEntry, type ObservationDraftMap } from "./WorkingSummaryEditor";
 import { SynthesisMatrix } from "./SynthesisMatrix";
 import {
   buildYearBrickColumns,
@@ -274,18 +275,7 @@ export interface SourceCurationInput {
   archived?: boolean;
 }
 
-export interface QuickAddSourceInput {
-  title: string;
-  locator: string;
-  doi?: string;
-  year?: string;
-  authors?: string[];
-  venue?: string;
-  category?: string;
-  reading_scope?: string;
-  tags?: string[];
-  summary?: string;
-}
+export type QuickAddSourceInput = SourceEntryPayload;
 
 const CURATION_KEYS = ["category", "year", "authors", "venue", "doi", "relevance", "summary", "tags", "archived"] as const;
 
@@ -311,9 +301,6 @@ export function applySourceCurations(
     const nextData: Record<string, unknown> = { ...record.data, ...overlay };
     if ("category" in overlay && !text(overlay.category).trim()) {
       nextData.sub_category = "";
-    }
-    if ("summary" in overlay && !text(overlay.summary).trim()) {
-      nextData.abstract = "";
     }
     if ("venue" in overlay && !text(overlay.venue).trim()) {
       nextData.journal = "";
@@ -550,36 +537,19 @@ function SourceCurationForm({
 
 function QuickAddSourceDrawer({
   drawerId,
+  projectId,
   categories,
   t,
   onAdd,
   onClose,
 }: {
   drawerId: string;
+  projectId?: string;
   categories: string[];
   t: Translate;
   onAdd: (source: QuickAddSourceInput) => Promise<void>;
   onClose: () => void;
 }) {
-  const formId = useId();
-  const titleInputRef = useRef<HTMLInputElement>(null);
-  const [title, setTitle] = useState("");
-  const [locator, setLocator] = useState("");
-  const [doi, setDoi] = useState("");
-  const [year, setYear] = useState("");
-  const [authors, setAuthors] = useState("");
-  const [venue, setVenue] = useState("");
-  const [cat, setCat] = useState("");
-  const [scope, setScope] = useState("abstract");
-  const [tags, setTags] = useState("");
-  const [summaryText, setSummaryText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<unknown>(null);
-
-  useEffect(() => {
-    titleInputRef.current?.focus();
-  }, []);
-
   return (
     <div
       id={drawerId}
@@ -587,7 +557,7 @@ function QuickAddSourceDrawer({
       role="region"
       aria-label={t("catalogQuickAddTitle")}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && !busy) {
+        if (event.key === "Escape") {
           event.stopPropagation();
           onClose();
         }
@@ -599,7 +569,6 @@ function QuickAddSourceDrawer({
           type="button"
           className="button text-button small icon-btn"
           aria-label={t("catalogQuickAddClose")}
-          disabled={busy}
           onClick={onClose}
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false">
@@ -608,99 +577,20 @@ function QuickAddSourceDrawer({
           </svg>
         </button>
       </div>
-      <form
+      <SourceEntryForm
+        projectId={projectId}
+        categories={categories}
+        t={t}
+        autoFocusQuickPaste={true}
+        defaultScope="abstract"
+        resetOnSave={false}
         className="record-form catalog-quick-add-form"
-        aria-busy={busy}
-        onSubmit={async (event) => {
-          event.preventDefault();
-          if (busy || !title.trim() || !locator.trim()) return;
-          setBusy(true);
-          setErr(null);
-          try {
-            const payload: QuickAddSourceInput = {
-              title: title.trim(),
-              locator: locator.trim(),
-              reading_scope: scope,
-            };
-            if (doi.trim()) payload.doi = doi.trim();
-            if (year.trim()) payload.year = year.trim();
-            const parsedAuthors = parseAuthorsInput(authors);
-            if (parsedAuthors.length) payload.authors = parsedAuthors;
-            if (venue.trim()) payload.venue = venue.trim();
-            if (cat.trim()) payload.category = cat.trim();
-            const parsedTags = parseTagsInput(tags);
-            if (parsedTags.length) payload.tags = parsedTags;
-            if (summaryText.trim()) payload.summary = summaryText.trim();
-            await onAdd(payload);
-            onClose();
-          } catch (failure) {
-            setErr(failure);
-          } finally {
-            setBusy(false);
-          }
+        onCancel={onClose}
+        onSubmitSource={async (payload) => {
+          await onAdd(payload);
+          onClose();
         }}
-      >
-        <fieldset disabled={busy}>
-          <div className="form-grid">
-            <div className="field field-wide">
-              <label htmlFor={`${formId}-title`}>{t("title")} <span aria-hidden="true" className="required-dot">·</span></label>
-              <input ref={titleInputRef} id={`${formId}-title`} required value={title} onChange={(e) => setTitle(e.target.value)} maxLength={500} />
-            </div>
-            <div className="field">
-              <label htmlFor={`${formId}-locator`}>{t("locator")} <span aria-hidden="true" className="required-dot">·</span></label>
-              <input id={`${formId}-locator`} required value={locator} onChange={(e) => setLocator(e.target.value)} placeholder="https://doi.org/..." maxLength={2000} />
-            </div>
-            <div className="field">
-              <label htmlFor={`${formId}-doi`}>{t("doi")}</label>
-              <input id={`${formId}-doi`} value={doi} onChange={(e) => setDoi(e.target.value)} placeholder="10.1000/..." maxLength={200} />
-            </div>
-            <div className="field">
-              <label htmlFor={`${formId}-scope`}>{t("catalogDeclareScope")}</label>
-              <select id={`${formId}-scope`} value={scope} onChange={(e) => setScope(e.target.value)}>
-                <option value="full-text">{t("catalogFullTextDeclared")}</option>
-                <option value="abstract">{t("catalogAbstractOnly")}</option>
-                <option value="metadata">{t("catalogMetadataOnly")}</option>
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor={`${formId}-cat`}>{t("catalogCategory")}</label>
-              <input id={`${formId}-cat`} list={`${formId}-cat-list`} value={cat} onChange={(e) => setCat(e.target.value)} maxLength={120} />
-              <datalist id={`${formId}-cat-list`}>
-                {categories.map((c) => <option key={c} value={c} />)}
-              </datalist>
-            </div>
-            <div className="field">
-              <label htmlFor={`${formId}-year`}>{t("catalogYear")}</label>
-              <input id={`${formId}-year`} value={year} onChange={(e) => setYear(e.target.value)} pattern="[0-9]{4}" maxLength={4} placeholder="2024" />
-            </div>
-            <div className="field">
-              <label htmlFor={`${formId}-venue`}>{t("catalogMetaVenue")}</label>
-              <input id={`${formId}-venue`} value={venue} onChange={(e) => setVenue(e.target.value)} maxLength={300} />
-            </div>
-            <div className="field">
-              <label htmlFor={`${formId}-authors`}>{t("catalogMetaAuthors")}</label>
-              <input id={`${formId}-authors`} value={authors} onChange={(e) => setAuthors(e.target.value)} placeholder="Park, Joon Sung; Bernstein, M." maxLength={1000} />
-            </div>
-            <div className="field">
-              <label htmlFor={`${formId}-tags`}>{t("catalogMetaTags")}</label>
-              <input id={`${formId}-tags`} value={tags} onChange={(e) => setTags(e.target.value)} placeholder="multi-agent, method:abm" maxLength={800} />
-            </div>
-            <div className="field field-wide">
-              <label htmlFor={`${formId}-sum`}>{t("catalogMetaSummary")}</label>
-              <textarea id={`${formId}-sum`} rows={2} value={summaryText} onChange={(e) => setSummaryText(e.target.value)} maxLength={20000} />
-            </div>
-          </div>
-          <div className="catalog-curation-actions" style={{ marginTop: "10px" }}>
-            <button type="submit" className="button primary">
-              {busy ? t("saving") : t("addSource")}
-            </button>
-            <button type="button" className="button secondary small" onClick={onClose}>
-              {t("cancel")}
-            </button>
-          </div>
-        </fieldset>
-        {err !== null && <ErrorMessage error={err} t={t} />}
-      </form>
+      />
     </div>
   );
 }
@@ -731,7 +621,7 @@ const LIBRARY_WINDOW_COPY: Record<Locale, LibraryWindowCopy> = {
   },
 };
 
-export function LiteratureLibrary({ sources: rawSources, screenings, curations, claims, locale = "en", t, projectId, projectTitle, projectRevision, onScreen, onCurate, onAddSource, onCreateHandoffTask, onNavigateReview, onOpenSetup, onPrepare, onOpenAddTools, matches, snapshotVaultLabel, observationText, observationRead, pageSuspended, categoryHost, onWorkingSummarySaved, workspace, liveIntegrations, libraryScope, requestedView, curationState: externalCurationState, onCurationStateChange, inspectorDockedOpen, onSelectedSourceChange, onLiteratureViewModeChange, requestedLiteratureView }: {
+export function LiteratureLibrary({ sources: rawSources, screenings, curations, claims, locale = "en", t, projectId, projectTitle, projectRevision, onScreen, onCurate, onAddSource, onCreateHandoffTask, onNavigateReview, onOpenSetup, onPrepare, onOpenAddTools, matches, snapshotVaultLabel, observationText, observationRead, pageSuspended, categoryHost, onWorkingSummarySaved, onEvidenceLinked, workspace, liveIntegrations, libraryScope, requestedView, curationState: externalCurationState, onCurationStateChange, workspaceSources, observationDrafts: externalObservationDrafts, onObservationDraftChange: externalOnObservationDraftChange, onReturnToWorkspaceScope, inspectorDockedOpen, onSelectedSourceChange, onVisibleSourcesChange, onLiteratureViewModeChange, requestedLiteratureView }: {
   sources: ResearchRecord[];
   screenings: ResearchRecord[];
   curations?: ResearchRecord[];
@@ -756,14 +646,20 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
   pageSuspended?: boolean;
   categoryHost?: HTMLElement | null;
   onWorkingSummarySaved?: () => Promise<void>;
+  onEvidenceLinked?: () => Promise<void>;
   workspace?: Workspace | null;
   liveIntegrations?: IntegrationLiveState;
   libraryScope?: string;
   requestedView?: { mode: ViewMode; category?: string; year?: string; scope?: ScopeTone; organization?: Organization; sourceId?: string; archived?: boolean; nonce: number };
   curationState?: CurationStateMap;
   onCurationStateChange?: Dispatch<SetStateAction<CurationStateMap>>;
+  workspaceSources?: ResearchRecord[];
+  observationDrafts?: ObservationDraftMap;
+  onObservationDraftChange?: (key: string, entry: ObservationDraftEntry | null) => void;
+  onReturnToWorkspaceScope?: () => void;
   inspectorDockedOpen?: boolean;
   onSelectedSourceChange?: (sourceId: string | null) => void;
+  onVisibleSourcesChange?: (sourceIds: string[]) => void;
   onLiteratureViewModeChange?: (mode: ViewMode) => void;
   requestedLiteratureView?: { view: ViewMode; nonce: number } | null;
 }) {
@@ -771,10 +667,22 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
     () => new Map(rawSources.map((record) => [record.id, record])),
     [rawSources],
   );
+  const rawWorkspaceSourceById = useMemo(
+    () => new Map((workspaceSources ?? rawSources).map((record) => [record.id, record])),
+    [workspaceSources, rawSources],
+  );
   const allCuratedSources = useMemo(
     () => applySourceCurations(rawSources, curations),
     [rawSources, curations],
   );
+  const curatedById = useMemo(
+    () => new Map(allCuratedSources.map((record) => [record.id, record])),
+    [allCuratedSources],
+  );
+  const curatedWorkspaceById = useMemo(() => {
+    const list = workspaceSources ? applySourceCurations(workspaceSources, curations) : allCuratedSources;
+    return new Map(list.map((record) => [record.id, record]));
+  }, [workspaceSources, curations, allCuratedSources]);
   const citeKeyMap = useMemo(
     () => buildCiteKeyMap(allCuratedSources),
     [allCuratedSources],
@@ -827,6 +735,11 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
   }, [pageSuspended]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [curationOpen, setCurationOpen] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkPath, setLinkPath] = useState("");
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkDone, setLinkDone] = useState(false);
+  const [linkError, setLinkError] = useState<unknown>(null);
   const [manualNotesOpen, setManualNotesOpen] = useState(false);
   const [manualNotesDrafts, setManualNotesDrafts] = useState<Record<string, string>>({});
   const [manualNotesSaving, setManualNotesSaving] = useState<Record<string, boolean>>({});
@@ -835,6 +748,25 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
   const [localCurationState, setLocalCurationState] = useState<CurationStateMap>({});
   const curationState = externalCurationState ?? localCurationState;
   const setCurationState = onCurationStateChange ?? setLocalCurationState;
+  const [localObservationDrafts, setLocalObservationDrafts] = useState<ObservationDraftMap>({});
+  const observationDrafts = externalObservationDrafts ?? localObservationDrafts;
+  const handleObservationDraftChange = useCallback(
+    (key: string, entry: ObservationDraftEntry | null) => {
+      if (externalOnObservationDraftChange) {
+        externalOnObservationDraftChange(key, entry);
+        return;
+      }
+      setLocalObservationDrafts((prev) => {
+        if (entry === null) {
+          if (!Object.hasOwn(prev, key)) return prev;
+          const { [key]: _, ...rest } = prev;
+          return rest;
+        }
+        return { ...prev, [key]: entry };
+      });
+    },
+    [externalOnObservationDraftChange],
+  );
   const [openSummaryIds, setOpenSummaryIds] = useState<string[]>([]);
   const [readerOpen, setReaderOpen] = useState(false);
   const [selectionMissing, setSelectionMissing] = useState(false);
@@ -1115,8 +1047,28 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
       onSelectedSourceChange?.(selected?.id ?? null);
     }
   }, [pageSuspended, selected?.id, onSelectedSourceChange]);
-  const openSummaryRecords = openSummaryIds
-    .map((id) => allCuratedSources.find((record) => record.id === id))
+  useEffect(() => {
+    setLinkError(null);
+    setLinkDone(false);
+  }, [selected?.id]);
+  const visibleIdsKey = visible.map((record) => record.id).join("\0");
+  useEffect(() => {
+    if (!pageSuspended) {
+      onVisibleSourcesChange?.(visibleIdsKey ? visibleIdsKey.split("\0") : []);
+    }
+  }, [pageSuspended, visibleIdsKey, onVisibleSourcesChange]);
+  const activeProjectId = observationRead?.projectId ?? observationText?.projectId ?? projectId ?? "";
+  const openSummaryIdSet = useMemo(() => {
+    const ids = new Set<string>(openSummaryIds);
+    for (const entry of Object.values(observationDrafts)) {
+      if (!activeProjectId || entry.projectId === activeProjectId) {
+        ids.add(entry.sourceId);
+      }
+    }
+    return [...ids];
+  }, [openSummaryIds, observationDrafts, activeProjectId]);
+  const openSummaryRecords = openSummaryIdSet
+    .map((id) => curatedById.get(id) ?? curatedWorkspaceById.get(id))
     .filter((record): record is ResearchRecord => Boolean(record && record.kind !== "library-note"));
   const hiddenDraftRecords = openSummaryRecords.filter((record) => record.id !== selected?.id);
   const bannerDraftRecords = viewMode !== "split" || (compact && !readerOpen) ? openSummaryRecords : hiddenDraftRecords;
@@ -1160,15 +1112,25 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
         : undefined),
     [observationRead, observationText],
   );
-  const registeredDrafts = useMemo(
-    () =>
-      new Set(
-        allCuratedSources
-          .filter((record) => observationArtifacts(record, draftScope).length > 0)
-          .map((record) => record.id),
-      ),
-    [allCuratedSources, draftScope],
-  );
+  const registeredDrafts = useMemo(() => {
+    if (!draftScope?.active || !draftScope.artifacts.length) return new Set<string>();
+    const bySource = new Map<string, typeof draftScope.artifacts>();
+    for (const artifact of draftScope.artifacts) {
+      if (artifact.project_id === draftScope.projectId && artifact.source_record_id) {
+        const list = bySource.get(artifact.source_record_id);
+        if (list) list.push(artifact);
+        else bySource.set(artifact.source_record_id, [artifact]);
+      }
+    }
+    const ids = new Set<string>();
+    for (const record of allCuratedSources) {
+      const owned = bySource.get(record.id);
+      if (owned && observationArtifacts(record, { ...draftScope, artifacts: owned }).length > 0) {
+        ids.add(record.id);
+      }
+    }
+    return ids;
+  }, [allCuratedSources, draftScope]);
   function openDrafts(focus = true) {
     const entries = observationReader.current?.querySelectorAll<HTMLDetailsElement>('.source-observation[data-generated="true"]');
     entries?.forEach(entry => { entry.open = true; });
@@ -1294,12 +1256,13 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
     () => (selected ? visible.findIndex((record) => record.id === selected.id) : -1),
     [visible, selected],
   );
-  const effectiveSplitLimit =
-    selectedSplitIndex >= splitLimit ? selectedSplitIndex + 1 : splitLimit;
-  const displayedSplit = useMemo(
-    () => visible.slice(0, effectiveSplitLimit),
-    [visible, effectiveSplitLimit],
-  );
+  const displayedSplit = useMemo(() => {
+    const base = visible.slice(0, splitLimit);
+    if (selectedSplitIndex >= splitLimit && selectedSplitIndex < visible.length) {
+      base.push(visible[selectedSplitIndex]);
+    }
+    return base;
+  }, [visible, splitLimit, selectedSplitIndex]);
 
   const [tableLimit, setTableLimit] = useState(PAGE_SIZE);
   const [prevTableFilterKey, setPrevTableFilterKey] = useState(tableFilterKey);
@@ -1311,12 +1274,13 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
     () => (selected ? sortedVisible.findIndex((record) => record.id === selected.id) : -1),
     [sortedVisible, selected],
   );
-  const effectiveTableLimit =
-    selectedTableIndex >= tableLimit ? selectedTableIndex + 1 : tableLimit;
-  const displayedTable = useMemo(
-    () => sortedVisible.slice(0, effectiveTableLimit),
-    [sortedVisible, effectiveTableLimit],
-  );
+  const displayedTable = useMemo(() => {
+    const base = sortedVisible.slice(0, tableLimit);
+    if (selectedTableIndex >= tableLimit && selectedTableIndex < sortedVisible.length) {
+      base.push(sortedVisible[selectedTableIndex]);
+    }
+    return base;
+  }, [sortedVisible, tableLimit, selectedTableIndex]);
 
   const selectFromNonSplitView = useCallback(
     (record: ResearchRecord) => {
@@ -1335,6 +1299,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
     [selected?.id, inspectorDockedOpen],
   );
   const brickOrderedRecords = useMemo(() => {
+    if (viewMode !== "timeline") return [];
     const built = buildYearBrickColumns(sortedVisible, screenings, timelineColorBy, {
       locale,
       noYearLabel: t("catalogTimelineNoYear"),
@@ -1342,7 +1307,8 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
       shortCiteKeyMap,
     });
     return flattenBrickRecords(built.columns);
-  }, [sortedVisible, screenings, timelineColorBy, locale, t, shortCiteKeyMap]);
+  }, [viewMode, sortedVisible, screenings, timelineColorBy, locale, t, shortCiteKeyMap]);
+  const pendingScrollIdRef = useRef<string | null>(null);
   const stepContextRef = useRef({
     pageSuspended,
     viewMode,
@@ -1350,6 +1316,9 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
     sortedVisible,
     brickOrderedRecords,
     selectedId: selected?.id ?? null,
+    curatedById,
+    curatedWorkspaceById,
+    libraryScope,
   });
   stepContextRef.current = {
     pageSuspended,
@@ -1358,7 +1327,23 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
     sortedVisible,
     brickOrderedRecords,
     selectedId: selected?.id ?? null,
+    curatedById,
+    curatedWorkspaceById,
+    libraryScope,
   };
+  useLayoutEffect(() => {
+    const targetId = pendingScrollIdRef.current;
+    if (!targetId || selected?.id !== targetId) return;
+    pendingScrollIdRef.current = null;
+    const safeId =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(targetId)
+        : targetId;
+    const rowEl = document.querySelector(`[data-source-id="${safeId}"]`);
+    if (rowEl && typeof rowEl.scrollIntoView === "function") {
+      rowEl.scrollIntoView({ block: "nearest" });
+    }
+  }, [selected?.id, viewMode, displayedSplit.length, displayedTable.length]);
   useEffect(() => {
     const onStepLiterature = (event: Event) => {
       const detail = (event as CustomEvent<{ delta?: number; sourceId?: string }>).detail;
@@ -1367,14 +1352,8 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
       if (detail?.sourceId) {
         if (!ctx.visible.some((record) => record.id === detail.sourceId)) return;
         setSelectionMissing(false);
+        pendingScrollIdRef.current = detail.sourceId;
         setSelectedId(detail.sourceId);
-        const safeId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-          ? CSS.escape(detail.sourceId)
-          : detail.sourceId;
-        const rowEl = document.querySelector(`[data-source-id="${safeId}"]`);
-        if (rowEl && typeof rowEl.scrollIntoView === "function") {
-          rowEl.scrollIntoView({ block: "nearest" });
-        }
         return;
       }
       const delta = detail?.delta ?? 0;
@@ -1396,18 +1375,37 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
       const next = listItems[nextIdx];
       if (!next) return;
       setSelectionMissing(false);
+      pendingScrollIdRef.current = next.id;
       setSelectedId(next.id);
-      const safeId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-        ? CSS.escape(next.id)
-        : next.id;
-      const rowEl = document.querySelector(`[data-source-id="${safeId}"]`);
-      if (rowEl && typeof rowEl.scrollIntoView === "function") {
-        rowEl.scrollIntoView({ block: "nearest" });
+    };
+    const onRevealLiterature = (event: Event) => {
+      const detail = (event as CustomEvent<{ sourceId?: string }>).detail;
+      const targetId = detail?.sourceId;
+      if (!targetId) return;
+      const ctx = stepContextRef.current;
+      const targetRecord = ctx.curatedById.get(targetId) ?? ctx.curatedWorkspaceById.get(targetId);
+      if (ctx.libraryScope === "obsidian" && targetRecord?.kind === "source") {
+        onReturnToWorkspaceScope?.();
       }
+      setQuery("");
+      setSelectedCategory("");
+      setSelectedScope("");
+      setSelectedTags([]);
+      setSelectedYear("");
+      setOrganization(targetRecord?.data.archived === true ? "archived" : "all");
+      setSelectionMissing(false);
+      pendingScrollIdRef.current = targetId;
+      setSelectedId(targetId);
+      setReaderOpen(true);
+      focusRequested.current = true;
     };
     window.addEventListener("research-hub:step-literature", onStepLiterature);
-    return () => window.removeEventListener("research-hub:step-literature", onStepLiterature);
-  }, []);
+    window.addEventListener("research-hub:reveal-literature-source", onRevealLiterature);
+    return () => {
+      window.removeEventListener("research-hub:step-literature", onStepLiterature);
+      window.removeEventListener("research-hub:reveal-literature-source", onRevealLiterature);
+    };
+  }, [onReturnToWorkspaceScope]);
 
   function screeningLabelText(record: ResearchRecord): string {
     if (record.kind !== "source") return t("catalogReadOnlyItem");
@@ -1753,6 +1751,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
       {quickAddOpen && onAddSource && (
         <QuickAddSourceDrawer
           drawerId={quickAddDrawerId}
+          projectId={projectId}
           categories={categories}
           t={t}
           onAdd={onAddSource}
@@ -1837,6 +1836,9 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
               type="button"
               className="button secondary small"
               onClick={() => {
+                if (libraryScope === "obsidian") {
+                  onReturnToWorkspaceScope?.();
+                }
                 if (!visible.some((item) => item.id === draftRecord.id)) {
                   setQuery("");
                   setSelectedCategory("");
@@ -2121,20 +2123,20 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                   </tbody>
                 </table>
               </div>
-              {sortedVisible.length > displayedTable.length && (
+              {sortedVisible.length > tableLimit && (
                 <div className="catalog-window-footer">
                   <span className="catalog-window-count">
-                    {windowCopy.showingCount(displayedTable.length, sortedVisible.length)}
+                    {windowCopy.showingCount(Math.min(tableLimit, sortedVisible.length), sortedVisible.length)}
                   </span>
                   <div className="catalog-window-actions">
                     <button
                       type="button"
                       className="button secondary small"
                       onClick={() =>
-                        setTableLimit((limit) => Math.max(limit, effectiveTableLimit) + PAGE_SIZE)
+                        setTableLimit((limit) => Math.min(sortedVisible.length, limit + PAGE_SIZE))
                       }
                     >
-                      {windowCopy.showMore(Math.min(PAGE_SIZE, sortedVisible.length - displayedTable.length))}
+                      {windowCopy.showMore(Math.min(PAGE_SIZE, sortedVisible.length - Math.min(tableLimit, sortedVisible.length)))}
                     </button>
                     <button
                       type="button"
@@ -2193,7 +2195,11 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
           </div>
         )
       )}
-      {viewMode !== "split" && !inspectorDockedOpen && selected && (
+      {viewMode !== "split" &&
+        selected &&
+        (!inspectorDockedOpen ||
+          selected.kind === "library-note" ||
+          selected.data.archived === true) && (
         <section className="catalog-inline-preview" aria-label={t("catalogPreviewHint")}>
           <div className="catalog-inline-preview-head">
             <div className="catalog-inline-preview-meta">
@@ -2279,20 +2285,20 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                 </tr>
               );})}</tbody>
               </table>
-              {visible.length > displayedSplit.length && (
+              {visible.length > splitLimit && (
                 <div className="catalog-window-footer is-split">
                   <span className="catalog-window-count">
-                    {windowCopy.showingCount(displayedSplit.length, visible.length)}
+                    {windowCopy.showingCount(Math.min(splitLimit, visible.length), visible.length)}
                   </span>
                   <div className="catalog-window-actions">
                     <button
                       type="button"
                       className="button secondary small"
                       onClick={() =>
-                        setSplitLimit((limit) => Math.max(limit, effectiveSplitLimit) + PAGE_SIZE)
+                        setSplitLimit((limit) => Math.min(visible.length, limit + PAGE_SIZE))
                       }
                     >
-                      {windowCopy.showMore(Math.min(PAGE_SIZE, visible.length - displayedSplit.length))}
+                      {windowCopy.showMore(Math.min(PAGE_SIZE, visible.length - Math.min(splitLimit, visible.length)))}
                     </button>
                     <button
                       type="button"
@@ -2642,14 +2648,121 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                 </details>
                 );
               })()}
+            {projectId && selected.kind === "source" && (
+              <div className="catalog-screening catalog-link-evidence">
+                <button
+                  type="button"
+                  className="catalog-advanced-toggle"
+                  aria-expanded={linkOpen}
+                  onClick={() => setLinkOpen((open) => !open)}
+                >
+                  {t("linkFullTextTitle")}
+                </button>
+                {linkOpen && (
+                  <form
+                    className="catalog-advanced-body"
+                    onSubmit={async (event) => {
+                      event.preventDefault();
+                      if (linkBusy) return;
+                      const trimmed = linkPath.trim();
+                      if (!/\.(md|txt|pdf)$/i.test(trimmed)) {
+                        setLinkError(t("linkFullTextBadExt"));
+                        setLinkDone(false);
+                        return;
+                      }
+                      setLinkBusy(true);
+                      setLinkError(null);
+                      setLinkDone(false);
+                      try {
+                        await api(`/projects/${segment(projectId)}/artifacts`, {
+                          path: trimmed,
+                          role: "evidence",
+                          source_record_id: selected.id,
+                        });
+                        setLinkPath("");
+                        setLinkDone(true);
+                        await onEvidenceLinked?.();
+                      } catch (failure) {
+                        setLinkError(failure);
+                      } finally {
+                        setLinkBusy(false);
+                      }
+                    }}
+                  >
+                    <p className="small muted">{t("linkFullTextHelp")}</p>
+                    <div className="field">
+                      <label htmlFor={`link-ev-${detailId}-${selected.id}`}>
+                        {t("linkFullTextPath")}
+                      </label>
+                      <input
+                        id={`link-ev-${detailId}-${selected.id}`}
+                        type="text"
+                        placeholder="sources/paper.md"
+                        value={linkPath}
+                        onChange={(event) => {
+                          setLinkPath(event.target.value);
+                          setLinkError(null);
+                          setLinkDone(false);
+                        }}
+                      />
+                    </div>
+                    <div className="button-row">
+                      <button
+                        type="submit"
+                        className="button secondary small"
+                        disabled={linkBusy || !linkPath.trim()}
+                      >
+                        {linkBusy ? t("linkFullTextSaving") : t("linkFullTextAction")}
+                      </button>
+                    </div>
+                    {linkError !== null &&
+                      (typeof linkError === "string" ? (
+                        <p role="alert" className="error">{linkError}</p>
+                      ) : (
+                        <ErrorMessage error={linkError} t={t} />
+                      ))}
+                    {linkDone && (
+                      <p role="status" className="saved-note">
+                        ✓ {t("linkFullTextDone")}
+                      </p>
+                    )}
+                  </form>
+                )}
+              </div>
+            )}
             </div>}
             {!note && registeredNativeSummary(selected) && (
               <NativeSummaryReader record={rawSourceById.get(selected.id) ?? selected} scope={draftScope ? {...draftScope, active: draftScope.active && viewMode === "split" && (!compact || readerOpen)} : undefined} t={t} exportable />
             )}
-            <section>
-              <h4>{note ? t("librarySavedAbstract") : t("catalogSavedSummary")}</h4>
-              {summary ? <ReadText value={summary} /> : <p className="catalog-missing">{t(registeredNativeSummary(selected) ? "catalogNoSeparateSummary" : "catalogNoSummary")}</p>}
-            </section>
+            {(() => {
+              const absText = typeof selected.data.abstract === "string" ? selected.data.abstract.trim() : "";
+              const notesText = typeof selected.data.summary === "string" ? selected.data.summary.trim() : "";
+              if (absText && notesText && absText !== notesText) {
+                return (
+                  <>
+                    <section>
+                      <h4>{t("librarySavedAbstract")}</h4>
+                      <ReadText value={absText} />
+                    </section>
+                    <section>
+                      <h4>{t("catalogMyNotes")}</h4>
+                      <ReadText value={notesText} />
+                    </section>
+                  </>
+                );
+              }
+              const headingKey = note || (absText && !notesText)
+                ? "librarySavedAbstract"
+                : notesText
+                  ? "catalogMyNotes"
+                  : "catalogSavedSummary";
+              return (
+                <section>
+                  <h4>{t(headingKey)}</h4>
+                  {summary ? <ReadText value={summary} /> : <p className="catalog-missing">{t(registeredNativeSummary(selected) ? "catalogNoSeparateSummary" : "catalogNoSummary")}</p>}
+                </section>
+              );
+            })()}
             <SavedWorkingSummary record={rawSourceById.get(selected.id) ?? selected} t={t}/>
             {selected.kind === "source" && onCurate && !registeredDrafts.has(selected.id) && (() => {
               const sourceId = selected.id;
@@ -2803,7 +2916,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
           hidden={viewMode !== "split" || (compact && !readerOpen)}
         >
           {editorRecords.map((rec) => {
-            const rawRec = rawSourceById.get(rec.id) ?? rec;
+            const rawRec = rawSourceById.get(rec.id) ?? rawWorkspaceSourceById.get(rec.id) ?? rec;
             const isCurrent = rec.id === selected?.id;
             const editorActive = Boolean(draftScope?.active && viewMode === "split" && (!compact || readerOpen) && isCurrent);
             const editorSuspended = Boolean(
@@ -2817,6 +2930,8 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                   record={rawRec}
                   scope={draftScope ? { ...draftScope, active: editorActive } : undefined}
                   suspended={editorSuspended}
+                  observationDrafts={observationDrafts}
+                  onObservationDraftChange={handleObservationDraftChange}
                   onOpen={() => {
                     setSelectedId(rec.id);
                     handleSummarySessionChange(true, rec.id);
