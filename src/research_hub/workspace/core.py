@@ -1658,6 +1658,8 @@ class Workspace:
             sid = a.get("source_record_id")
             if isinstance(sid, str) and sid in sources_by_id:
                 _link(("source", sid), ("artifact", aid), "source_artifact")
+                if sid in archived_source_ids:
+                    _seed(("source", sid), "upstream_archived")
                 if not a.get("current"):
                     _seed(("source", sid), "evidence_artifact_stale")
             role = a.get("role")

@@ -110,6 +110,31 @@ describe("PR B Frontend Workflows", () => {
         doi: "10.1038/s41586-024-00001-1",
         locator: "https://doi.org/10.1038/s41586-024-00001-1",
       });
+      expect(parseQuickPasteInput("10.1000/abc(def)")).toEqual({
+        kind: "doi",
+        doi: "10.1000/abc(def)",
+        locator: "https://doi.org/10.1000/abc(def)",
+      });
+      expect(parseQuickPasteInput("https://doi.org/10.1000/abc(def).")).toEqual({
+        kind: "doi",
+        doi: "10.1000/abc(def)",
+        locator: "https://doi.org/10.1000/abc(def)",
+      });
+      expect(parseQuickPasteInput("(10.1000/abc).")).toEqual({
+        kind: "doi",
+        doi: "10.1000/abc",
+        locator: "https://doi.org/10.1000/abc",
+      });
+      expect(parseQuickPasteInput("https://doi.org/10.1000/abc).")).toEqual({
+        kind: "doi",
+        doi: "10.1000/abc",
+        locator: "https://doi.org/10.1000/abc",
+      });
+      expect(parseQuickPasteInput("10.1000/abc(def)).")).toEqual({
+        kind: "doi",
+        doi: "10.1000/abc(def)",
+        locator: "https://doi.org/10.1000/abc(def)",
+      });
       expect(parseQuickPasteInput("not a doi or bibtex")).toBeNull();
 
       // Non-http(s) BibTeX URL schemes are rejected; falls back to DOI or empty locator
@@ -386,6 +411,63 @@ describe("PR B Frontend Workflows", () => {
       expect(within(addForm).getByLabelText(tEn("catalogMetaVenue"))).toHaveValue("");
       expect(within(addForm).getByLabelText(tEn("librarySavedAbstract"))).toHaveValue("");
       expect(within(addForm).getByLabelText(tEn("catalogDeclareScope"))).toHaveValue("metadata");
+    });
+
+    it("keeps pasted DOI and locator when Crossref returns only non-matching results", async () => {
+      const user = userEvent.setup();
+      const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/search") && init?.method === "POST") {
+          return jsonResponse({
+            ok: true,
+            warnings: [],
+            results: [
+              {
+                source_id: "unrelated-1",
+                title: "Unrelated Paper Should Not Substitute",
+                locator: "https://doi.org/10.9999/unrelated",
+                doi: "10.9999/unrelated",
+                authors: ["Wrong, Author"],
+                year: 2021,
+                venue: "Wrong Journal",
+                abstract: "Unrelated abstract.",
+                reading_scope: "abstract-only",
+              },
+            ],
+          });
+        }
+        return jsonResponse({ ok: true });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      render(
+        <ProjectPages
+          detail={structuredClone(baseDetail)}
+          workspace={baseWorkspace}
+          page="literature"
+          locale="en"
+          t={tEn}
+          onSaved={vi.fn(async () => {})}
+          navigate={vi.fn()}
+        />,
+      );
+
+      await user.click(screen.getByText(tEn("catalogAdvanced"), { selector: "summary" }));
+      await user.click(screen.getByText(tEn("addSource"), { selector: "summary" }));
+
+      const pasteArea = screen.getByLabelText(tEn("quickPasteLabel"));
+      fireEvent.change(pasteArea, { target: { value: "10.1029/2024WR012345" } });
+      await user.click(screen.getByRole("button", { name: tEn("quickPasteApply") }));
+
+      expect(await screen.findByText(tEn("quickPasteLookupEmpty"))).toBeVisible();
+      const addForm = pasteArea.closest("form")!;
+      expect(within(addForm).getByLabelText(tEn("doi"))).toHaveValue("10.1029/2024WR012345");
+      expect(within(addForm).getByLabelText(new RegExp(`^${tEn("locator")}`))).toHaveValue(
+        "https://doi.org/10.1029/2024WR012345",
+      );
+      expect(within(addForm).getByLabelText(new RegExp(`^${tEn("title")}`))).toHaveValue("");
+      expect(within(addForm).getByLabelText(tEn("catalogMetaAuthors"))).toHaveValue("");
+      expect(within(addForm).getByLabelText(tEn("librarySavedAbstract"))).toHaveValue("");
     });
   });
 
@@ -725,6 +807,59 @@ describe("PR B Frontend Workflows", () => {
       await user.click(screen.getByRole("button", { name: tEn("importAction") }));
       await waitFor(() => expect(onSaved).toHaveBeenCalledWith(tEn("resultImported")));
       expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("keeps existing form fields and inputHash tracking untouched when JSON upload has valid prose but invalid artifacts", async () => {
+      const user = userEvent.setup();
+      const onSaved = vi.fn().mockResolvedValue(undefined);
+      const { rerender } = render(
+        <TaskCard
+          task={taskWithInputHash}
+          approvalMessage="CLI"
+          t={tEn}
+          onSaved={onSaved}
+        />,
+      );
+
+      await user.click(screen.getByText(tEn("importResult"), { selector: "summary" }));
+      const hashInput = screen.getByLabelText(new RegExp(`^${tEn("inputHash")}`));
+      const proseInput = screen.getByLabelText(new RegExp(`^${tEn("prose")}`));
+      const statusInput = screen.getByLabelText(new RegExp(`^${tEn("outputStatus")}`));
+      const artifactsInput = screen.getByLabelText(tEn("outputArtifacts"));
+
+      await user.type(proseInput, "Existing prose.");
+      await user.selectOptions(statusInput, "failed");
+      await user.type(artifactsInput, `existing/out.md | ${sha}`);
+
+      const invalidArtifactsPayload = {
+        input_hash: "e".repeat(64),
+        prose: "Should NOT overwrite prose",
+        status: "completed",
+        artifacts: [{ path: 123, sha256: "bad" }],
+      };
+      const fileInput = screen.getByLabelText(tEn("importJsonFile")) as HTMLInputElement;
+      const mixedFile = new File([JSON.stringify(invalidArtifactsPayload)], "mixed-invalid.json", {
+        type: "application/json",
+      });
+      fireEvent.change(fileInput, { target: { files: [mixedFile] } });
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(tEn("importJsonInvalid"));
+      expect(hashInput).toHaveValue(shaB);
+      expect(proseInput).toHaveValue("Existing prose.");
+      expect(statusInput).toHaveValue("failed");
+      expect(artifactsInput).toHaveValue(`existing/out.md | ${sha}`);
+
+      // Verify rejected upload did not mark inputHashEditedRef as dirty
+      const shaF = "f".repeat(64);
+      rerender(
+        <TaskCard
+          task={{ ...taskWithInputHash, input_hash: shaF }}
+          approvalMessage="CLI"
+          t={tEn}
+          onSaved={onSaved}
+        />,
+      );
+      expect(hashInput).toHaveValue(shaF);
     });
   });
 

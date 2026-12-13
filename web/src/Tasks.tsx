@@ -165,31 +165,34 @@ function ImportHostOutputForm({
         setFileError(t("importJsonInvalid"));
         return;
       }
+      let nextInputHash: string | null = null;
       if ("input_hash" in obj && obj.input_hash !== undefined && obj.input_hash !== null) {
         if (typeof obj.input_hash !== "string") {
           setFileError(t("importJsonInvalid"));
           return;
         }
-        inputHashEditedRef.current = true;
-        setInputHash(obj.input_hash.trim());
+        nextInputHash = obj.input_hash.trim();
       }
+      let nextProse: string | null = null;
       if ("prose" in obj && obj.prose !== undefined && obj.prose !== null) {
         if (typeof obj.prose !== "string") {
           setFileError(t("importJsonInvalid"));
           return;
         }
-        setProse(obj.prose);
+        nextProse = obj.prose;
       }
+      let nextStatus: "completed" | "failed" | null = null;
       if ("status" in obj && obj.status !== undefined && obj.status !== null) {
         if (obj.status !== "completed" && obj.status !== "failed") {
           setFileError(t("importJsonInvalid"));
           return;
         }
-        setStatus(obj.status);
+        nextStatus = obj.status;
       }
+      let nextArtifactsText: string | null = null;
       if ("artifacts" in obj && obj.artifacts !== undefined && obj.artifacts !== null) {
         if (typeof obj.artifacts === "string") {
-          setArtifactsText(obj.artifacts);
+          nextArtifactsText = obj.artifacts;
         } else if (Array.isArray(obj.artifacts)) {
           const lines: string[] = [];
           for (const item of obj.artifacts) {
@@ -205,11 +208,25 @@ function ImportHostOutputForm({
             const entry = item as { path: string; sha256: string };
             lines.push(`${entry.path} | ${entry.sha256}`);
           }
-          setArtifactsText(lines.join("\n"));
+          nextArtifactsText = lines.join("\n");
         } else {
           setFileError(t("importJsonInvalid"));
           return;
         }
+      }
+
+      if (nextInputHash !== null) {
+        inputHashEditedRef.current = true;
+        setInputHash(nextInputHash);
+      }
+      if (nextProse !== null) {
+        setProse(nextProse);
+      }
+      if (nextStatus !== null) {
+        setStatus(nextStatus);
+      }
+      if (nextArtifactsText !== null) {
+        setArtifactsText(nextArtifactsText);
       }
     } catch {
       setFileError(t("importJsonInvalid"));

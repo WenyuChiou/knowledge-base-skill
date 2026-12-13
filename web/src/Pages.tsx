@@ -144,13 +144,59 @@ function cleanBibtexValue(raw: string): string {
     .trim();
 }
 
+function countChar(text: string, ch: string): number {
+  let count = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === ch) count++;
+  }
+  return count;
+}
+
+function unwrapOuterPair(text: string, open: string, close: string): string {
+  if (!text.startsWith(open) || !text.endsWith(close)) return text;
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === open) depth++;
+    else if (text[i] === close) depth--;
+    if (depth === 0) {
+      return i === text.length - 1 ? text.slice(1, -1).trim() : text;
+    }
+  }
+  return text;
+}
+
 function normalizeBareDoi(raw: string): string {
-  return raw
-    .trim()
+  let doi = raw.trim().replace(/[.,;]+$/, "").trim();
+  while (
+    (doi.startsWith("(") && doi.endsWith(")")) ||
+    (doi.startsWith("[") && doi.endsWith("]"))
+  ) {
+    const next =
+      doi.startsWith("(") ? unwrapOuterPair(doi, "(", ")") : unwrapOuterPair(doi, "[", "]");
+    if (next === doi) break;
+    doi = next;
+  }
+  doi = doi
     .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "")
     .replace(/^doi:\s*/i, "")
-    .replace(/[.,;)\]]+$/, "")
     .trim();
+  while (doi) {
+    const trimmed = doi.replace(/[.,;]+$/, "").trimEnd();
+    if (trimmed !== doi) {
+      doi = trimmed;
+      continue;
+    }
+    if (doi.endsWith(")") && countChar(doi, ")") > countChar(doi, "(")) {
+      doi = doi.slice(0, -1).trimEnd();
+      continue;
+    }
+    if (doi.endsWith("]") && countChar(doi, "]") > countChar(doi, "[")) {
+      doi = doi.slice(0, -1).trimEnd();
+      continue;
+    }
+    break;
+  }
+  return doi;
 }
 
 export function parseQuickPasteInput(rawInput: string): QuickPasteResult | null {
@@ -382,10 +428,9 @@ function ManualAddSourceForm({
         limit: 5,
       });
       const normDoi = parsed.doi.toLowerCase();
-      const match =
-        value.results.find(
-          (item) => normalizeBareDoi(item.doi ?? "").toLowerCase() === normDoi,
-        ) ?? value.results[0];
+      const match = value.results.find(
+        (item) => normalizeBareDoi(item.doi ?? "").toLowerCase() === normDoi,
+      );
       if (!match) {
         setQuickPasteNote({ tone: "neutral", text: t("quickPasteLookupEmpty") });
         return;

@@ -194,6 +194,51 @@ def test_crossref_search_rich_metadata_and_limit_bounds(tmp_path: Path, monkeypa
         thread.join(timeout=5)
 
 
+def test_crossref_backend_search_requests_abstract_and_strips_jats(tmp_path: Path, monkeypatch):
+    ws = Workspace(tmp_path / "ws")
+    ws.create_project(id="p-cr-abs", title="Crossref Abstract Select")
+
+    captured_params: list[dict] = []
+
+    def _fake_http_request(method: str, url: str, *, params=None, timeout=None, headers=None):
+        assert method == "get"
+        captured_params.append(dict(params or {}))
+        return SimpleNamespace(
+            status_code=200,
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "message": {
+                    "items": [
+                        {
+                            "DOI": "10.1029/2025WR000123",
+                            "title": ["JATS Abstract Hydrological Study"],
+                            "author": [{"family": "Zhang", "given": "Li"}],
+                            "issued": {"date-parts": [[2025, 3, 1]]},
+                            "container-title": ["Water Resources Research"],
+                            "type": "journal-article",
+                            "is-referenced-by-count": 7,
+                            "abstract": "<jats:title>Abstract</jats:title><jats:p>Quantifies <jats:italic>basin</jats:italic> flood resilience.</jats:p>",
+                        }
+                    ]
+                }
+            },
+        )
+
+    monkeypatch.setattr(crossref_mod, "http_request", _fake_http_request)
+
+    res = WorkspaceService(ws.root).search("p-cr-abs", query="basin flood resilience")
+    assert res["ok"] is True
+    assert len(captured_params) == 1
+    assert "abstract" in str(captured_params[0].get("select", "")).split(",")
+    assert len(res["results"]) == 1
+    hit = res["results"][0]
+    assert hit["doi"] == "10.1029/2025wr000123"
+    assert hit["abstract"] == "AbstractQuantifies basin flood resilience." or hit["abstract"] == "Abstract Quantifies basin flood resilience."
+    assert "Quantifies basin flood resilience." in hit["abstract"]
+    assert "<jats:" not in hit["abstract"]
+    assert hit["reading_scope"] == "abstract-only"
+
+
 # ---------------------------------------------------------------------------
 # 2. Archive triggers stale_impact
 # ---------------------------------------------------------------------------
@@ -245,6 +290,48 @@ def test_archive_source_triggers_stale_impact_and_unarchive_clears(tmp_path: Pat
         items=[{"source_id": s_dep, "archived": False}, {"source_id": s_claim, "archived": False}],
     )
     assert ws.compute_stale_impact("p-arch")["has_stale"] is False
+
+
+def test_archive_source_propagates_through_evidence_artifact_to_figure(tmp_path: Path):
+    root = tmp_path / "ws"
+    ws = Workspace(root)
+    ws.create_project(id="p-arch-ev", title="Archive Evidence Propagation")
+
+    (root / "notes.md").write_text("Key basin observation.\n", encoding="utf-8")
+    (root / "fig_ev.png").write_bytes(b"PNGv1")
+
+    s_ev = ws.add_record(
+        "p-arch-ev",
+        kind="source",
+        data={"title": "Evidence Source", "locator": "https://doi.org/10.1/ev", "reading_scope": "full-text"},
+    )["id"]
+    ev_art = ws.register_artifact("p-arch-ev", path="notes.md", role="evidence", source_record_id=s_ev)["id"]
+    fig = ws.register_artifact("p-arch-ev", path="fig_ev.png", role="figure")["id"]
+    ws.add_dependency(
+        "p-arch-ev",
+        upstream_kind="artifact",
+        upstream_id=ev_art,
+        downstream_kind="figure",
+        downstream_id=fig,
+        relation="supports",
+    )
+
+    assert ws.compute_stale_impact("p-arch-ev")["has_stale"] is False
+
+    ws.add_record("p-arch-ev", kind="source_curation", data={"source_id": s_ev, "archived": True})
+    impact = ws.compute_stale_impact("p-arch-ev")
+    assert impact["has_stale"] is True
+    src_node = next(n for n in impact["stale_nodes"] if n["kind"] == "source" and n["id"] == s_ev)
+    assert src_node["direct"] is True
+    assert "upstream_archived" in src_node["triggers"]
+    assert ev_art in impact["stale_artifact_ids"]
+    assert fig in impact["stale_figure_ids"]
+    fig_node = next(n for n in impact["stale_nodes"] if n["kind"] == "figure" and n["id"] == fig)
+    assert fig_node["direct"] is False
+    assert f"supports:artifact:{ev_art}" in fig_node["triggers"]
+
+    ws.add_record("p-arch-ev", kind="source_curation", data={"source_id": s_ev, "archived": False})
+    assert ws.compute_stale_impact("p-arch-ev")["has_stale"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -343,6 +430,51 @@ def test_relink_dependency_superseded_chain_inplace_hash_cycles_and_csrf_route(t
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_crossref_backend_search_requests_abstract_and_strips_jats(tmp_path: Path, monkeypatch):
+    ws = Workspace(tmp_path / "ws")
+    ws.create_project(id="p-cr-abs", title="Crossref Abstract Select")
+
+    captured_params: list[dict] = []
+
+    def _fake_http_request(method: str, url: str, *, params=None, timeout=None, headers=None):
+        assert method == "get"
+        captured_params.append(dict(params or {}))
+        return SimpleNamespace(
+            status_code=200,
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "message": {
+                    "items": [
+                        {
+                            "DOI": "10.1029/2025WR000123",
+                            "title": ["JATS Abstract Hydrological Study"],
+                            "author": [{"family": "Zhang", "given": "Li"}],
+                            "issued": {"date-parts": [[2025, 3, 1]]},
+                            "container-title": ["Water Resources Research"],
+                            "type": "journal-article",
+                            "is-referenced-by-count": 7,
+                            "abstract": "<jats:title>Abstract</jats:title><jats:p>Quantifies <jats:italic>basin</jats:italic> flood resilience.</jats:p>",
+                        }
+                    ]
+                }
+            },
+        )
+
+    monkeypatch.setattr(crossref_mod, "http_request", _fake_http_request)
+
+    res = WorkspaceService(ws.root).search("p-cr-abs", query="basin flood resilience")
+    assert res["ok"] is True
+    assert len(captured_params) == 1
+    assert "abstract" in str(captured_params[0].get("select", "")).split(",")
+    assert len(res["results"]) == 1
+    hit = res["results"][0]
+    assert hit["doi"] == "10.1029/2025wr000123"
+    assert hit["abstract"] == "AbstractQuantifies basin flood resilience." or hit["abstract"] == "Abstract Quantifies basin flood resilience."
+    assert "Quantifies basin flood resilience." in hit["abstract"]
+    assert "<jats:" not in hit["abstract"]
+    assert hit["reading_scope"] == "abstract-only"
 
     # Cycle in superseded_by chain fails closed with conflict
     with ws.db(write=True) as db:
@@ -710,6 +842,51 @@ def test_task_skill_routing_input_hash_and_delivery_zip_preview(tmp_path: Path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_crossref_backend_search_requests_abstract_and_strips_jats(tmp_path: Path, monkeypatch):
+    ws = Workspace(tmp_path / "ws")
+    ws.create_project(id="p-cr-abs", title="Crossref Abstract Select")
+
+    captured_params: list[dict] = []
+
+    def _fake_http_request(method: str, url: str, *, params=None, timeout=None, headers=None):
+        assert method == "get"
+        captured_params.append(dict(params or {}))
+        return SimpleNamespace(
+            status_code=200,
+            raise_for_status=lambda: None,
+            json=lambda: {
+                "message": {
+                    "items": [
+                        {
+                            "DOI": "10.1029/2025WR000123",
+                            "title": ["JATS Abstract Hydrological Study"],
+                            "author": [{"family": "Zhang", "given": "Li"}],
+                            "issued": {"date-parts": [[2025, 3, 1]]},
+                            "container-title": ["Water Resources Research"],
+                            "type": "journal-article",
+                            "is-referenced-by-count": 7,
+                            "abstract": "<jats:title>Abstract</jats:title><jats:p>Quantifies <jats:italic>basin</jats:italic> flood resilience.</jats:p>",
+                        }
+                    ]
+                }
+            },
+        )
+
+    monkeypatch.setattr(crossref_mod, "http_request", _fake_http_request)
+
+    res = WorkspaceService(ws.root).search("p-cr-abs", query="basin flood resilience")
+    assert res["ok"] is True
+    assert len(captured_params) == 1
+    assert "abstract" in str(captured_params[0].get("select", "")).split(",")
+    assert len(res["results"]) == 1
+    hit = res["results"][0]
+    assert hit["doi"] == "10.1029/2025wr000123"
+    assert hit["abstract"] == "AbstractQuantifies basin flood resilience." or hit["abstract"] == "Abstract Quantifies basin flood resilience."
+    assert "Quantifies basin flood resilience." in hit["abstract"]
+    assert "<jats:" not in hit["abstract"]
+    assert hit["reading_scope"] == "abstract-only"
 
     # Cap at 200 entries while reporting full total_entries
     big_zip = tmp_path / "big.zip"
