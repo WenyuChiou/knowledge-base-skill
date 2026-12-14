@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "status": "workspace-preview",
+  "status": "v1.11.0",
   "audience": "researchers",
   "message": "Research Hub connects research material to versioned writing proposals and human-reviewed handoffs while preserving external editors.",
   "style": "Existing research-hub cover: off-white, navy outlines, teal arrows, orange human gates, restrained flat editorial icons",
@@ -22,15 +22,15 @@
     "feedback_label_zh-TW": "修訂",
     "band_en":"One local project · traceable inputs · persistent tasks · human decisions",
     "band_zh-TW":"一個本機專案 · 可追溯輸入 · 持久任務 · 人工決策",
-    "footer_en":"Keep Word, LaTeX or Markdown as your editing source. Workspace preview.",
-    "footer_zh-TW":"保留 Word、LaTeX 或 Markdown 作為正式編輯來源。工作台預覽版。"
+    "footer_en":"Keep Word, LaTeX or Markdown as your editing source. Local-first governed workstation.",
+    "footer_zh-TW":"保留 Word、LaTeX 或 Markdown 作為正式編輯來源。本機優先的研究治理工作台。"
   },
   "technical": {
     "en_title": "Research Hub workspace: interfaces, state and trust boundaries",
     "zh-TW_title": "Research Hub 工作台：介面、狀態與信任邊界",
     "nodes": [
       {"id":"client","en":"Researcher / AI host","zh-TW":"研究者 / AI 主機"},
-      {"id":"entry","en":"CLI / MCP / REST / React UI","zh-TW":"CLI / MCP / REST / React UI"},
+      {"id":"entry","en":"CLI / MCP / WebMCP / REST / React UI","zh-TW":"CLI / MCP / WebMCP / REST / React UI"},
       {"id":"service","en":"Shared workspace services","zh-TW":"共用工作台服務"},
       {"id":"state","en":"SQLite ledger + state references","zh-TW":"SQLite 帳本與狀態參照"},
       {"id":"executor","en":"Codex prose / portable handoff","zh-TW":"Codex 文字提案 / 可攜交接"},

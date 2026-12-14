@@ -2,32 +2,38 @@
   <title id="title">Two ways to begin</title>
   <desc id="description">Choose native research without Hub, or install Hub for saved sources and proposals. Task handoff is optional. People review evidence. Saving is not reading or approval; nothing is automatically published.</desc>
   <rect width="900" height="270" rx="12" fill="#ffffff" stroke="#64748b"/>
-  <g font-family="sans-serif" fill="#172b4d">
+  <g font-family="sans-serif" fill="#0b2742">
     <text id="heading" x="20" y="34" font-size="20" font-weight="700">Choose your starting path</text>
-    <text id="subheading" x="20" y="57" font-size="15" font-weight="400">Start directly in your AI host (zero install), launch the Hub workstation, or pair both.</text>
+    <text id="subheading" x="20" y="57" font-size="15" font-weight="400">Start directly in your AI host (0 install), launch Hub v1.11 workstation, or pair both.</text>
     <g id="host">
       <rect x="18" y="74" width="276" height="178" rx="10" fill="#eff6ff" stroke="#1d4ed8"/>
-      <text id="host-title" x="32" y="103" font-size="17" font-weight="700">A · Your AI host (0 install)</text>
-      <text id="host-1" x="32" y="135" font-size="15" font-weight="400">1. Load portable skill in host</text>
-      <text id="host-2" x="32" y="164" font-size="15" font-weight="400">2. Ask query to find sources</text>
-      <text id="host-3" x="32" y="193" font-size="15" font-weight="400">3. Inspect links &amp; read limits</text>
-      <text id="host-4" x="32" y="232" font-size="15" font-weight="700">No Hub or accounts required</text>
+      <rect x="28" y="82" width="256" height="32" rx="6" fill="#dbeafe" stroke="#1d4ed8"/>
+      <text id="host-title" x="40" y="103" font-size="16" font-weight="700">A · Your AI host (0 install)</text>
+      <text id="host-1" x="34" y="142" font-size="15" font-weight="400">1. Load portable skill in host</text>
+      <text id="host-2" x="34" y="169" font-size="15" font-weight="400">2. Ask query to find sources</text>
+      <text id="host-3" x="34" y="196" font-size="15" font-weight="400">3. Inspect links &amp; read limits</text>
+      <rect x="28" y="212" width="256" height="30" rx="6" fill="#dbeafe" stroke="#1d4ed8"/>
+      <text id="host-4" x="40" y="232" font-size="15" font-weight="700">No Hub or accounts required</text>
     </g>
     <g id="hub">
       <rect x="312" y="74" width="276" height="178" rx="10" fill="#f0fdfa" stroke="#0f766e"/>
-      <text id="hub-title" x="326" y="103" font-size="17" font-weight="700">B · Hub workstation (UI)</text>
-      <text id="hub-1" x="326" y="135" font-size="15" font-weight="400">1. Run: research-hub open --demo</text>
-      <text id="hub-2" x="326" y="164" font-size="15" font-weight="400">2. Use Reader, Matrix &amp; Radar</text>
-      <text id="hub-3" x="326" y="193" font-size="15" font-weight="400">3. Cite or sync external tools</text>
-      <text id="hub-4" x="326" y="232" font-size="15" font-weight="700">Local SQLite · offline-ready</text>
+      <rect x="322" y="82" width="256" height="32" rx="6" fill="#ccfbf1" stroke="#0f766e"/>
+      <text id="hub-title" x="334" y="103" font-size="16" font-weight="700">B · Hub workstation (v1.11)</text>
+      <text id="hub-1" x="328" y="142" font-size="15" font-weight="400">1. Run: research-hub open --demo</text>
+      <text id="hub-2" x="328" y="169" font-size="15" font-weight="400">2. Use Reader, Matrix &amp; Radar</text>
+      <text id="hub-3" x="328" y="196" font-size="15" font-weight="400">3. Cite or sync external tools</text>
+      <rect x="322" y="212" width="256" height="30" rx="6" fill="#ccfbf1" stroke="#0f766e"/>
+      <text id="hub-4" x="334" y="232" font-size="15" font-weight="700">Local SQLite · offline-ready</text>
     </g>
     <g id="review">
-      <rect x="606" y="74" width="276" height="178" rx="10" fill="#f8fafc" stroke="#64748b"/>
-      <text id="review-title" x="620" y="103" font-size="17" font-weight="700">You review and decide</text>
-      <text id="review-1" x="620" y="135" font-size="15" font-weight="400">Check Full-text vs Abstract scope</text>
-      <text id="review-2" x="620" y="164" font-size="15" font-weight="400">Saving != reading or approval</text>
-      <text id="review-3" x="620" y="193" font-size="15" font-weight="400">Confirm AI edits before writes</text>
-      <text id="review-4" x="620" y="232" font-size="15" font-weight="700">Zero automatic publication</text>
+      <rect x="606" y="74" width="276" height="178" rx="10" fill="#f8fafc" stroke="#475569"/>
+      <rect x="616" y="82" width="256" height="32" rx="6" fill="#fef3c7" stroke="#475569"/>
+      <text id="review-title" x="628" y="103" font-size="16" font-weight="700">You review and decide</text>
+      <text id="review-1" x="622" y="142" font-size="15" font-weight="400">1. Check Full-text vs Abstract scope</text>
+      <text id="review-2" x="622" y="169" font-size="15" font-weight="400">2. Saving != reading or approval</text>
+      <text id="review-3" x="622" y="196" font-size="15" font-weight="400">3. Confirm AI edits before writes</text>
+      <rect x="616" y="212" width="256" height="30" rx="6" fill="#fef3c7" stroke="#475569"/>
+      <text id="review-4" x="628" y="232" font-size="15" font-weight="700">Zero automatic publication</text>
     </g>
   </g>
 </svg>

@@ -2,32 +2,38 @@
   <title id="title">兩種開始方式</title>
   <desc id="description">可在 AI 主機中研究，不必安裝 Hub；或安裝 Hub，檢視已保存來源與提案。任務交接是選用步驟，由人檢視證據。保存不等於閱讀或核准，也不會自動發布。</desc>
   <rect width="900" height="270" rx="12" fill="#ffffff" stroke="#64748b"/>
-  <g font-family="sans-serif" fill="#172b4d">
+  <g font-family="sans-serif" fill="#0b2742">
     <text id="heading" x="20" y="34" font-size="20" font-weight="700">選擇你的起點</text>
-    <text id="subheading" x="20" y="57" font-size="15" font-weight="400">可直接在 AI 主機零安裝開始、啟動本機 Hub 工作台，或兩者搭配使用。</text>
+    <text id="subheading" x="20" y="57" font-size="15" font-weight="400">直接在 AI 主機零安裝開始、啟動本機 Hub 工作台，或兩者搭配使用。</text>
     <g id="host">
       <rect x="18" y="74" width="276" height="178" rx="10" fill="#eff6ff" stroke="#1d4ed8"/>
-      <text id="host-title" x="32" y="103" font-size="17" font-weight="700">A · AI 主機開始（零安裝）</text>
-      <text id="host-1" x="32" y="135" font-size="15" font-weight="400">1. 在主機載入可攜式技能</text>
-      <text id="host-2" x="32" y="164" font-size="15" font-weight="400">2. 直接提問檢索相關文獻</text>
-      <text id="host-3" x="32" y="193" font-size="15" font-weight="400">3. 檢視來源連結與讀取範圍</text>
-      <text id="host-4" x="32" y="232" font-size="15" font-weight="700">免裝 Hub · 免外部帳號</text>
+      <rect x="28" y="82" width="256" height="32" rx="6" fill="#dbeafe" stroke="#1d4ed8"/>
+      <text id="host-title" x="40" y="103" font-size="16" font-weight="700">A · AI 主機開始（零安裝）</text>
+      <text id="host-1" x="34" y="142" font-size="15" font-weight="400">1. 在主機載入可攜式技能</text>
+      <text id="host-2" x="34" y="169" font-size="15" font-weight="400">2. 直接提問檢索相關文獻</text>
+      <text id="host-3" x="34" y="196" font-size="15" font-weight="400">3. 檢視連結與實讀範圍</text>
+      <rect x="28" y="212" width="256" height="30" rx="6" fill="#dbeafe" stroke="#1d4ed8"/>
+      <text id="host-4" x="40" y="232" font-size="15" font-weight="700">免裝 Hub · 免外部帳號</text>
     </g>
     <g id="hub">
       <rect x="312" y="74" width="276" height="178" rx="10" fill="#f0fdfa" stroke="#0f766e"/>
-      <text id="hub-title" x="326" y="103" font-size="17" font-weight="700">B · Hub 工作台（視覺介面）</text>
-      <text id="hub-1" x="326" y="135" font-size="15" font-weight="400">1. 執行 open --demo 啟動</text>
-      <text id="hub-2" x="326" y="164" font-size="15" font-weight="400">2. 切換閱讀、矩陣與雷達</text>
-      <text id="hub-3" x="326" y="193" font-size="15" font-weight="400">3. 一鍵引文或三端同步匯出</text>
-      <text id="hub-4" x="326" y="232" font-size="15" font-weight="700">本機 SQLite · 離線可用</text>
+      <rect x="322" y="82" width="256" height="32" rx="6" fill="#ccfbf1" stroke="#0f766e"/>
+      <text id="hub-title" x="334" y="103" font-size="16" font-weight="700">B · Hub 工作台（v1.11）</text>
+      <text id="hub-1" x="328" y="142" font-size="15" font-weight="400">1. 執行 open --demo 啟動</text>
+      <text id="hub-2" x="328" y="169" font-size="15" font-weight="400">2. 使用閱讀器、矩陣與雷達</text>
+      <text id="hub-3" x="328" y="196" font-size="15" font-weight="400">3. 一鍵引文或三端同步匯出</text>
+      <rect x="322" y="212" width="256" height="30" rx="6" fill="#ccfbf1" stroke="#0f766e"/>
+      <text id="hub-4" x="334" y="232" font-size="15" font-weight="700">本機 SQLite · 離線可用</text>
     </g>
     <g id="review">
-      <rect x="606" y="74" width="276" height="178" rx="10" fill="#f8fafc" stroke="#64748b"/>
-      <text id="review-title" x="620" y="103" font-size="17" font-weight="700">人類把關 · 由你決定</text>
-      <text id="review-1" x="620" y="135" font-size="15" font-weight="400">1. 核對全文或僅摘要範圍</text>
-      <text id="review-2" x="620" y="164" font-size="15" font-weight="400">2. 保存不等於已讀或核准</text>
-      <text id="review-3" x="620" y="193" font-size="15" font-weight="400">3. 每筆 AI 修改須人工確認</text>
-      <text id="review-4" x="620" y="232" font-size="15" font-weight="700">絕不自動對外發布</text>
+      <rect x="606" y="74" width="276" height="178" rx="10" fill="#f8fafc" stroke="#475569"/>
+      <rect x="616" y="82" width="256" height="32" rx="6" fill="#fef3c7" stroke="#475569"/>
+      <text id="review-title" x="628" y="103" font-size="16" font-weight="700">人類把關 · 由你決定</text>
+      <text id="review-1" x="622" y="142" font-size="15" font-weight="400">1. 核對全文或僅摘要範圍</text>
+      <text id="review-2" x="622" y="169" font-size="15" font-weight="400">2. 保存不等於已讀或核准</text>
+      <text id="review-3" x="622" y="196" font-size="15" font-weight="400">3. AI 修改均須人工確認</text>
+      <rect x="616" y="212" width="256" height="30" rx="6" fill="#fef3c7" stroke="#475569"/>
+      <text id="review-4" x="628" y="232" font-size="15" font-weight="700">絕不自動對外發布</text>
     </g>
   </g>
 </svg>
