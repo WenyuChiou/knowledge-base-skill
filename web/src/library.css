@@ -1004,9 +1004,13 @@
   .integration-status > div, .integration-draft-preview > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
 .catalog-advanced { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
-.catalog-advanced > summary { font-size: var(--text-control); font-weight: 600; color: var(--muted); margin-bottom: 10px; }
+.catalog-advanced > summary,
+.catalog-advanced-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: transparent; cursor: pointer; font-size: var(--text-control); font-weight: 600; color: var(--muted); margin-bottom: 10px; }
+.catalog-advanced-toggle::before { content: "▸"; font-size: 11px; transition: transform 120ms ease; }
+.catalog-advanced-toggle[aria-expanded="true"]::before { content: "▾"; }
 .catalog-advanced[open] { display: block; }
-.catalog-advanced[open] > * + * { margin-top: 14px; }
+.catalog-advanced[open] > * + *,
+.catalog-advanced-body > * + * { margin-top: 14px; }
 @media (min-width: 761px) and (max-height: 800px) {
   .sidebar { padding: 10px 10px 8px; }
   .brand { margin-bottom: 8px; }

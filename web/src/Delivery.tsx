@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { HumanApproveNotice } from "./HumanApproveNotice";
 import {
   ApiError,
   api,
@@ -72,6 +73,7 @@ export interface DeliveryPanelProps {
   projectId: string;
   tasks: Task[];
   actions: DeliveryAction[];
+  workspaceRoot?: string;
   t: Translate;
   onSaved: (message: string) => Promise<void>;
 }
@@ -79,6 +81,7 @@ export function DeliveryPanel({
   projectId,
   tasks,
   actions,
+  workspaceRoot,
   t,
   onSaved,
 }: DeliveryPanelProps) {
@@ -146,6 +149,7 @@ export function DeliveryPanel({
             key={action.id}
             projectId={projectId}
             action={action}
+            workspaceRoot={workspaceRoot}
             t={t}
             onSaved={onSaved}
           />
@@ -165,22 +169,26 @@ function formatEntryBytes(size: number): string {
 export interface DeliveryCardProps {
   projectId?: string;
   action: DeliveryAction;
+  workspaceRoot?: string;
   t: Translate;
   onSaved: (message: string) => Promise<void>;
 }
 export function DeliveryCard({
   projectId,
   action,
+  workspaceRoot,
   t,
   onSaved,
 }: DeliveryCardProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [zipDetailsOpen, setZipDetailsOpen] = useState(false);
   const [previewState, setPreviewState] = useState<{
     status: "idle" | "loading" | "ready" | "error";
     entries?: DeliveryPreviewEntry[];
     totalEntries?: number;
   }>({ status: "idle" });
+  const previewReqSeqRef = useRef(0);
   const humanEnabled = Boolean(metaToken("research-hub-human-token"));
   const resolvedProjectId =
     projectId ??
@@ -195,16 +203,19 @@ export function DeliveryCard({
       : undefined);
 
   useEffect(() => {
+    previewReqSeqRef.current += 1;
     setPreviewState({ status: "idle" });
   }, [action.id, action.receipt?.sha256, resolvedProjectId]);
 
-  async function loadZipPreview() {
-    if (!resolvedProjectId || previewState.status === "loading") return;
+  async function loadZipPreview(force = false) {
+    if (!resolvedProjectId || (!force && previewState.status === "loading")) return;
+    const seq = ++previewReqSeqRef.current;
     setPreviewState({ status: "loading" });
     try {
       const res = await api<DeliveryPreviewResponse>(
         `/projects/${segment(resolvedProjectId)}/actions/${segment(action.id)}/preview`,
       );
+      if (previewReqSeqRef.current !== seq) return;
       setPreviewState({
         status: "ready",
         entries: Array.isArray(res?.entries) ? res.entries : [],
@@ -212,10 +223,11 @@ export function DeliveryCard({
           typeof res?.total_entries === "number" ? res.total_entries : undefined,
       });
     } catch {
+      if (previewReqSeqRef.current !== seq) return;
       setPreviewState({ status: "error" });
     }
   }
-  async function operate(operation: "execute" | "reconcile") {
+  async function operate(operation: "execute" | "reconcile"): Promise<boolean> {
     setBusy(true);
     setError(null);
     try {
@@ -227,10 +239,18 @@ export function DeliveryCard({
             : "deliveryReconciled",
         ),
       );
+      return true;
     } catch (failure) {
       setError(failure);
+      return false;
     } finally {
       setBusy(false);
+    }
+  }
+  async function reverifyDiskZip() {
+    const ok = await operate("reconcile");
+    if (ok && (zipDetailsOpen || previewState.status !== "idle")) {
+      void loadZipPreview(true);
     }
   }
   async function recover(resolution: "inspect" | "retry" | "abandon") {
@@ -339,7 +359,7 @@ export function DeliveryCard({
             />
           ) : (
             <>
-              <p>{t("approvalUnavailable")}</p>
+              <HumanApproveNotice workspaceRoot={workspaceRoot} className="" t={t} />
               <pre className="cli-instruction">{`research-hub action decide ${action.id} --root <workspace> --outcome accept --actor <name> --rationale <reason>`}</pre>
               <button className="button secondary" disabled>
                 {t("recordDecision")}
@@ -411,7 +431,18 @@ export function DeliveryCard({
       )}
       {action.receipt && (
         <section className="delivery-receipt">
-          <h4>{t("deliveryReceipt")}</h4>
+          <div className="record-title">
+            <h4>{t("deliveryReceipt")}</h4>
+            <span className="badge neutral">{t("deliveryReceiptSnapshotBadge")}</span>
+            <button
+              type="button"
+              className="button secondary small"
+              disabled={busy || previewState.status === "loading"}
+              onClick={() => void reverifyDiskZip()}
+            >
+              {busy ? t("deliveryReverifyingZip") : t("deliveryReverifyZip")}
+            </button>
+          </div>
           <p className="muted small">{t("localReceiptNote")}</p>
           <dl className="metadata">
             <dt>{t("filePath")}</dt>
@@ -428,8 +459,10 @@ export function DeliveryCard({
           <details
             className="inspect"
             onToggle={(event) => {
+              const isOpen = event.currentTarget.open;
+              setZipDetailsOpen(isOpen);
               if (
-                event.currentTarget.open &&
+                isOpen &&
                 !Array.isArray(action.receipt?.entries) &&
                 previewState.status === "idle" &&
                 resolvedProjectId
@@ -440,17 +473,18 @@ export function DeliveryCard({
           >
             <summary>{t("deliveryZipContents")}</summary>
             {(() => {
-              const entries = Array.isArray(action.receipt.entries)
-                ? action.receipt.entries
-                : previewState.status === "ready"
+              const entries =
+                previewState.status === "ready"
                   ? (previewState.entries ?? [])
-                  : null;
+                  : Array.isArray(action.receipt.entries)
+                    ? action.receipt.entries
+                    : null;
               const totalEntries =
-                typeof action.receipt.total_entries === "number"
-                  ? action.receipt.total_entries
-                  : previewState.status === "ready" &&
-                      typeof previewState.totalEntries === "number"
-                    ? previewState.totalEntries
+                previewState.status === "ready" &&
+                typeof previewState.totalEntries === "number"
+                  ? previewState.totalEntries
+                  : typeof action.receipt.total_entries === "number"
+                    ? action.receipt.total_entries
                     : undefined;
               if (entries !== null) {
                 if (!entries.length) {
@@ -582,6 +616,7 @@ function groupReadinessChecks(
 export interface SubmissionReadinessPanelProps {
   projectId: string;
   projectRevision?: string | number;
+  workspaceRoot?: string;
   t: Translate;
   onSaved?: (message: string) => Promise<void>;
 }
@@ -590,6 +625,7 @@ export interface SubmissionReadinessPanelProps {
 export function SubmissionReadinessPanel({
   projectId,
   projectRevision,
+  workspaceRoot,
   t,
   onSaved,
 }: SubmissionReadinessPanelProps) {
@@ -602,24 +638,52 @@ export function SubmissionReadinessPanel({
   );
   const [error, setError] = useState<unknown>(null);
 
+  const mountedRef = useRef(true);
+  const readinessReqSeqRef = useRef(0);
+  const contextRef = useRef({ projectId, projectRevision });
+  contextRef.current = { projectId, projectRevision };
+
   const humanEnabled = Boolean(metaToken("research-hub-human-token"));
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    readinessReqSeqRef.current += 1;
     setReadiness(null);
     setWaiverDraftCheckId(null);
     setError(null);
+    setLoading(false);
+    setMutatingId(null);
   }, [projectId, projectRevision]);
 
   async function loadReadiness() {
+    const seq = ++readinessReqSeqRef.current;
+    const reqProject = projectId;
+    const reqRevision = projectRevision;
+    const isCurrent = () =>
+      mountedRef.current &&
+      readinessReqSeqRef.current === seq &&
+      contextRef.current.projectId === reqProject &&
+      contextRef.current.projectRevision === reqRevision;
+
     setLoading(true);
     setError(null);
     try {
-      const result = await fetchSubmissionReadiness(projectId);
+      const result = await fetchSubmissionReadiness(reqProject);
+      if (!isCurrent()) return;
       setReadiness(result);
     } catch (failure) {
+      if (!isCurrent()) return;
       setError(failure);
     } finally {
-      setLoading(false);
+      if (isCurrent()) {
+        setLoading(false);
+      }
     }
   }
 
@@ -629,10 +693,19 @@ export function SubmissionReadinessPanel({
     actor?: string,
     rationale?: string,
   ) {
+    const seq = ++readinessReqSeqRef.current;
+    const reqProject = projectId;
+    const reqRevision = projectRevision;
+    const isCurrent = () =>
+      mountedRef.current &&
+      readinessReqSeqRef.current === seq &&
+      contextRef.current.projectId === reqProject &&
+      contextRef.current.projectRevision === reqRevision;
+
     setMutatingId(checkId);
     setError(null);
     try {
-      const result = await mutateSubmissionWaiver(projectId, {
+      const result = await mutateSubmissionWaiver(reqProject, {
         action,
         check_id: checkId,
         ...(action === "record" && readiness?.snapshot_fingerprint
@@ -641,20 +714,26 @@ export function SubmissionReadinessPanel({
         ...(actor ? { actor } : {}),
         ...(rationale ? { rationale } : {}),
       });
+      if (!isCurrent()) return;
       if (result.readiness) {
         setReadiness(result.readiness);
       } else {
-        const refreshed = await fetchSubmissionReadiness(projectId);
+        const refreshed = await fetchSubmissionReadiness(reqProject);
+        if (!isCurrent()) return;
         setReadiness(refreshed);
       }
+      if (!isCurrent()) return;
       if (action === "record") setWaiverDraftCheckId(null);
       await onSaved?.(
         t(action === "record" ? "waiverRecorded" : "waiverRemoved"),
       );
     } catch (failure) {
+      if (!isCurrent()) return;
       setError(failure);
     } finally {
-      setMutatingId(null);
+      if (isCurrent()) {
+        setMutatingId(null);
+      }
     }
   }
 
@@ -697,9 +776,12 @@ export function SubmissionReadinessPanel({
           </button>
         </div>
         {!humanEnabled && (
-          <p className="small muted readiness-human-note">
-            {t("waiverHumanUnavailable")}
-          </p>
+          <HumanApproveNotice
+            workspaceRoot={workspaceRoot}
+            messageKey="waiverHumanUnavailable"
+            className="small muted readiness-human-note"
+            t={t}
+          />
         )}
         {error !== null && (
           <>

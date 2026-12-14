@@ -209,6 +209,9 @@ it("explains the Crossref request and project record next to the search field", 
   window.history.replaceState({}, "", "#literature");
   serve();
   render(<App />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: translator("en")("catalogAdvanced") }),
+  );
   const field = await screen.findByRole("textbox", { name: "Search question or keywords" });
   expect(field).toHaveAccessibleDescription(translator("en")("searchPrivacy"));
   expect(translator("zh-TW")("searchPrivacy")).toContain("Crossref");

@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { buildObsidianUri } from "./citations";
 import { LiteratureLibrary, applySourceCurations, type CurationStateMap, type QuickAddSourceInput, type ScopeTone, type SourceCurationInput } from "./LiteratureLibrary";
+import type { ObservationDraftEntry, ObservationDraftMap } from "./WorkingSummaryEditor";
 import { identityMatches } from "./libraryIdentity";
 import type { Translate } from "./i18n";
 import type {
@@ -50,11 +51,13 @@ export function LibraryCollection(props: {
   pageSuspended?: boolean;
   categoryHost?: HTMLElement | null;
   onWorkingSummarySaved?: () => Promise<void>;
+  onEvidenceLinked?: () => Promise<void>;
   workspace?: Workspace | null;
   liveIntegrations?: IntegrationLiveState;
   requestedView?: { mode: "split" | "table" | "matrix" | "timeline"; category?: string; year?: string; scope?: ScopeTone; organization?: "all" | "included" | "excluded" | "unscreened"; sourceId?: string; archived?: boolean; nonce: number };
   inspectorDockedOpen?: boolean;
   onSelectedSourceChange?: (sourceId: string | null) => void;
+  onVisibleSourcesChange?: (visibleIds: string[]) => void;
   onLiteratureViewModeChange?: (mode: "split" | "table" | "matrix" | "timeline") => void;
   requestedLiteratureView?: { view: "split" | "table" | "matrix" | "timeline"; nonce: number } | null;
 }) {
@@ -63,6 +66,20 @@ export function LibraryCollection(props: {
   const [scope, setScope] = useState("workspace");
   const [pendingView, setPendingView] = useState(props.requestedView);
   const [curationState, setCurationState] = useState<CurationStateMap>({});
+  const [observationDrafts, setObservationDrafts] = useState<ObservationDraftMap>({});
+  const handleObservationDraftChange = useCallback(
+    (key: string, entry: ObservationDraftEntry | null) => {
+      setObservationDrafts((prev) => {
+        if (entry === null) {
+          if (!Object.hasOwn(prev, key)) return prev;
+          const { [key]: _, ...rest } = prev;
+          return rest;
+        }
+        return { ...prev, [key]: entry };
+      });
+    },
+    [],
+  );
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const pending = useRef<AbortController | null>(null);
@@ -152,8 +169,13 @@ export function LibraryCollection(props: {
       {...props}
       curationState={curationState}
       onCurationStateChange={setCurationState}
+      observationDrafts={observationDrafts}
+      onObservationDraftChange={handleObservationDraftChange}
+      workspaceSources={props.sources}
+      onReturnToWorkspaceScope={() => setScope("workspace")}
       libraryScope={scope}
       requestedView={scope !== "obsidian" ? pendingView : undefined}
+      onVisibleSourcesChange={props.onVisibleSourcesChange}
       sources={visible}
       snapshotVaultLabel={snapshot?.vault_label ?? null}
       matches={matches}

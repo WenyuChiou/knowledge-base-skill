@@ -948,7 +948,7 @@ describe("master literature table, category summary, and clean status tooltips",
         onPrepare={vi.fn()}
       />,
     );
-    expect(screen.queryByText("Original abstract from import.")).toBeNull();
+    expect(screen.getAllByText("Original abstract from import.").length).toBeGreaterThan(0);
     expect(screen.queryByText(/Nature Methods/)).toBeNull();
     expect(within(form).getByLabelText(t("catalogCategory"))).toHaveValue("");
     expect(screen.getAllByText(t("catalogUnclassified")).length).toBeGreaterThan(0);

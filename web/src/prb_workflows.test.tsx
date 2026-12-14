@@ -218,7 +218,7 @@ describe("PR B Frontend Workflows", () => {
       );
       rerenderFn = rerender;
 
-      await user.click(screen.getByText(tEn("catalogAdvanced"), { selector: "summary" }));
+      await user.click(screen.getByRole("button", { name: tEn("catalogAdvanced") }));
       await user.click(screen.getByText(tEn("addSource"), { selector: "summary" }));
 
       const pasteArea = screen.getByLabelText(tEn("quickPasteLabel"));
@@ -271,7 +271,7 @@ describe("PR B Frontend Workflows", () => {
       let currentDetail = structuredClone(baseDetail);
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.endsWith("/search") && init?.method === "POST") {
+        if ((url.endsWith("/lookup-doi") || url.endsWith("/search")) && init?.method === "POST") {
           return jsonResponse({
             ok: true,
             warnings: [],
@@ -337,7 +337,7 @@ describe("PR B Frontend Workflows", () => {
       );
       rerenderFn = rerender;
 
-      await user.click(screen.getByText(tEn("catalogAdvanced"), { selector: "summary" }));
+      await user.click(screen.getByRole("button", { name: tEn("catalogAdvanced") }));
       // 1. Crossref search sends limit: 10 and preserves rich metadata on Add
       const searchInput = screen.getByRole("textbox", {
         name: new RegExp(`^${tEn("searchQuery")}`),
@@ -417,7 +417,7 @@ describe("PR B Frontend Workflows", () => {
       const user = userEvent.setup();
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.endsWith("/search") && init?.method === "POST") {
+        if ((url.endsWith("/lookup-doi") || url.endsWith("/search")) && init?.method === "POST") {
           return jsonResponse({
             ok: true,
             warnings: [],
@@ -452,7 +452,7 @@ describe("PR B Frontend Workflows", () => {
         />,
       );
 
-      await user.click(screen.getByText(tEn("catalogAdvanced"), { selector: "summary" }));
+      await user.click(screen.getByRole("button", { name: tEn("catalogAdvanced") }));
       await user.click(screen.getByText(tEn("addSource"), { selector: "summary" }));
 
       const pasteArea = screen.getByLabelText(tEn("quickPasteLabel"));
@@ -623,7 +623,7 @@ describe("PR B Frontend Workflows", () => {
         });
         expect(matPrompt.operation).toBe("synthesize");
         expect(matPrompt.skill).toBe("literature-triage-matrix");
-        expect(matPrompt.prompt).toContain("proposals/literature-matrix.md");
+        expect(matPrompt.prompt).toMatch(/proposals\/.*-literature-matrix\.md/);
       },
     );
 
@@ -716,7 +716,7 @@ describe("PR B Frontend Workflows", () => {
 
       // Valid JSON populates fields and submits cleanly
       const goodPayload = {
-        input_hash: sha,
+        input_hash: shaB,
         prose: "Uploaded matrix prose.",
         status: "failed",
         artifacts: [{ path: "proposals/literature-matrix.md", sha256: shaB }],
@@ -727,7 +727,7 @@ describe("PR B Frontend Workflows", () => {
       fireEvent.change(fileInput, { target: { files: [goodFile] } });
 
       await waitFor(() => {
-        expect(hashInput).toHaveValue(sha);
+        expect(hashInput).toHaveValue(shaB);
       });
       expect(screen.getByLabelText(new RegExp(`^${tEn("prose")}`))).toHaveValue(
         "Uploaded matrix prose.",
@@ -740,7 +740,7 @@ describe("PR B Frontend Workflows", () => {
       await user.click(screen.getByRole("button", { name: tEn("importAction") }));
       await waitFor(() => expect(onSaved).toHaveBeenCalledWith(tEn("resultImported")));
       expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
-        input_hash: sha,
+        input_hash: shaB,
         prose: "Uploaded matrix prose.",
         status: "failed",
         artifacts: [{ path: "proposals/literature-matrix.md", sha256: shaB }],
@@ -832,7 +832,7 @@ describe("PR B Frontend Workflows", () => {
       await user.type(artifactsInput, `existing/out.md | ${sha}`);
 
       const invalidArtifactsPayload = {
-        input_hash: "e".repeat(64),
+        input_hash: shaB,
         prose: "Should NOT overwrite prose",
         status: "completed",
         artifacts: [{ path: 123, sha256: "bad" }],

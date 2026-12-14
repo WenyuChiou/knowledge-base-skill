@@ -98,9 +98,9 @@ class WorkspacePage:
         expect(self.page.get_by_role("heading", name=label, level=1, exact=True)).to_be_visible()
         expect(self.page.get_by_role("heading", level=1)).to_have_text(label)
         if self.page.url.split("#", 1)[-1].split("?", 1)[0] == "literature":
-            advanced = self.page.locator("details.catalog-advanced")
-            if advanced.get_attribute("open") is None:
-                advanced.locator(":scope > summary").click()
+            advanced_toggle = self.page.locator("div.catalog-advanced > button.catalog-advanced-toggle")
+            if advanced_toggle.get_attribute("aria-expanded") != "true":
+                advanced_toggle.click()
 
     def choose(self, project):
         self.page.get_by_role("combobox", name="Choose a project").select_option(project)

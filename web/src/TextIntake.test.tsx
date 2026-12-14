@@ -133,6 +133,8 @@ function serve(lost = false) {
 }
 async function savePaste() {
   const user = userEvent.setup();
+  const adv = await screen.findByRole("button", { name: t("catalogAdvanced") });
+  if (adv.getAttribute("aria-expanded") !== "true") await user.click(adv);
   await user.click(
     await screen.findByRole("button", { name: "Add existing text" }),
   );
@@ -234,6 +236,8 @@ it("preserves file bytes and uses explicit abstract selection before any Prepare
   window.history.replaceState({}, "", "#literature");
   render(<App />);
   const user = userEvent.setup();
+  const adv = await screen.findByRole("button", { name: t("catalogAdvanced") });
+  if (adv.getAttribute("aria-expanded") !== "true") await user.click(adv);
   await user.click(await screen.findByRole("button", { name: t("intakeAdd") }));
   await user.selectOptions(screen.getByLabelText(t("intakeInput")), "file");
   await user.type(screen.getByLabelText(t("intakeTitle")), "Public file");
@@ -278,7 +282,7 @@ it("rejects invalid UTF-8 before saving and leaves source markup inert", async (
   render(<App />);
   const user = userEvent.setup();
   await user.click(
-    await screen.findByText(t("catalogAdvanced"), { selector: "summary" }),
+    await screen.findByRole("button", { name: t("catalogAdvanced") }),
   );
   await user.click(await screen.findByRole("button", { name: t("intakeAdd") }));
   await user.selectOptions(screen.getByLabelText(t("intakeInput")), "file");
@@ -326,7 +330,7 @@ it("shows unsupported capability without writes while metadata-only source entry
   window.history.replaceState({}, "", "#literature");
   render(<App />);
   await user.click(
-    await screen.findByText(t("catalogAdvanced"), { selector: "summary" }),
+    await screen.findByRole("button", { name: t("catalogAdvanced") }),
   );
   expect(
     await screen.findByRole("button", { name: t("intakeAdd") }),

@@ -17,6 +17,7 @@ import { NotebookLmAuthControls } from "./NotebookLmAuthControls";
 import { ObsidianValidationForm } from "./ObsidianValidationForm";
 import { ZoteroLibraryForm } from "./ZoteroLibraryForm";
 import { AgentConnectCard } from "./AgentConnectCard";
+import { WorkspaceHygieneCard } from "./WorkspaceHygieneCard";
 import "./settings.css";
 
 export type SettingsCategory =
@@ -1632,6 +1633,8 @@ export function IntegrationsSetup({
                         })}
                       </div>
                     </div>
+
+                    <WorkspaceHygieneCard locale={currentLocale} t={t} />
 
                     <div className="settings-cli-row">
                       <span className="muted">{copy.cliDiagnostics}</span>

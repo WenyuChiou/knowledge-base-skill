@@ -411,6 +411,27 @@ export async function recoverCsrfIfForbidden(err: unknown): Promise<boolean> {
   return false;
 }
 
+export function fetchWorkspaceHygiene(
+  signal?: AbortSignal,
+): Promise<import("./types").WorkspaceHygieneReport> {
+  return api<import("./types").WorkspaceHygieneReport>(
+    "/workspace/hygiene",
+    undefined,
+    signal,
+  );
+}
+
+export function cleanupWorkspaceHygiene(
+  body: { dry_run?: boolean; categories?: string[] } = {},
+  signal?: AbortSignal,
+): Promise<import("./types").WorkspaceHygieneCleanupResponse> {
+  return request<import("./types").WorkspaceHygieneCleanupResponse>(
+    "/workspace/hygiene/cleanup",
+    body,
+    signal,
+  );
+}
+
 export const segment = (value: string): string => encodeURIComponent(value);
 export function safeSourceUrl(locator: unknown): string | undefined {
   if (typeof locator !== "string") return;

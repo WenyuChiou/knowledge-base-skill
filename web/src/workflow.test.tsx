@@ -439,7 +439,7 @@ describe("researcher interactions", () => {
     vi.stubGlobal("fetch", fetch);
     render(<App />);
     await screen.findAllByText("Saved Paper");
-    await user.click(screen.getByText(t("catalogAdvanced"), { selector: "summary" }));
+    await user.click(screen.getByRole("button", { name: t("catalogAdvanced") }));
     const searchInput = screen.getByRole("textbox", { name: new RegExp(`^${t("searchQuery")}`) });
     await user.type(searchInput, "saved paper");
     await user.click(screen.getByRole("button", { name: t("searchAction") }));

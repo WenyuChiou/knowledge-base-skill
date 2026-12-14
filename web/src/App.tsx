@@ -216,6 +216,7 @@ export default function App() {
   const [focusedSourceId, setFocusedSourceId] = useState<string | null>(null);
   const [readerSelectedSourceId, setReaderSelectedSourceId] = useState<string | null>(null);
   const [literatureSelectionNone, setLiteratureSelectionNone] = useState(false);
+  const [visibleLiteratureIds, setVisibleLiteratureIds] = useState<string[] | null>(null);
   const [literatureViewMode, setLiteratureViewMode] = useState<"split" | "table" | "matrix" | "timeline">("split");
   const literatureViewNonceRef = useRef(0);
   const [requestedLiteratureView, setRequestedLiteratureView] = useState<{
@@ -302,7 +303,13 @@ export default function App() {
   const [notice, setNotice] = useState<{
     message: string;
     error?: boolean;
+    autoDismiss?: boolean;
   } | null>(null);
+  useEffect(() => {
+    if (!notice || notice.error || !notice.autoDismiss) return;
+    const timer = window.setTimeout(() => setNotice(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const [newProject, setNewProject] = useState(false);
   const [setupOpenRequest, setSetupOpenRequest] = useState(0);
   const [categoryHost, setCategoryHost] = useState<HTMLDivElement | null>(null);
@@ -562,7 +569,7 @@ export default function App() {
             : insertKnownTask(previous);
         });
       }
-      setNotice({ message });
+      setNotice({ message, autoDismiss: true });
       const results = await Promise.allSettled([
         shouldRefreshWorkspace ? api<Workspace>("/workspace") : Promise.resolve(null),
         savedProject
@@ -818,8 +825,24 @@ export default function App() {
     });
   }, [activeDetail, activeCuratedSources, activeScreeningRecords]);
   const inspectorDocked = inspectorOpen && Boolean(projectId) && !compact && isWideDesktop;
+  const workspacePinScope =
+    workspace?.workspace_root?.trim() ||
+    workspace?.capabilities?.prepare_reconciliation?.workspace_instance_id ||
+    workspace?.capabilities?.text_intake?.workspace_instance_id ||
+    "";
+  const pinStorageKey = projectId
+    ? workspacePinScope
+      ? `${workspacePinScope}::${projectId}`
+      : projectId
+    : "";
   const pinnedSourceIds =
-    projectId && Object.hasOwn(pinnedByProject, projectId) ? pinnedByProject[projectId] : [];
+    pinStorageKey && Object.hasOwn(pinnedByProject, pinStorageKey)
+      ? pinnedByProject[pinStorageKey]
+      : [];
+  const visibleLiteratureIdSet = useMemo(
+    () => (visibleLiteratureIds === null ? null : new Set(visibleLiteratureIds)),
+    [visibleLiteratureIds],
+  );
   const effectiveFocusedSourceId = useMemo(() => {
     if (focusedSourceId !== null) {
       return activeCuratedSources.some((r) => r.id === focusedSourceId) ? focusedSourceId : null;
@@ -829,16 +852,46 @@ export default function App() {
     }
     return activeCuratedSources[0]?.id ?? null;
   }, [page, literatureSelectionNone, focusedSourceId, activeCuratedSources]);
+  const isFocusedHiddenInReader =
+    page === "literature" &&
+    visibleLiteratureIdSet !== null &&
+    effectiveFocusedSourceId !== null &&
+    !visibleLiteratureIdSet.has(effectiveFocusedSourceId);
+  useEffect(() => {
+    setVisibleLiteratureIds(null);
+  }, [projectId]);
   const handleSelectedSourceChange = useCallback((sourceId: string | null) => {
     setFocusedSourceId(sourceId);
     setReaderSelectedSourceId(sourceId);
     setLiteratureSelectionNone(sourceId === null);
+  }, []);
+  const handleVisibleSourcesChange = useCallback((nextIds: string[]) => {
+    setVisibleLiteratureIds((prev) =>
+      prev &&
+      prev.length === nextIds.length &&
+      prev.every((id, idx) => id === nextIds[idx])
+        ? prev
+        : nextIds,
+    );
   }, []);
   const handleSelectInspectorSource = useCallback((sourceId: string) => {
     setFocusedSourceId(sourceId);
     setLiteratureSelectionNone(false);
     window.dispatchEvent(new CustomEvent("research-hub:step-literature", { detail: { sourceId } }));
   }, []);
+  const handleRevealInspectorSource = useCallback(
+    (sourceId: string) => {
+      setFocusedSourceId(sourceId);
+      setLiteratureSelectionNone(false);
+      window.dispatchEvent(
+        new CustomEvent("research-hub:reveal-literature-source", {
+          detail: { sourceId },
+        }),
+      );
+      if (page !== "literature") navigate("literature");
+    },
+    [page],
+  );
   const prevProjectIdRef = useRef(projectId);
   useEffect(() => {
     if (prevProjectIdRef.current === projectId) return;
@@ -864,28 +917,28 @@ export default function App() {
   }, [page]);
   const handleTogglePin = useCallback(
     (sourceId: string) => {
-      if (!projectId || !sourceId) return;
+      if (!pinStorageKey || !sourceId) return;
       setPinnedByProject((prev) => {
         const next = Object.assign(Object.create(null), prev) as Record<string, string[]>;
-        const cur = Object.hasOwn(prev, projectId) ? prev[projectId] : [];
-        next[projectId] = cur.includes(sourceId)
+        const cur = Object.hasOwn(prev, pinStorageKey) ? prev[pinStorageKey] : [];
+        next[pinStorageKey] = cur.includes(sourceId)
           ? cur.filter((id) => id !== sourceId)
           : [...cur, sourceId];
         persistPins(next);
         return next;
       });
     },
-    [projectId],
+    [pinStorageKey],
   );
   const handleClearPins = useCallback(() => {
-    if (!projectId) return;
+    if (!pinStorageKey) return;
     setPinnedByProject((prev) => {
       const next = Object.assign(Object.create(null), prev) as Record<string, string[]>;
-      next[projectId] = [];
+      next[pinStorageKey] = [];
       persistPins(next);
       return next;
     });
-  }, [projectId]);
+  }, [pinStorageKey]);
   const handleQuickScreen = useCallback(
     (
       sourceId: string,
@@ -997,6 +1050,7 @@ export default function App() {
     allCuratedSources,
     activeCuratedSources,
     effectiveFocusedSourceId,
+    isFocusedHiddenInReader,
     handleTogglePin,
     handleQuickScreen,
   });
@@ -1007,6 +1061,7 @@ export default function App() {
     allCuratedSources,
     activeCuratedSources,
     effectiveFocusedSourceId,
+    isFocusedHiddenInReader,
     handleTogglePin,
     handleQuickScreen,
   };
@@ -1084,11 +1139,13 @@ export default function App() {
       }
       if (lower === "i") {
         event.preventDefault();
+        if (ctx.isFocusedHiddenInReader) return;
         void ctx.handleQuickScreen(activeId, "include", "Included via keyboard triage");
         return;
       }
       if (lower === "x") {
         event.preventDefault();
+        if (ctx.isFocusedHiddenInReader) return;
         void ctx.handleQuickScreen(activeId, "exclude", "Excluded via keyboard triage");
       }
     };
@@ -1242,6 +1299,7 @@ export default function App() {
             <IntegrationsSetup
               workspace={workspace}
               projectId={projectId}
+              workspaceRoot={workspace?.workspace_root}
               liveState={liveIntegrations}
               onLiveStateChange={setLiveIntegrations}
               openRequest={setupOpenRequest}
@@ -1668,6 +1726,7 @@ export default function App() {
                       navigate={navigate}
                       inspectorDockedOpen={inspectorDocked}
                       onSelectedSourceChange={handleSelectedSourceChange}
+                      onVisibleSourcesChange={handleVisibleSourcesChange}
                       onLiteratureViewModeChange={setLiteratureViewMode}
                       requestedLiteratureView={requestedLiteratureView}
                     />
@@ -1717,6 +1776,8 @@ export default function App() {
           onNavigate={navigate}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onClose={closeInspector}
+          hiddenByFilter={isFocusedHiddenInReader}
+          onRevealSource={handleRevealInspectorSource}
           locale={locale}
           t={t}
         />
@@ -1811,6 +1872,8 @@ export default function App() {
           onNavigate={navigate}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onClose={closeInspector}
+          hiddenByFilter={isFocusedHiddenInReader}
+          onRevealSource={handleRevealInspectorSource}
           locale={locale}
           t={t}
         />

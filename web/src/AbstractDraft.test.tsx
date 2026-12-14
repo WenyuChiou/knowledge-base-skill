@@ -395,6 +395,8 @@ describe("source to prepared task to same-source return", () => {
     window.history.replaceState({}, "", "#literature");
     const user = userEvent.setup();
     render(<App />);
+    const adv = await screen.findByRole("button", { name: t("catalogAdvanced") });
+    if (adv.getAttribute("aria-expanded") !== "true") await user.click(adv);
     await user.click(
       await screen.findByRole("button", { name: t("abstractOpen") }),
     );
@@ -529,6 +531,8 @@ describe("preparation interruption and explicit execution", () => {
     window.history.replaceState({}, "", "#literature");
     const user = userEvent.setup();
     render(<App />);
+    const adv = await screen.findByRole("button", { name: t("catalogAdvanced") });
+    if (adv.getAttribute("aria-expanded") !== "true") await user.click(adv);
     await user.click(
       await screen.findByRole("button", { name: t("abstractOpen") }),
     );
@@ -553,8 +557,8 @@ describe("superseding source navigation", () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(await screen.findByRole("button", {name:t("abstractReturnSource")}));
-    const advanced = screen.getByText(t("catalogAdvanced"), {selector:"summary"}).closest("details")!;
-    expect(advanced).toHaveAttribute("open");
+    const advanced = screen.getByRole("button", {name:t("catalogAdvanced")});
+    expect(advanced).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByLabelText(t("abstractChooseFile"))).toBeVisible();
     await waitFor(() => expect(document.getElementById(`record-${source.id}`)).toHaveFocus());
     expect(fetch.mock.calls.some(call => call[1]?.method === "POST")).toBe(false);
@@ -763,6 +767,8 @@ describe("newer page navigation wins over late preparation", () => {
     window.history.replaceState({}, "", "#literature");
     const user = userEvent.setup();
     render(<App />);
+    const adv = await screen.findByRole("button", { name: t("catalogAdvanced") });
+    if (adv.getAttribute("aria-expanded") !== "true") await user.click(adv);
     await user.click(
       await screen.findByRole("button", { name: t("abstractOpen") }),
     );
@@ -900,7 +906,7 @@ describe("transient refresh failure preserves source inputs and uncertainty", ()
       const user = userEvent.setup();
       render(<App />);
       await user.click(
-        await screen.findByText(t("catalogAdvanced"), { selector: "summary" }),
+        await screen.findByRole("button", { name: t("catalogAdvanced") }),
       );
       await user.click(
         await screen.findByRole("button", { name: t("abstractOpen") }),

@@ -43,6 +43,7 @@ export interface HandoffTaskResult {
 }
 
 export const MAX_HANDOFF_TASK_CHARS = 20000;
+export const MAX_HANDOFF_TASK_SOURCES = 500;
 
 export function computeDestinationStatuses(
   workspace?: Workspace | null,
@@ -132,12 +133,24 @@ function rawScope(record: ResearchRecord): string {
   return resolveReadingScope(record.data);
 }
 
-function savedSummary(record: ResearchRecord): string {
+function originalAbstract(record: ResearchRecord): string {
+  return typeof record.data.abstract === "string" ? record.data.abstract.trim() : "";
+}
+
+function researcherNotes(record: ResearchRecord): string {
+  return typeof record.data.summary === "string" ? record.data.summary.trim() : "";
+}
+
+function hasNativeSummary(record: ResearchRecord): boolean {
   return (
-    [record.data.summary, record.data.abstract].find(
-      (value): value is string => typeof value === "string" && Boolean(value.trim()),
-    ) || ""
+    record.kind === "source" &&
+    "native_summary_available" in record &&
+    (record as { native_summary_available?: unknown }).native_summary_available === true
   );
+}
+
+function savedSummary(record: ResearchRecord): string {
+  return researcherNotes(record) || originalAbstract(record);
 }
 
 function categorySlug(record: ResearchRecord): string {
@@ -213,8 +226,10 @@ export function buildObsidianMarkdown(
     const scope = rawScope(record);
     const decision = screenings.get(record.id) ?? "unscreened";
     const identity = text(record.data.identity_status).trim() || "unverified";
-    const summary = savedSummary(record);
+    const absText = originalAbstract(record);
+    const notesText = researcherNotes(record);
     const working = workingSummary(record)?.text ?? "";
+    const nativeBound = hasNativeSummary(record);
     const relevance = text(record.data.relevance).trim();
 
     const frontmatter = [
@@ -231,19 +246,33 @@ export function buildObsidianMarkdown(
       `reading_scope: ${yamlQuote(scope)}`,
       `screening: ${yamlQuote(decision)}`,
       `identity_status: ${yamlQuote(identity)}`,
+      `native_summary_bound: ${nativeBound ? "true" : "false"}`,
       "---",
     ].join("\n");
+
+    const summaryBlocks: string[] = [];
+    if (absText && notesText && absText !== notesText) {
+      summaryBlocks.push("## Original Abstract", absText, "", "## My Notes", notesText);
+    } else if (notesText) {
+      summaryBlocks.push("## My Notes", notesText);
+    } else if (absText) {
+      summaryBlocks.push("## Original Abstract", absText);
+    } else {
+      summaryBlocks.push("## Summary", "_No abstract or notes recorded yet._");
+    }
+    if (nativeBound) {
+      summaryBlocks.push("", "## Evidence-Bound Structured Summary", "_Registered in Workspace (`native-summary-read` / `native-summary-export`)._");
+    }
+    if (working) {
+      summaryBlocks.push("", "## Working Summary (Unverified Draft)", working);
+    }
 
     const sections = [
       `# ${inlineMarkdown(text(record.data.title))}`,
       "",
       `> Reading scope: \`${inlineMarkdown(scope)}\` · Screening: \`${inlineMarkdown(decision)}\` · Identity: \`${inlineMarkdown(identity)}\``,
       "",
-      "## Summary",
-      summary || "_No summary recorded yet._",
-      ...(working
-        ? ["", "## Working Summary (Unverified Draft)", working]
-        : []),
+      ...summaryBlocks,
       "",
       "## Relevance",
       relevance || "_No relevance note recorded yet._",
@@ -278,9 +307,22 @@ export function buildObsidianMarkdown(
     const year = text(record.data.year).trim() || "n.d.";
     const scope = rawScope(record);
     const decision = screenings.get(record.id) ?? "unscreened";
-    const summary = savedSummary(record);
+    const absText = originalAbstract(record);
+    const notesText = researcherNotes(record);
     const working = workingSummary(record)?.text ?? "";
+    const nativeBound = hasNativeSummary(record);
     const relevance = text(record.data.relevance).trim();
+    const proseParts: string[] = [];
+    if (absText && notesText && absText !== notesText) {
+      proseParts.push(`\n**Original Abstract:** ${absText}`, `\n**My Notes:** ${notesText}`);
+    } else if (notesText) {
+      proseParts.push(`\n**My Notes:** ${notesText}`);
+    } else if (absText) {
+      proseParts.push(`\n**Original Abstract:** ${absText}`);
+    }
+    if (nativeBound) {
+      proseParts.push("\n**Evidence-Bound Summary:** Registered in Workspace.");
+    }
     return [
       `## ${index + 1}. ${inlineMarkdown(text(record.data.title))} (${inlineMarkdown(year)})`,
       `- **Authors**: ${inlineMarkdown(authors) || "—"}`,
@@ -288,7 +330,7 @@ export function buildObsidianMarkdown(
       tags.length ? `- **Tags**: ${tags.map((tag) => `#${inlineMarkdown(tag).replace(/\s+/g, "-")}`).join(" ")}` : null,
       doi ? `- **DOI**: \`${inlineMarkdown(doi)}\`` : null,
       url ? `- **Source**: ${url}` : null,
-      summary ? `\n${summary}` : null,
+      ...proseParts,
       working ? `\n### Working Summary (Unverified Draft)\n${working}` : null,
       relevance ? `\n**Relevance**: ${relevance}` : null,
     ]
@@ -314,17 +356,30 @@ export function buildNotebookLmSourcePack(
     const doi = text(record.data.doi).trim();
     const scope = rawScope(record);
     const tags = collectTags(record);
-    const summary = savedSummary(record);
+    const absText = originalAbstract(record);
+    const notesText = researcherNotes(record);
     const working = workingSummary(record)?.text ?? "";
+    const nativeBound = hasNativeSummary(record);
     const relevance = text(record.data.relevance).trim();
+    const summaryBlocks: string[] = [];
+    if (absText && notesText && absText !== notesText) {
+      summaryBlocks.push(`\n**Original Abstract:**\n${absText}`, `\n**My Notes:**\n${notesText}`);
+    } else if (notesText) {
+      summaryBlocks.push(`\n**My Notes:**\n${notesText}`);
+    } else if (absText) {
+      summaryBlocks.push(`\n**Original Abstract:**\n${absText}`);
+    } else {
+      summaryBlocks.push("\n[No abstract or notes saved locally.]");
+    }
     return [
       `### ${index + 1}. ${inlineMarkdown(text(record.data.title))} (${inlineMarkdown(year)})`,
       `- Authors: ${inlineMarkdown(authors) || "Unknown"}`,
       `- Reading Scope: ${inlineMarkdown(scope)}`,
       `- Category: ${inlineMarkdown(categorySlug(record) || "unclassified")}`,
+      ...(nativeBound ? ["- Evidence-Bound Summary: Registered in Workspace"] : []),
       tags.length ? `- Keywords/Labels: ${tags.map(inlineMarkdown).join(", ")}` : null,
       doi ? `- DOI: ${inlineMarkdown(doi)}` : null,
-      summary ? `\n${summary}` : "\n[No abstract or summary saved locally.]",
+      ...summaryBlocks,
       working ? `\n#### Working Summary (Unverified Draft)\n${working}` : null,
       relevance ? `\nRelevance note: ${relevance}` : null,
     ]
@@ -419,6 +474,7 @@ export function buildAgentHandoffPrompt({
   screenings,
   projectId,
   projectTitle,
+  taskId,
   locale,
   maxChars,
 }: {
@@ -427,6 +483,7 @@ export function buildAgentHandoffPrompt({
   screenings: Map<string, "include" | "exclude" | null>;
   projectId?: string;
   projectTitle?: string;
+  taskId?: string;
   locale: Locale;
   maxChars?: number;
 }): {
@@ -436,9 +493,14 @@ export function buildAgentHandoffPrompt({
   truncatedCount: number;
 } {
   const pid = projectId || "<project-id>";
+  const resolvedTaskId = taskId?.trim() || "<task-id>";
+  const matrixProposalPath = `proposals/${resolvedTaskId}-literature-matrix.md`;
+  const summaryProposalPath = `proposals/${resolvedTaskId}-summary.md`;
   const clusterSlug = (projectId || "selected-cluster").replace(/[^a-z0-9-]/gi, "-").toLowerCase();
   const fullTextCount = records.filter((r) => rawScope(r) === "full-text").length;
   const abstractCount = records.length - fullTextCount;
+  const workspaceCount = records.filter((r) => r.kind === "source").length;
+  const obsidianCount = records.filter((r) => r.kind === "library-note").length;
   const paperLines = records.map((record, index) => {
     const year = text(record.data.year).trim() || "n.d.";
     const cat = categorySlug(record) || "unclassified";
@@ -450,22 +512,32 @@ export function buildAgentHandoffPrompt({
         : "";
     const tags = collectTags(record);
     const decision = screenings.get(record.id) ?? "unscreened";
-    const abstractText = text(record.data.abstract).replace(/\s+/g, " ").trim();
-    const abstractSnippet = abstractText
-      ? abstractText.length > 280
-        ? `${abstractText.slice(0, 277)}...`
-        : abstractText
+    const absText = originalAbstract(record).replace(/\s+/g, " ").trim();
+    const notesText = researcherNotes(record).replace(/\s+/g, " ").trim();
+    const absSnippet = absText
+      ? absText.length > 240
+        ? `${absText.slice(0, 237)}...`
+        : absText
       : "";
+    const notesSnippet =
+      notesText && notesText !== absText
+        ? notesText.length > 200
+          ? `${notesText.slice(0, 197)}...`
+          : notesText
+        : "";
     const parts = [
       `${index + 1}. "${inlineMarkdown(text(record.data.title))}" (${inlineMarkdown(year)})`,
-      `source_id=${record.id}`,
+      `${record.kind === "source" ? "source_record_id" : "note_id"}=${record.id}`,
+      `origin=${record.kind === "source" ? "workspace" : "obsidian-readonly"}`,
       `category=${inlineMarkdown(cat)}`,
       `reading_scope=${inlineMarkdown(scope)}`,
       `screening=${decision}`,
+      hasNativeSummary(record) ? "evidence_bound_summary=registered" : null,
       tags.length ? `labels=[${tags.map(inlineMarkdown).join(", ")}]` : null,
       doi ? `doi=${inlineMarkdown(doi)}` : null,
       url ? `url=${url}` : null,
-      abstractSnippet ? `abstract="${inlineMarkdown(abstractSnippet)}"` : null,
+      absSnippet ? `original_abstract="${inlineMarkdown(absSnippet)}"` : null,
+      notesSnippet ? `my_notes="${inlineMarkdown(notesSnippet)}"` : null,
     ].filter(Boolean);
     return parts.join(" | ");
   });
@@ -475,7 +547,7 @@ export function buildAgentHandoffPrompt({
       header: [
         `# Research Hub AI Agent Handoff`,
         `- Project: ${inlineMarkdown(projectTitle || pid)} (\`${pid}\`)`,
-        `- Target sources: ${records.length} (${fullTextCount} full-text declared, ${abstractCount} abstract/metadata/unknown)`,
+        `- Target sources: ${records.length} (Workspace: ${workspaceCount}, Obsidian read-only: ${obsidianCount} | full-text declared: ${fullTextCount}, abstract/metadata/unknown: ${abstractCount})`,
         "",
       ],
       zoteroObsidian: [
@@ -499,16 +571,17 @@ export function buildAgentHandoffPrompt({
       ],
       sevenSectionSummary: [
         "## Task: Generate Structured Summaries (`paper-summarize`)",
-        "1. Using each paper's true `reading_scope`, run `paper-summarize` to draft a structured summary (7-section format for empirical papers, or 5-section format—why, objective, core arguments/framework, conclusions, key points/limitations—for theoretical/conceptual papers) with verbatim evidence quotes and `supported` / `inference` / `unknown` labels.",
+        "1. Using each paper's true `reading_scope`, run `paper-summarize` with verbatim evidence quotes and `supported` / `analyst_inference` / `unknown` status labels (empirical papers use all 7 sections: `why`, `objective`, `methods`, `findings`, `conclusions`, `key_points`, `limitations`; theoretical/conceptual papers may use a 5-section prose structure or map across the 7 `sections` keys marking unstated empirical slots `unknown`).",
         "2. For `abstract` or `metadata` items, mark unstated methods/limitations honestly as `unknown`—never invent full-text claims.",
-        `3. Write the authored summary envelope JSON (binding each target \`source_id\`) under the workspace root and import for human review via:`,
+        `3. **Evidence-artifact check**: Before importing, inspect \`research-hub project native-summary-context --root <workspace-root> --project ${pid} --source-record-id <source_record_id>\`. ONLY if the target \`source_record_id\` owns a current UTF-8 \`.txt\` or \`.md\` \`role="evidence"\` artifact, write the \`native-source-summary-v1\` JSON envelope (binding \`source_record_id\`, all 7 \`sections\` keys, and \`selections\` offsets) and import via:`,
         `   \`research-hub project native-summary-import --root <workspace-root> --project ${pid} --path <relative-envelope.json>\``,
+        `4. **Reviewable proposal fallback**: If a paper only has \`abstract\` / \`metadata\` or an unextracted \`.pdf\` (no UTF-8 \`.txt\`/\`.md\` evidence artifact), do NOT fabricate an invalid \`native-summary-import\` envelope—write a reviewable Markdown draft to \`${summaryProposalPath}\` instead.`,
       ],
       triageGap: [
         "## Task: Build Literature Triage Matrix & Research Gaps",
         "1. Run `literature-triage-matrix` over the filtered cohort below (question, method, dataset, limitations, reading scope, labels).",
-        "2. Run `gap-to-topic` to assess evidence-grounded research gaps citing exact `source_id` entries (0 justified gaps is a valid outcome—do not force a quota or present `abstract-only` inferences as established conclusions).",
-        "3. Write the proposal output to `proposals/literature-matrix.md` (NEVER write to protected `.research/literature_matrix.md`) and return the draft for human review before recording claims into the Research Hub evidence ledger.",
+        "2. Run `gap-to-topic` to assess evidence-grounded research gaps citing exact `source_record_id` entries (0 justified gaps is a valid outcome—do not force a quota or present `abstract-only` inferences as established conclusions).",
+        `3. Write the proposal output to \`${matrixProposalPath}\` (substituting the real task ID from \`packet.json\` if \`<task-id>\` is shown; NEVER write to protected \`.research/literature_matrix.md\`) and return the draft for human review before recording claims into the Research Hub evidence ledger.`,
       ],
       listHeading: "## Selected Sources",
       suffix: (omitted: number) =>
@@ -518,7 +591,7 @@ export function buildAgentHandoffPrompt({
       header: [
         `# Research Hub AI 助理交接指令`,
         `- 專案：${inlineMarkdown(projectTitle || pid)} (\`${pid}\`)`,
-        `- 目標文獻：${records.length} 篇（全文宣告：${fullTextCount}，僅摘要／書目／未知：${abstractCount}）`,
+        `- 目標文獻：共 ${records.length} 篇（Workspace 證據：${workspaceCount}，Obsidian 唯讀：${obsidianCount}｜全文宣告：${fullTextCount}，僅摘要／書目／未知：${abstractCount}）`,
         "",
       ],
       zoteroObsidian: [
@@ -542,16 +615,17 @@ export function buildAgentHandoffPrompt({
       ],
       sevenSectionSummary: [
         "## 任務目標：精讀並產出結構化摘要（paper-summarize）",
-        "1. 依據每篇文獻的實際可讀範圍（`reading_scope`）使用 `paper-summarize` 產出結構化摘要（實證論文採用 7 段式；理論／概念論文可採用 5 段式：研究緣由／目的／核心論點與理論架構／結論／重點與限制），並附上原文引句與 `supported` / `inference` / `unknown` 標記。",
+        "1. 依據每篇文獻的實際可讀範圍（`reading_scope`）使用 `paper-summarize` 產出結構化摘要，附上原文引句與 `supported` / `analyst_inference` / `unknown` 標記（實證論文填齊 7 個 `sections` 鍵：`why`, `objective`, `methods`, `findings`, `conclusions`, `key_points`, `limitations`；理論／概念論文在提案草稿可採 5 段式，若寫入 JSON 封包則須具備全部 7 鍵並將未提及項目標為 `unknown`）。",
         "2. 若文獻僅為 `abstract` 或 `metadata`，未提及的方法／限制必須誠實標記為 `unknown`，不可腦補。",
-        `3. 產出符合規格的摘要封包 JSON（內含對應 \`source_id\`）後，透過以下指令匯入 Research Hub 供我人工審閱：`,
+        `3. **證據檔案前置檢查**：匯入前請先執行 \`research-hub project native-summary-context --root <workspace-root> --project ${pid} --source-record-id <source_record_id>\`。唯有該 \`source_record_id\` 已綁定有效的 UTF-8 \`.txt\` 或 \`.md\` \`role="evidence"\` 證據檔時，才產出 \`native-source-summary-v1\` 封包（綁定 \`source_record_id\`、全部 7 個 \`sections\` 鍵與 \`selections\` 區間）並匯入：`,
         `   \`research-hub project native-summary-import --root <workspace-root> --project ${pid} --path <relative-envelope.json>\``,
+        `4. **可審閱提案退路**：若文獻僅有 \`abstract\`／\`metadata\` 或尚未轉檔的 \`.pdf\`（無 UTF-8 \`.txt\`／\`.md\` 證據檔），切勿強行產生無效的 \`native-summary-import\` 封包，請改輸出可審閱的 Markdown 草稿至 \`${summaryProposalPath}\`。`,
       ],
       triageGap: [
         "## 任務目標：建立文獻比較矩陣並找出研究缺口",
         "1. 針對下列已篩選的文獻群組，使用 `literature-triage-matrix` 建立比較表（研究問題、方法、資料集、關鍵限制、閱讀範圍、標籤）。",
-        "2. 使用 `gap-to-topic` 檢驗並歸納有證據支撐的研究缺口（標明支撐文獻 `source_id` 與證據限制；若現有證據顯示無缺口，0 個亦屬有效結論，切勿硬湊數量或將 `abstract-only` 推論寫成已驗證定論）。",
-        "3. 請將矩陣草稿輸出至 `proposals/literature-matrix.md`（切勿寫入受保護的 `.research/literature_matrix.md`），再交由我在 Research Hub 審查與納入研究問題／證據台帳。",
+        "2. 使用 `gap-to-topic` 檢驗並歸納有證據支撐的研究缺口（標明支撐文獻 `source_record_id` 與證據限制；若現有證據顯示無缺口，0 個亦屬有效結論，切勿硬湊數量或將 `abstract-only` 推論寫成已驗證定論）。",
+        `3. 請將矩陣草稿輸出至 \`${matrixProposalPath}\`（若顯示 \`<task-id>\` 請代換為 \`packet.json\` 的實際任務 ID；切勿寫入受保護的 \`.research/literature_matrix.md\`），再交由我在 Research Hub 審查與納入研究問題／證據台帳。`,
       ],
       listHeading: "## 文獻清單",
       suffix: (omitted: number) =>
@@ -561,7 +635,7 @@ export function buildAgentHandoffPrompt({
       header: [
         `# Research Hub AI 助手交接指令`,
         `- 项目：${inlineMarkdown(projectTitle || pid)} (\`${pid}\`)`,
-        `- 目标文献：${records.length} 篇（全文声明：${fullTextCount}，仅摘要／书目／未知：${abstractCount}）`,
+        `- 目标文献：共 ${records.length} 篇（Workspace 证据：${workspaceCount}，Obsidian 只读：${obsidianCount}｜全文声明：${fullTextCount}，仅摘要／书目／未知：${abstractCount}）`,
         "",
       ],
       zoteroObsidian: [
@@ -585,16 +659,17 @@ export function buildAgentHandoffPrompt({
       ],
       sevenSectionSummary: [
         "## 任务目标：精读并生成结构化摘要（paper-summarize）",
-        "1. 依据每篇文献的实际可读范围（`reading_scope`）使用 `paper-summarize` 生成结构化摘要（实证论文采用 7 段式；理论／概念论文可采用 5 段式：研究缘由／目的／核心论点与理论框架／结论／要点与局限），并附上原文引句与 `supported` / `inference` / `unknown` 标记。",
+        "1. 依据每篇文献的实际可读范围（`reading_scope`）使用 `paper-summarize` 生成结构化摘要，附上原文引句与 `supported` / `analyst_inference` / `unknown` 标记（实证论文需填齐 7 个 `sections` 键：`why`, `objective`, `methods`, `findings`, `conclusions`, `key_points`, `limitations`；理论／概念论文在提案草稿可采用 5 段式，若写入 JSON 封包则须包含全部 7 键并将未提及项目标为 `unknown`）。",
         "2. 若文献仅为 `abstract` 或 `metadata`，未提及的方法／局限必须如实标记为 `unknown`，切勿臆测补全。",
-        `3. 生成符合规范的摘要封包 JSON（内含对应 \`source_id\`）后，通过以下指令导入 Research Hub 供我人工审阅：`,
+        `3. **证据文件前置检查**：导入前请先运行 \`research-hub project native-summary-context --root <workspace-root> --project ${pid} --source-record-id <source_record_id>\`。仅当该 \`source_record_id\` 已绑定有效的 UTF-8 \`.txt\` 或 \`.md\` \`role="evidence"\` 证据文件时，才生成 \`native-source-summary-v1\` 封包（绑定 \`source_record_id\`、全部 7 个 \`sections\` 键与 \`selections\` 区间）并导入：`,
         `   \`research-hub project native-summary-import --root <workspace-root> --project ${pid} --path <relative-envelope.json>\``,
+        `4. **可审阅提案回退**：若文献仅有 \`abstract\`／\`metadata\` 或未提取文本的 \`.pdf\`（无 UTF-8 \`.txt\`／\`.md\` 证据文件），切勿强行生成无效的 \`native-summary-import\` 封包，请改将可审阅的 Markdown 草稿输出至 \`${summaryProposalPath}\`。`,
       ],
       triageGap: [
         "## 任务目标：构建文献筛选矩阵并识别研究缺口",
         "1. 针对下列已筛选的文献队列，使用 `literature-triage-matrix` 构建对比表（研究问题、方法、数据集、关键局限、阅读范围、标签）。",
-        "2. 使用 `gap-to-topic` 检验并归纳有证据支撑的研究缺口（标明支撑文献 `source_id` 与证据局限；若现有证据显示无缺口，0 个亦属有效结论，切勿硬凑数量或将 `abstract-only` 推论写成已验证定论）。",
-        "3. 请将矩阵草稿输出至 `proposals/literature-matrix.md`（切勿写入受保护的 `.research/literature_matrix.md`），再交由我在 Research Hub 审阅并纳入研究问题／证据台账。",
+        "2. 使用 `gap-to-topic` 检验并归纳有证据支撑的研究缺口（标明支撑文献 `source_record_id` 与证据局限；若现有证据显示无缺口，0 个亦属有效结论，切勿硬凑数量或将 `abstract-only` 推论写成已验证定论）。",
+        `3. 请将矩阵草稿输出至 \`${matrixProposalPath}\`（若显示 \`<task-id>\` 请替换为 \`packet.json\` 中的实际任务 ID；切勿写入受保护的 \`.research/literature_matrix.md\`），再交由我在 Research Hub 审阅并纳入研究问题／证据台账。`,
       ],
       listHeading: "## 文献清单",
       suffix: (omitted: number) =>
@@ -839,6 +914,11 @@ export function AgentHandoffModal({
     () => targetRecords.filter((r) => r.kind === "source").map((r) => r.id),
     [targetRecords],
   );
+  const obsidianNoteCount = useMemo(
+    () => targetRecords.filter((r) => r.kind === "library-note").length,
+    [targetRecords],
+  );
+  const exceedsSourceCap = workspaceSourceIds.length > MAX_HANDOFF_TASK_SOURCES;
 
   const generated = useMemo(
     () =>
@@ -848,9 +928,10 @@ export function AgentHandoffModal({
         screenings,
         projectId,
         projectTitle,
+        taskId: createdTaskId ?? undefined,
         locale,
       }),
-    [preset, targetRecords, screenings, projectId, projectTitle, locale],
+    [preset, targetRecords, screenings, projectId, projectTitle, createdTaskId, locale],
   );
 
   const boundedTaskPrompt = useMemo(
@@ -897,13 +978,15 @@ export function AgentHandoffModal({
       !onCreateHandoffTask ||
       creating ||
       !workspaceSourceIds.length ||
-      userEditedTooLong
+      userEditedTooLong ||
+      exceedsSourceCap
     ) {
       return;
     }
     setCreating(true);
     setCreateError(null);
     setStatusNote(null);
+    setCreatedTaskId(null);
     try {
       const instructions =
         customPrompt !== null ? customPrompt : boundedTaskPrompt.prompt;
@@ -1031,6 +1114,13 @@ export function AgentHandoffModal({
             </button>
           </div>
           <div className="handoff-boundary-chips">
+            {(scope === "filtered" || obsidianNoteCount > 0) && (
+              <div className="handoff-scope-breakdown" aria-label={t("handoffScopeLabel")}>
+                <span>{t("handoffBreakdownFiltered")}: {targetRecords.length}</span>
+                <span>{t("handoffBreakdownWorkspace")}: {workspaceSourceIds.length}</span>
+                <span>{t("handoffBreakdownObsidian")}: {obsidianNoteCount}</span>
+              </div>
+            )}
             <span className="scope-pill scope-full">
               {t("catalogFullTextDeclared")}: {fullTextCount}
             </span>
@@ -1186,6 +1276,11 @@ export function AgentHandoffModal({
                 {onCreateHandoffTask && targetRecords.length > 0 && workspaceSourceIds.length === 0 && (
                   <p className="small muted">{t("handoffReadOnlyNoTask")}</p>
                 )}
+                {onCreateHandoffTask && exceedsSourceCap && (
+                  <p role="alert" className="small bad-text">
+                    {t("handoffSourceCapExceeded")} ({workspaceSourceIds.length} / {MAX_HANDOFF_TASK_SOURCES})
+                  </p>
+                )}
               </div>
               <div className="handoff-actions">
                 <button
@@ -1200,7 +1295,7 @@ export function AgentHandoffModal({
                   <button
                     type="button"
                     className="button secondary"
-                    disabled={creating || !workspaceSourceIds.length || userEditedTooLong}
+                    disabled={creating || !workspaceSourceIds.length || userEditedTooLong || exceedsSourceCap}
                     onClick={() => void handleCreateTask()}
                   >
                     {creating ? t("saving") : t("handoffCreateTask")}

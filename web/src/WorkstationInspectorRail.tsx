@@ -69,6 +69,8 @@ export interface WorkstationInspectorRailProps {
   onNavigate: (page: Page, focusId?: string) => void;
   onOpenShortcuts?: () => void;
   onClose: () => void;
+  hiddenByFilter?: boolean;
+  onRevealSource?: (sourceId: string) => void;
   locale?: Locale;
   t: Translate;
 }
@@ -90,6 +92,8 @@ export function WorkstationInspectorRail({
   onNavigate,
   onOpenShortcuts,
   onClose,
+  hiddenByFilter = false,
+  onRevealSource,
   locale = "en",
   t,
 }: WorkstationInspectorRailProps) {
@@ -390,7 +394,22 @@ export function WorkstationInspectorRail({
         {activeTab === "focus" && (
           <div role="tabpanel" aria-label={t("inspectorTabFocus")} className="inspector-pane">
             {focusedSource ? (
-              docked && readerPaneActive ? (
+              <>
+                {hiddenByFilter && (
+                  <div className="notice" role="status">
+                    <span>{t("inspectorHiddenByFilter")}</span>
+                    {onRevealSource && (
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        onClick={() => onRevealSource(focusedSource.id)}
+                      >
+                        {t("inspectorShowInReader")}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {docked && readerPaneActive ? (
                 <>
                   <div className="inspector-reader-sync">
                     <p className="inspector-reader-sync-title">{t("inspectorReaderSyncTitle")}</p>
@@ -424,7 +443,7 @@ export function WorkstationInspectorRail({
                   <button
                     type="button"
                     className={`button small${focusedDecision === "include" ? " primary" : " secondary"}`}
-                    disabled={screeningBusy}
+                    disabled={screeningBusy || hiddenByFilter}
                     aria-pressed={focusedDecision === "include"}
                     onClick={() =>
                       void triggerQuickScreen(
@@ -439,7 +458,7 @@ export function WorkstationInspectorRail({
                   <button
                     type="button"
                     className={`button small${focusedDecision === "exclude" ? " primary" : " secondary"}`}
-                    disabled={screeningBusy}
+                    disabled={screeningBusy || hiddenByFilter}
                     aria-pressed={focusedDecision === "exclude"}
                     onClick={() =>
                       void triggerQuickScreen(
@@ -455,7 +474,7 @@ export function WorkstationInspectorRail({
                     <button
                       type="button"
                       className="button text-button small"
-                      disabled={screeningBusy}
+                      disabled={screeningBusy || hiddenByFilter}
                       onClick={() =>
                         void triggerQuickScreen(
                           focusedSource.id,
@@ -623,7 +642,8 @@ export function WorkstationInspectorRail({
                   )}
                 </section>
               </>
-              )
+              )}
+              </>
             ) : (
               <p className="small muted inspector-empty-note">{t("inspectorEmptyFocus")}</p>
             )}
