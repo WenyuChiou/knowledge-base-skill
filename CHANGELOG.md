@@ -12,6 +12,17 @@
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-14
+
+### Highlights
+- **Evidence Integrity & Cross-Contract Seals (PR #347, PR #348):** Enforced strict `input_hash` verification and atomic field reset on task JSON imports (`web/src/Tasks.tsx`), added `upstream_sha256` & `note` to `_project_revision_from_db()` so hash-only dependency relinks bump `projectRevision`, prevented silent title-only NotebookLM collisions across distinct DOIs while recording preserved-user-edit SHA-256 digests in export manifests, aligned EN/zh-TW/zh-CN `AgentHandoffModal` `paper-summarize` contracts (`analyst_inference`, `source_record_id`, 7 sections, `native-summary-context` check, task-scoped `proposals/{taskId}-literature-matrix.md`), and fixed `tests/test_pr_b_backend.py` JATS spacing + duplicate test coverage.
+- **18.5x Snapshot Speedup, FTS5 Parity & Workspace Storage Hygiene (`workspace/core.py`, `workspace/tasks.py`, `workspace/hygiene.py`, `web/src/WorkspaceHygieneCard.tsx`):** Eliminated `O(Tasks * Records)` re-reads in `Workspace.snapshot()` (`8,290.80 ms -> 447.46 ms` at 1,000 sources / 50 tasks), added CJK substring & normalized exact DOI search parity to FTS5, capped progressive library DOM windowing with lazy `<button aria-expanded>` disclosures, and launched dry-run-first **Workspace Storage Hygiene** across CLI (`research-hub workspace cleanup`), REST (`GET /workspace/hygiene`, `POST /workspace/hygiene/cleanup`), MCP (`workspace_hygiene`), and UI (safely reclaiming expired locks, superseded ZIPs, old task packets/search rows, orphan exports, and FTS5 tombstones via `optimize` + `VACUUM` while strictly protecting proposals, active evidence, manuscripts, and user edits).
+- **Minimal-Friction Researcher Lifecycle UX & Windows Full-Text Bridge (`web/src/SourceEntryForm.tsx`, `web/src/LiteratureLibrary.tsx`, `web/src/HumanApproveNotice.tsx`, `src/research_hub/workspace/bootstrap.py`, `src/research_hub/cli_maintenance.py`):** Unified the primary **Add source** flow with auto-focused DOI/BibTeX quick-paste backed by zero-bloat `POST /projects/<id>/lookup-doi`, LaTeX accent & protected corporate author parsing, and unsaved-notes protection; added direct per-paper full-text file linking on Windows, 1-click `--human-approve` launch command copying, `research-hub install --mcp --workspace-root` parity with `research-hub-mcp --root`, true sequential OpenAlex-to-Crossref bootstrap fallback, and collapsed Original Abstract toggle preserving primary manual notes (`Option A`).
+- **Visual Showcase & Documentation Refresh (PR #349):** Regenerated all 12 `2880x1800` Light/Dark EN/zh-TW live Chromium workstation captures, bilingual `2400x1350` Hero ecosystem posters, and `1280x640` GitHub social preview on `v1.11.0`.
+
+### Changed
+- Bumped package version (`pyproject.toml`, `src/research_hub/__init__.py`, `server.json`) to `1.11.0` (paired with `.claude-plugin/plugin.json` `0.5.52`).
+
 ## [1.10.0] - 2026-12-07
 
 ### Highlights

@@ -53,9 +53,9 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m research_hub open --demo
 ```
 
-- **Options:** `--root`, `--port`, `--obsidian-vault`, `RESEARCH_HUB_WRITING_ADAPTER=/path|off`, and `research-hub install --mcp --platform {claude-desktop,claude-code,cursor,antigravity,codex} --dry-run`.
+- **Options:** `--root`, `--port`, `--obsidian-vault`, `RESEARCH_HUB_WRITING_ADAPTER=/path|off`, `research-hub install --mcp --platform {claude-desktop,claude-code,cursor,antigravity,codex} --workspace-root <path> --dry-run`, and `research-hub workspace cleanup --root <path> --dry-run`.
 - **Manual launch:** `python -m research_hub project demo --root ./workspace-demo --json` then `python -m research_hub serve --workspace --root ./workspace-demo`.
-- **Provenance:** Captured on Windows 11 (`45c5fcc`) against demo fixtures; see [verification history](docs/readme-verification-history.md#source-demo-first-task-2026-11-07).
+- **Provenance:** Captured on Windows 11 (`v1.11.0` / `3622ceb`; historical demo baseline `45c5fcc`) against demo & showcase fixtures; see [visual provenance](docs/workspace-visual-provenance.json) and [verification history](docs/readme-verification-history.md#source-demo-first-task-2026-11-07).
 
 <a id="published-dashboard"></a>
 

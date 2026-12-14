@@ -53,9 +53,9 @@ py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m research_hub open --demo
 ```
 
-- **啟動與 MCP 選項：** 支援 `--root`、`--port`、`--obsidian-vault`、`RESEARCH_HUB_WRITING_ADAPTER=/path|off`，以及 `research-hub install --mcp --platform {claude-desktop,claude-code,cursor,antigravity,codex} --dry-run`。
+- **啟動與 MCP 選項：** 支援 `--root`、`--port`、`--obsidian-vault`、`RESEARCH_HUB_WRITING_ADAPTER=/path|off`、`research-hub install --mcp --platform {claude-desktop,claude-code,cursor,antigravity,codex} --workspace-root <path> --dry-run`，以及 `research-hub workspace cleanup --root <path> --dry-run`。
 - **手動啟動：** 先執行 `python -m research_hub project demo --root ./workspace-demo --json`，再執行 `python -m research_hub serve --workspace --root ./workspace-demo`。
-- **畫面出處：** 擷取自 Windows 11（`45c5fcc`）離線示範資料；詳見[驗證與歷史紀錄](docs/readme-verification-history.md#source-demo-first-task-2026-11-07)。
+- **畫面出處：** 擷取自 Windows 11（`v1.11.0`／`3622ceb`；歷史示範基線 `45c5fcc`）離線示範與展示範例；詳見[視覺資產來源](docs/workspace-visual-provenance.json)與[驗證與歷史紀錄](docs/readme-verification-history.md#source-demo-first-task-2026-11-07)。
 
 <a id="published-dashboard"></a>
 
