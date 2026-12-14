@@ -99,6 +99,10 @@ describe("PR B v1.11.0 regression suite", () => {
   });
 
   it("E01: TaskCard rejects missing or mismatched JSON input_hash and atomically resets all fields on valid upload", async () => {
+    const { buildHumanApproveCommand } = await import("./HumanApproveNotice");
+    expect(buildHumanApproveCommand('C:/data/"my"$ws`test')).toBe(
+      'research-hub open --root "C:/data/\\"my\\"\\$ws\\`test" --human-approve',
+    );
     const user = userEvent.setup();
     const task: Task = {
       id: "task-e01",
@@ -161,6 +165,10 @@ describe("PR B v1.11.0 regression suite", () => {
   });
 
   it("E03: Design dependencies only enable Re-link for relinkable stale triggers and inspect relink response", async () => {
+    const { buildHumanApproveCommand } = await import("./HumanApproveNotice");
+    expect(buildHumanApproveCommand('C:/data/"my"$ws`test')).toBe(
+      'research-hub open --root "C:/data/\\"my\\"\\$ws\\`test" --human-approve',
+    );
     const user = userEvent.setup();
     const detail = makeDetail({
       stale_impact: {
@@ -259,6 +267,11 @@ describe("PR B v1.11.0 regression suite", () => {
       expect(parsed.authors).toBe("National Research Council; Müller, H.");
       expect(parsed.title).toBe("Coupled étude");
     }
+    const { parseSourceAuthorsInput } = await import("./SourceEntryForm");
+    expect(parseSourceAuthorsInput("Müller, H.")).toEqual(["Müller, H."]);
+    expect(parseSourceAuthorsInput("Doe, Jane")).toEqual(["Doe, Jane"]);
+    expect(parseSourceAuthorsInput("Elena Vance, Marcus Chen")).toEqual(["Elena Vance", "Marcus Chen"]);
+    expect(parseSourceAuthorsInput("Smith, John; Doe, Jane")).toEqual(["Smith, John", "Doe, Jane"]);
 
     const multiInspection = inspectQuickPasteInput(
       `@article{a, title={First}}\n@article{b, title={Second}}`,
@@ -292,6 +305,10 @@ describe("PR B v1.11.0 regression suite", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
+    const { buildHumanApproveCommand } = await import("./HumanApproveNotice");
+    expect(buildHumanApproveCommand('C:/data/"my"$ws`test')).toBe(
+      'research-hub open --root "C:/data/\\"my\\"\\$ws\\`test" --human-approve',
+    );
     const user = userEvent.setup();
     render(
       <SourceEntryForm
@@ -318,6 +335,10 @@ describe("PR B v1.11.0 regression suite", () => {
   });
 
   it("E08/E09/E19/U06: AgentHandoffModal shows 3-line All breakdown, blocks >500 cap, uses task-scoped matrix path, and separates Original abstract vs My notes", async () => {
+    const { buildHumanApproveCommand } = await import("./HumanApproveNotice");
+    expect(buildHumanApproveCommand('C:/data/"my"$ws`test')).toBe(
+      'research-hub open --root "C:/data/\\"my\\"\\$ws\\`test" --human-approve',
+    );
     const user = userEvent.setup();
     const sources501: ResearchRecord[] = Array.from({ length: 501 }, (_, idx) => ({
       id: `src-${idx + 1}`,
@@ -405,6 +426,10 @@ describe("PR B v1.11.0 regression suite", () => {
     expect(resolveReadingScope({ reading_scope: "METADATA ONLY" })).toBe("metadata-only");
     expect(resolveReadingScope({ reading_scope: "full text" })).toBe("full-text");
 
+    const { buildHumanApproveCommand } = await import("./HumanApproveNotice");
+    expect(buildHumanApproveCommand('C:/data/"my"$ws`test')).toBe(
+      'research-hub open --root "C:/data/\\"my\\"\\$ws\\`test" --human-approve',
+    );
     const user = userEvent.setup();
     const detail = makeDetail();
     const onQuickScreen = vi.fn(async () => {});
@@ -512,6 +537,10 @@ describe("PR B v1.11.0 regression suite", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
+    const { buildHumanApproveCommand } = await import("./HumanApproveNotice");
+    expect(buildHumanApproveCommand('C:/data/"my"$ws`test')).toBe(
+      'research-hub open --root "C:/data/\\"my\\"\\$ws\\`test" --human-approve',
+    );
     const user = userEvent.setup();
     const { rerender } = render(
       <SubmissionReadinessPanel
@@ -633,6 +662,10 @@ describe("PR B v1.11.0 regression suite", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
+    const { buildHumanApproveCommand } = await import("./HumanApproveNotice");
+    expect(buildHumanApproveCommand('C:/data/"my"$ws`test')).toBe(
+      'research-hub open --root "C:/data/\\"my\\"\\$ws\\`test" --human-approve',
+    );
     const user = userEvent.setup();
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -716,7 +749,7 @@ describe("PR B v1.11.0 regression suite", () => {
     );
     const breakdown = screen.getByLabelText("NotebookLM upload scope breakdown");
     expect(within(breakdown).getByText(/Target scope: 2 source/)).toBeVisible();
-    expect(within(breakdown).getByText(/Full-text evidence: 1/)).toBeVisible();
+    expect(within(breakdown).getByText(/Full-text declared: 1/)).toBeVisible();
     expect(within(breakdown).getByText(/Abstract-only fallback: 1/)).toBeVisible();
     expect(within(breakdown).getByText(/Metadata-only: 0/)).toBeVisible();
     await user.click(screen.getByRole("button", { name: /Upload to NotebookLM/ }));

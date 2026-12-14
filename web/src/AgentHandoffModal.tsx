@@ -942,11 +942,10 @@ export function AgentHandoffModal({
         screenings,
         projectId,
         projectTitle,
-        taskId: createdTaskId ?? undefined,
         locale,
         maxChars: MAX_HANDOFF_TASK_CHARS,
       }),
-    [preset, targetRecords, screenings, projectId, projectTitle, createdTaskId, locale],
+    [preset, targetRecords, screenings, projectId, projectTitle, locale],
   );
 
   const effectivePrompt = customPrompt ?? generated.prompt;
@@ -987,6 +986,7 @@ export function AgentHandoffModal({
     setCreating(true);
     setCreateError(null);
     setStatusNote(null);
+    setCreatedTaskId(null);
     try {
       const instructions =
         customPrompt !== null ? customPrompt : boundedTaskPrompt.prompt;

@@ -378,11 +378,30 @@ export function parseQuickPasteInput(rawInput: string): QuickPasteResult | null 
 }
 
 export function parseSourceAuthorsInput(raw: string): string[] {
-  const delimiter = /[;；\n]/.test(raw) ? /[;；\n]+/ : /[,，]+/;
-  return raw
-    .split(delimiter)
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (/[;；\n]/.test(trimmed)) {
+    return trimmed
+      .split(/[;；\n]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  const parts = trimmed
+    .split(/[,，]+/)
     .map((item) => item.trim())
     .filter(Boolean);
+  // Preserve single "Family, Given" / "van der Waals, J. D." authors while splitting "First Last, First Last".
+  if (parts.length === 2) {
+    const [left, right] = parts;
+    const rightTokens = right.split(/[\s-]+/).filter(Boolean);
+    const isInitials =
+      rightTokens.length > 0 &&
+      rightTokens.every((tok) => /^[A-Za-zÀ-ÖØ-öø-ÿ](?:\.[A-Za-zÀ-ÖØ-öø-ÿ])*\.?$/.test(tok) && tok.replace(/\./g, "").length <= 2 && (tok.includes(".") || tok.length === 1));
+    if (!/\s/.test(left) || isInitials) {
+      return [trimmed];
+    }
+  }
+  return parts;
 }
 
 export function parseSourceTagsInput(raw: string): string[] {

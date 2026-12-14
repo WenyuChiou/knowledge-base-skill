@@ -205,7 +205,7 @@ const LABELS: Record<Locale, SyncLabels> = {
       `✕ NotebookLM 上傳失敗（${failed} 篇未能上傳）`,
     nlmScopeBreakdown: (target, full, abstractOnly, metaOnly, excluded) => [
       `• 目標同步範圍：${target} 篇`,
-      `• 全文證據範圍：${full} 篇`,
+      `• 全文宣告範圍：${full} 篇`,
       `• 僅摘要回退：${abstractOnly} 篇`,
       `• 僅書目 ${metaOnly} 篇（另略過已排除 ${excluded} 篇）`,
     ],
@@ -294,7 +294,7 @@ const LABELS: Record<Locale, SyncLabels> = {
       `✕ NotebookLM 上传失败（${failed} 篇未能上传）`,
     nlmScopeBreakdown: (target, full, abstractOnly, metaOnly, excluded) => [
       `• 目标同步范围：${target} 篇`,
-      `• 全文证据范围：${full} 篇`,
+      `• 全文声明范围：${full} 篇`,
       `• 仅摘要回退：${abstractOnly} 篇`,
       `• 仅书目 ${metaOnly} 篇（另跳过已排除 ${excluded} 篇）`,
     ],
@@ -383,7 +383,7 @@ const LABELS: Record<Locale, SyncLabels> = {
       `✕ NotebookLM upload failed (${failed} source(s) failed)`,
     nlmScopeBreakdown: (target, full, abstractOnly, metaOnly, excluded) => [
       `• Target scope: ${target} source(s)`,
-      `• Full-text evidence: ${full}`,
+      `• Full-text declared: ${full}`,
       `• Abstract-only fallback: ${abstractOnly}`,
       `• Metadata-only: ${metaOnly} (${excluded} excluded skipped)`,
     ],

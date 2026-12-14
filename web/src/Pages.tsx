@@ -230,6 +230,10 @@ export function ProjectPages({
     },
   );
   const [catalogToolsOpen, setCatalogToolsOpen] = useState(false);
+  const [catalogToolsMounted, setCatalogToolsMounted] = useState(false);
+  useEffect(() => {
+    if (catalogToolsOpen) setCatalogToolsMounted(true);
+  }, [catalogToolsOpen]);
   const catalogAdvancedRef = useRef<HTMLDivElement>(null);
   const [addedSearchIds, setAddedSearchIds] = useState<string[]>([]);
   const [intakeOpen, setIntakeOpen] = useState(false);
@@ -1043,8 +1047,8 @@ export function ProjectPages({
           >
             {t("catalogAdvanced")}
           </button>
-          {catalogToolsOpen && (
-            <div className="catalog-advanced-body">
+          {(catalogToolsMounted || catalogToolsOpen) && (
+            <div className="catalog-advanced-body" hidden={!catalogToolsOpen}>
 
         <Panel
           title={t("search")}
@@ -1757,6 +1761,7 @@ export function ProjectPages({
                 trigger === "upstream_source_changed" ||
                 trigger === "evidence_artifact_stale" ||
                 trigger === "upstream_record_changed" ||
+                trigger === "upstream_manuscript_changed" ||
                 trigger === "manuscript_alignment_stale";
               return (
                 <>

@@ -3,7 +3,8 @@ import type { Translate } from "./i18n";
 
 export function buildHumanApproveCommand(workspaceRoot?: string): string {
   const root = workspaceRoot?.trim() || "<workspace-root>";
-  return `research-hub open --root "${root}" --human-approve`;
+  const escaped = root.replace(/(["$`])/g, "\\$1");
+  return `research-hub open --root "${escaped}" --human-approve`;
 }
 
 export function HumanApproveNotice({

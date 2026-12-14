@@ -736,10 +736,11 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [curationOpen, setCurationOpen] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
-  const [linkPath, setLinkPath] = useState("");
+  const [linkPathsBySource, setLinkPathsBySource] = useState<Record<string, string>>({});
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkDone, setLinkDone] = useState(false);
   const [linkError, setLinkError] = useState<unknown>(null);
+  const selectedLinkIdRef = useRef<string | null>(null);
   const [manualNotesOpen, setManualNotesOpen] = useState(false);
   const [manualNotesDrafts, setManualNotesDrafts] = useState<Record<string, string>>({});
   const [manualNotesSaving, setManualNotesSaving] = useState<Record<string, boolean>>({});
@@ -1047,9 +1048,11 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
       onSelectedSourceChange?.(selected?.id ?? null);
     }
   }, [pageSuspended, selected?.id, onSelectedSourceChange]);
+  selectedLinkIdRef.current = selected?.id ?? null;
   useEffect(() => {
     setLinkError(null);
     setLinkDone(false);
+    setLinkBusy(false);
   }, [selected?.id]);
   const visibleIdsKey = visible.map((record) => record.id).join("\0");
   useEffect(() => {
@@ -2648,7 +2651,10 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                 </details>
                 );
               })()}
-            {projectId && selected.kind === "source" && (
+            {projectId && selected.kind === "source" && (() => {
+              const targetSourceId = selected.id;
+              const currentLinkPath = linkPathsBySource[targetSourceId] ?? "";
+              return (
               <div className="catalog-screening catalog-link-evidence">
                 <button
                   type="button"
@@ -2664,7 +2670,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                     onSubmit={async (event) => {
                       event.preventDefault();
                       if (linkBusy) return;
-                      const trimmed = linkPath.trim();
+                      const trimmed = currentLinkPath.trim();
                       if (!/\.(md|txt|pdf)$/i.test(trimmed)) {
                         setLinkError(t("linkFullTextBadExt"));
                         setLinkDone(false);
@@ -2677,30 +2683,41 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                         await api(`/projects/${segment(projectId)}/artifacts`, {
                           path: trimmed,
                           role: "evidence",
-                          source_record_id: selected.id,
+                          source_record_id: targetSourceId,
                         });
-                        setLinkPath("");
-                        setLinkDone(true);
+                        setLinkPathsBySource((prev) => {
+                          const next = { ...prev };
+                          delete next[targetSourceId];
+                          return next;
+                        });
+                        if (selectedLinkIdRef.current === targetSourceId) {
+                          setLinkDone(true);
+                        }
                         await onEvidenceLinked?.();
                       } catch (failure) {
-                        setLinkError(failure);
+                        if (selectedLinkIdRef.current === targetSourceId) {
+                          setLinkError(failure);
+                        }
                       } finally {
-                        setLinkBusy(false);
+                        if (selectedLinkIdRef.current === targetSourceId) {
+                          setLinkBusy(false);
+                        }
                       }
                     }}
                   >
                     <p className="small muted">{t("linkFullTextHelp")}</p>
                     <div className="field">
-                      <label htmlFor={`link-ev-${detailId}-${selected.id}`}>
+                      <label htmlFor={`link-ev-${detailId}-${targetSourceId}`}>
                         {t("linkFullTextPath")}
                       </label>
                       <input
-                        id={`link-ev-${detailId}-${selected.id}`}
+                        id={`link-ev-${detailId}-${targetSourceId}`}
                         type="text"
                         placeholder="sources/paper.md"
-                        value={linkPath}
+                        value={currentLinkPath}
                         onChange={(event) => {
-                          setLinkPath(event.target.value);
+                          const val = event.target.value;
+                          setLinkPathsBySource((prev) => ({ ...prev, [targetSourceId]: val }));
                           setLinkError(null);
                           setLinkDone(false);
                         }}
@@ -2710,7 +2727,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                       <button
                         type="submit"
                         className="button secondary small"
-                        disabled={linkBusy || !linkPath.trim()}
+                        disabled={linkBusy || !currentLinkPath.trim()}
                       >
                         {linkBusy ? t("linkFullTextSaving") : t("linkFullTextAction")}
                       </button>
@@ -2729,7 +2746,8 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                   </form>
                 )}
               </div>
-            )}
+              );
+            })()}
             </div>}
             {!note && registeredNativeSummary(selected) && (
               <NativeSummaryReader record={rawSourceById.get(selected.id) ?? selected} scope={draftScope ? {...draftScope, active: draftScope.active && viewMode === "split" && (!compact || readerOpen)} : undefined} t={t} exportable />
