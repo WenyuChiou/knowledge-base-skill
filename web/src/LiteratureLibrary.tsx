@@ -735,12 +735,12 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
   }, [pageSuspended]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [curationOpen, setCurationOpen] = useState(false);
+  const [showOriginalAbstract, setShowOriginalAbstract] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkPathsBySource, setLinkPathsBySource] = useState<Record<string, string>>({});
-  const [linkBusy, setLinkBusy] = useState(false);
-  const [linkDone, setLinkDone] = useState(false);
-  const [linkError, setLinkError] = useState<unknown>(null);
-  const selectedLinkIdRef = useRef<string | null>(null);
+  const [linkBusyBySource, setLinkBusyBySource] = useState<Record<string, boolean>>({});
+  const [linkDoneBySource, setLinkDoneBySource] = useState<Record<string, boolean>>({});
+  const [linkErrorsBySource, setLinkErrorsBySource] = useState<Record<string, unknown>>({});
   const [manualNotesOpen, setManualNotesOpen] = useState(false);
   const [manualNotesDrafts, setManualNotesDrafts] = useState<Record<string, string>>({});
   const [manualNotesSaving, setManualNotesSaving] = useState<Record<string, boolean>>({});
@@ -1048,11 +1048,8 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
       onSelectedSourceChange?.(selected?.id ?? null);
     }
   }, [pageSuspended, selected?.id, onSelectedSourceChange]);
-  selectedLinkIdRef.current = selected?.id ?? null;
   useEffect(() => {
-    setLinkError(null);
-    setLinkDone(false);
-    setLinkBusy(false);
+    setShowOriginalAbstract(false);
   }, [selected?.id]);
   const visibleIdsKey = visible.map((record) => record.id).join("\0");
   useEffect(() => {
@@ -2654,6 +2651,11 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
             {projectId && selected.kind === "source" && (() => {
               const targetSourceId = selected.id;
               const currentLinkPath = linkPathsBySource[targetSourceId] ?? "";
+              const targetBusy = Boolean(linkBusyBySource[targetSourceId]);
+              const targetDone = Boolean(linkDoneBySource[targetSourceId]);
+              const targetError = Object.hasOwn(linkErrorsBySource, targetSourceId)
+                ? linkErrorsBySource[targetSourceId]
+                : null;
               return (
               <div className="catalog-screening catalog-link-evidence">
                 <button
@@ -2669,16 +2671,27 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                     className="catalog-advanced-body"
                     onSubmit={async (event) => {
                       event.preventDefault();
-                      if (linkBusy) return;
+                      if (targetBusy) return;
                       const trimmed = currentLinkPath.trim();
                       if (!/\.(md|txt|pdf)$/i.test(trimmed)) {
-                        setLinkError(t("linkFullTextBadExt"));
-                        setLinkDone(false);
+                        setLinkErrorsBySource((prev) => ({
+                          ...prev,
+                          [targetSourceId]: t("linkFullTextBadExt"),
+                        }));
+                        setLinkDoneBySource((prev) => ({
+                          ...prev,
+                          [targetSourceId]: false,
+                        }));
                         return;
                       }
-                      setLinkBusy(true);
-                      setLinkError(null);
-                      setLinkDone(false);
+                      setLinkBusyBySource((prev) => ({ ...prev, [targetSourceId]: true }));
+                      setLinkErrorsBySource((prev) => {
+                        if (!Object.hasOwn(prev, targetSourceId)) return prev;
+                        const next = { ...prev };
+                        delete next[targetSourceId];
+                        return next;
+                      });
+                      setLinkDoneBySource((prev) => ({ ...prev, [targetSourceId]: false }));
                       try {
                         await api(`/projects/${segment(projectId)}/artifacts`, {
                           path: trimmed,
@@ -2690,18 +2703,15 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                           delete next[targetSourceId];
                           return next;
                         });
-                        if (selectedLinkIdRef.current === targetSourceId) {
-                          setLinkDone(true);
-                        }
+                        setLinkDoneBySource((prev) => ({ ...prev, [targetSourceId]: true }));
                         await onEvidenceLinked?.();
                       } catch (failure) {
-                        if (selectedLinkIdRef.current === targetSourceId) {
-                          setLinkError(failure);
-                        }
+                        setLinkErrorsBySource((prev) => ({
+                          ...prev,
+                          [targetSourceId]: failure,
+                        }));
                       } finally {
-                        if (selectedLinkIdRef.current === targetSourceId) {
-                          setLinkBusy(false);
-                        }
+                        setLinkBusyBySource((prev) => ({ ...prev, [targetSourceId]: false }));
                       }
                     }}
                   >
@@ -2718,8 +2728,13 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                         onChange={(event) => {
                           const val = event.target.value;
                           setLinkPathsBySource((prev) => ({ ...prev, [targetSourceId]: val }));
-                          setLinkError(null);
-                          setLinkDone(false);
+                          setLinkErrorsBySource((prev) => {
+                            if (!Object.hasOwn(prev, targetSourceId)) return prev;
+                            const next = { ...prev };
+                            delete next[targetSourceId];
+                            return next;
+                          });
+                          setLinkDoneBySource((prev) => ({ ...prev, [targetSourceId]: false }));
                         }}
                       />
                     </div>
@@ -2727,18 +2742,18 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                       <button
                         type="submit"
                         className="button secondary small"
-                        disabled={linkBusy || !currentLinkPath.trim()}
+                        disabled={targetBusy || !currentLinkPath.trim()}
                       >
-                        {linkBusy ? t("linkFullTextSaving") : t("linkFullTextAction")}
+                        {targetBusy ? t("linkFullTextSaving") : t("linkFullTextAction")}
                       </button>
                     </div>
-                    {linkError !== null &&
-                      (typeof linkError === "string" ? (
-                        <p role="alert" className="error">{linkError}</p>
+                    {targetError !== null &&
+                      (typeof targetError === "string" ? (
+                        <p role="alert" className="error">{targetError}</p>
                       ) : (
-                        <ErrorMessage error={linkError} t={t} />
+                        <ErrorMessage error={targetError} t={t} />
                       ))}
-                    {linkDone && (
+                    {targetDone && (
                       <p role="status" className="saved-note">
                         ✓ {t("linkFullTextDone")}
                       </p>
@@ -2759,12 +2774,19 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
                 return (
                   <>
                     <section>
-                      <h4>{t("librarySavedAbstract")}</h4>
-                      <ReadText value={absText} />
-                    </section>
-                    <section>
                       <h4>{t("catalogMyNotes")}</h4>
                       <ReadText value={notesText} />
+                    </section>
+                    <section className="catalog-original-abstract-toggle">
+                      <button
+                        type="button"
+                        className="button secondary small"
+                        aria-expanded={showOriginalAbstract}
+                        onClick={() => setShowOriginalAbstract((v) => !v)}
+                      >
+                        {t("librarySavedAbstract")}
+                      </button>
+                      {showOriginalAbstract && <ReadText value={absText} />}
                     </section>
                   </>
                 );

@@ -415,8 +415,11 @@ describe("PR B v1.11.0 regression suite", () => {
         onPrepare={vi.fn()}
       />,
     );
-    expect(screen.getByText(tEn("librarySavedAbstract"))).toBeVisible();
     expect(screen.getByText(tEn("catalogMyNotes"))).toBeVisible();
+    expect(screen.getByText("Researcher private note.")).toBeVisible();
+    expect(screen.queryByText("Publisher abstract verbatim.")).toBeNull();
+    await user.click(screen.getByRole("button", { name: tEn("librarySavedAbstract") }));
+    expect(screen.getByText("Publisher abstract verbatim.")).toBeVisible();
     expect(tTw("catalogNativeRegistered")).toBe("已綁定證據摘要");
     expect(tCn("catalogNativeRegistered")).toBe("已绑定证据摘要");
   });
