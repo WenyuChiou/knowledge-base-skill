@@ -2,7 +2,7 @@
   "schema_version": 1,
   "checked_on": "2026-12-14",
   "semantic_source": "workspace-visuals.json",
-  "concept_generator": "Native Image 2 tool; no generated UI screenshots",
+  "concept_generator": "diagram-design v2.6.259 (HTML + inline SVG -> self_check.py --offline -> Playwright @2x PNG); no generated UI screenshots",
   "visual_review": "Coordinator visually inspected bilingual conceptual diagrams, Hero ecosystem posters, GitHub social preview, and live Chromium captures (2880x1800 at 2x DPI from 1440x900 viewport on ephemeral loopback WorkspaceServer at v1.11.0 / 3622ceb, 0 console/page/HTTP errors) for EN/zh-TW parity, Light/Dark contrast, humanized Writing 2.1.0 report summaries, Submission Readiness + Workspace Storage Hygiene, and absence of private paths or credentials: workspace-ui.{en,zh-TW}.png use offline review-demo; showcase-*.{en,zh-TW}.png use isolated 7-paper llm-decision-showcase and summation-demo fixtures; hero-ecosystem.{en,zh-TW}.png (2400x1350) and social-preview.png (1280x640) were composited on v1.11.0.",
   "reproduction": "Regenerate concepts from workspace-visuals.json and the accepted images as style references; check node/edge parity before replacing. Recreate UI captures against actual bundled assets on offline review-demo and seeded local showcase fixtures.",
   "assets": {
@@ -20,27 +20,27 @@
     },
     "workspace-lifecycle.en.png": {
       "kind": "concept",
-      "sha256": "a7d6448573364b76329789b754b68d691b6794f73590d5cf7a964056cc10ad03"
+      "sha256": "be770228edcc53370c1a0520cb40cf976a21e00759941fede23eab45c5ac9fb2"
     },
     "workspace-lifecycle.zh-TW.png": {
       "kind": "concept",
-      "sha256": "cdd237987a22e28955c53f95cd853133baba5e43c67745de33d24490bf56d12a"
+      "sha256": "9521a696aa3fa66c7d05cedc96884af04677f21cf64854d6c2f673f6547b3bef"
     },
     "workspace-writing.en.png": {
       "kind": "concept",
-      "sha256": "dd3c2bd9847b245cb48eed217e80e15d4d8cf5d35fa1471351cdd799c0330b8b"
+      "sha256": "3f5699af64d28c522feebf7a9e81f2c00a1df07e3303cfc3df49d5d3b2f1db60"
     },
     "workspace-writing.zh-TW.png": {
       "kind": "concept",
-      "sha256": "7a291f235a2d3bc1e5e77fc1b5c486e84172900df9c666cdd794a627daf77f63"
+      "sha256": "1ced702d37f1dfb01cb422e2134dec6169789af4c30079aed053e2b46deafa3e"
     },
     "workspace-technical.en.png": {
       "kind": "concept",
-      "sha256": "2bf7de43fafd94dc91d235f1710771f6967d4731280e862bb11b4bb96b96c8f4"
+      "sha256": "e9f4ba73cdf0369d7f2f1da9b5ef86253e1e6dbfedd1f262504bc81b346e0118"
     },
     "workspace-technical.zh-TW.png": {
       "kind": "concept",
-      "sha256": "faa753bbb374e1e6b64007610983d676ba3c37e98b6bba4d67dcefc7bac5547a"
+      "sha256": "c4e31d7ced4445356c81c5f39cf3f26ee129f5bd4dae42ee1b8bfe9fe7bc4979"
     },
     "workspace-ui.en.png": {
       "kind": "actual-chromium-capture",
