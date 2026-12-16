@@ -1,0 +1,1181 @@
+"""Deterministic Stage 4-6 empirical analysis, data, stats, run, and figure verifier."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import itertools
+import json
+import math
+import os
+import re
+import sys
+import tempfile
+from collections import Counter, defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from research_hub.context_cli import _is_linked_or_escaped, _load_yaml_checked
+from research_hub.run_provenance import _has_any_linked_ancestor, _is_linked_node
+
+TOOL_VERSION = "analysis_verifier.v1"
+_NONFINITE_STRINGS = frozenset({"nan", "inf", "-inf", "+inf", "infinity", "-infinity", "+infinity"})
+_NULL_STRINGS = frozenset({"", "na", "n/a", "null", "none", "nil"})
+_UNIT_INTERVAL_KEYS = frozenset({
+    "p", "p_value", "pval", "p_adj", "padj", "q_value", "qval", "fdr",
+    "auc", "roc_auc", "pr_auc", "accuracy", "acc", "precision", "recall",
+    "f1", "f1_score", "sensitivity", "specificity", "prob", "probability",
+    "proportion", "auc_roc", "auroc", "auprc",
+})
+_UPPER_ONE_KEYS = frozenset({"r2", "r_squared"})
+_NONNEG_KEYS = frozenset({
+    "sd", "std", "stdev", "se", "sem", "rmse", "mae", "mse", "variance", "var",
+    "n", "sample_size", "n_total", "n_samples", "count",
+})
+_COUNT_KEYS = frozenset({"n", "sample_size", "n_total", "n_samples"})
+_ID_CANDIDATES = ("id", "sample_id", "subject_id", "patient_id", "entity_id", "record_id", "row_id", "uid")
+_SPLIT_CANDIDATES = ("split", "partition", "subset", "dataset_split")
+_COMPLETE_STATUSES = frozenset({"complete", "completed", "done", "verified"})
+_REMOTE_URL_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
+_SPLIT_STEM_RE = re.compile(
+    r"^(.*?)(?:^|[._-])(train|val|valid|validation|dev|test|holdout)(?:$|[._-])(.*)$"
+)
+_EMBEDDED_FIGURE_SENTINELS = frozenset({
+    "embedded-in-manuscript",
+    "embedded-in-supporting-information",
+    "embedded-in-presentation",
+})
+_KEY_VAL_PAIR_RE = re.compile(
+    r"\b([A-Za-z][A-Za-z0-9_]{0,31})\s*[:=]\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)(?![A-Za-z0-9_.])"
+)
+_STAT_HINT_KEYS = (
+    _UNIT_INTERVAL_KEYS
+    | _UPPER_ONE_KEYS
+    | _NONNEG_KEYS
+    | {"metrics", "results", "ci_low", "ci_lower", "ci_high", "ci_upper", "estimate", "mean", "effect_size", "cohens_d"}
+)
+
+
+def _rel_display(path: Path, resolved_root: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(resolved_root)).replace("\\", "/")
+    except (OSError, ValueError):
+        return str(path).replace("\\", "/")
+
+
+def _safe_under_root(candidate: str | Path, resolved_root: Path) -> tuple[Path | None, str | None]:
+    raw = Path(candidate)
+    target = raw if raw.is_absolute() else (resolved_root / raw)
+    if _is_linked_or_escaped(target, resolved_root):
+        return None, "path escapes workspace or traverses symlink/junction"
+    try:
+        resolved = target.resolve()
+        resolved.relative_to(resolved_root)
+    except (OSError, ValueError):
+        return None, "path escapes workspace root"
+    return resolved, None
+
+
+def _parse_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        fval = float(value)
+        return fval if math.isfinite(fval) else None
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped or stripped.lower() in _NULL_STRINGS or stripped.lower() in _NONFINITE_STRINGS:
+            return None
+        try:
+            fval = float(stripped)
+            return fval if math.isfinite(fval) else None
+        except ValueError:
+            return None
+    return None
+
+
+def _is_nonfinite_token(value: Any) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, str):
+        return value.strip().lower() in _NONFINITE_STRINGS
+    return False
+
+
+def _is_null_token(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() in _NULL_STRINGS
+    return False
+
+
+def _make_finding(gate: str, severity: str, code: str, target: str, message: str) -> dict[str, str]:
+    return {
+        "gate": gate,
+        "severity": severity,
+        "code": code,
+        "target": target,
+        "message": message,
+    }
+
+
+def _split_bucket_and_cohort(stem_lower: str) -> tuple[str, str] | None:
+    m = _SPLIT_STEM_RE.match(stem_lower)
+    if not m:
+        return None
+    prefix = (m.group(1) or "").strip("._-")
+    tok = m.group(2)
+    bucket = "train" if tok == "train" else ("val" if tok in {"val", "valid", "validation", "dev"} else "test")
+    return bucket, prefix
+
+
+def _classify_split_value(raw_label: str) -> str:
+    low = raw_label.strip().lower()
+    if re.search(r"(?:^|[._-])train(?:$|[._-])", low):
+        return "train"
+    if re.search(r"(?:^|[._-])(val|valid|validation|dev)(?:$|[._-])", low):
+        return "val"
+    if re.search(r"(?:^|[._-])(test|holdout)(?:$|[._-])", low):
+        return "test"
+    return low
+
+
+def _discover_table_rows(path: Path) -> tuple[list[str], list[dict[str, Any]], str | None]:
+    suffix = path.suffix.lower()
+    if suffix in {".csv", ".tsv"}:
+        delim = "\t" if suffix == ".tsv" else ","
+        try:
+            with path.open("r", encoding="utf-8", newline="") as fh:
+                reader = csv.DictReader(fh, delimiter=delim)
+                if not reader.fieldnames:
+                    return [], [], "empty file or missing header row"
+                cols = [c.strip() for c in reader.fieldnames if c is not None]
+                rows = [{(k or "").strip(): v for k, v in row.items()} for row in reader]
+                return cols, rows, None
+        except (OSError, UnicodeError, csv.Error) as exc:
+            return [], [], f"unreadable ({type(exc).__name__}: {exc})"
+
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        return [], [], f"unreadable ({type(exc).__name__})"
+
+    if suffix == ".jsonl":
+        rows: list[dict[str, Any]] = []
+        for idx, line in enumerate(raw.splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError as exc:
+                return [], [], f"invalid JSONL at line {idx}: {exc.msg}"
+            if not isinstance(obj, dict):
+                return [], [], f"JSONL line {idx} must be an object"
+            rows.append(obj)
+        cols = list(dict.fromkeys(k for r in rows for k in r.keys()))
+        return cols, rows, None
+
+    if suffix == ".json":
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            return [], [], f"invalid JSON: {exc.msg}"
+        if isinstance(obj, list):
+            dict_rows = [r for r in obj if isinstance(r, dict)]
+            if len(dict_rows) != len(obj):
+                return [], [], "JSON array rows must be objects"
+            cols = list(dict.fromkeys(k for r in dict_rows for k in r.keys()))
+            return cols, dict_rows, None
+        if isinstance(obj, dict):
+            for key in ("rows", "records", "data", "items"):
+                if isinstance(obj.get(key), list):
+                    dict_rows = [r for r in obj[key] if isinstance(r, dict)]
+                    cols = list(dict.fromkeys(k for r in dict_rows for k in r.keys()))
+                    return cols, dict_rows, None
+            return list(obj.keys()), [obj], None
+        return [], [], "unsupported JSON root type"
+
+    return [], [], f"unsupported dataset format ({suffix})"
+
+
+def _collect_data_specs(
+    root: Path,
+    data_dict: dict[str, Any],
+    explicit_data: list[Path] | None,
+    findings: list[dict[str, str]],
+) -> tuple[list[tuple[Path, dict[str, Any]]], set[Path]]:
+    specs: list[tuple[Path, dict[str, Any]]] = []
+    seen: set[Path] = set()
+    manifest_meta_by_path: dict[Path, dict[str, Any]] = {}
+
+    def _register_manifest_entry(raw_path: str, meta: dict[str, Any]) -> None:
+        if _REMOTE_URL_RE.match(raw_path):
+            return
+        safe_p, err = _safe_under_root(raw_path, root)
+        if err or safe_p is None:
+            if not explicit_data:
+                findings.append(_make_finding("DATA", "FAIL", "DATA.PATH_ESCAPE", raw_path, err or "unsafe path"))
+            return
+        if safe_p.is_dir():
+            for pat in ("*.csv", "*.tsv", "*.jsonl", "*.json"):
+                for child in sorted(safe_p.glob(pat)):
+                    if child.is_file() and not _is_linked_or_escaped(child, root):
+                        manifest_meta_by_path[child.resolve()] = meta
+                        if not explicit_data and child.resolve() not in seen:
+                            seen.add(child.resolve())
+                            specs.append((child.resolve(), meta))
+            return
+        if not safe_p.exists() or not safe_p.is_file():
+            if not explicit_data:
+                findings.append(_make_finding("DATA", "FAIL", "DATA.MISSING_FILE", raw_path, "declared dataset missing"))
+            return
+        manifest_meta_by_path[safe_p] = meta
+        if not explicit_data and safe_p not in seen:
+            seen.add(safe_p)
+            specs.append((safe_p, meta))
+
+    for section_key in ("datasets", "files", "sources", "tables"):
+        items = data_dict.get(section_key)
+        if isinstance(items, list):
+            for entry in items:
+                if isinstance(entry, dict) and (entry.get("path") or entry.get("location")):
+                    _register_manifest_entry(str(entry.get("path") or entry.get("location")), entry)
+                elif isinstance(entry, str):
+                    _register_manifest_entry(entry, {})
+        elif isinstance(items, dict):
+            for key, entry in items.items():
+                if isinstance(entry, dict) and (entry.get("path") or entry.get("location")):
+                    _register_manifest_entry(str(entry.get("path") or entry.get("location")), entry)
+                elif isinstance(entry, str):
+                    _register_manifest_entry(entry, {"name": str(key)})
+
+    if explicit_data:
+        for p in explicit_data:
+            safe_p, err = _safe_under_root(p, root)
+            if err or safe_p is None:
+                findings.append(_make_finding("DATA", "FAIL", "DATA.PATH_ESCAPE", str(p), err or "unsafe path"))
+                continue
+            if not safe_p.exists() or not safe_p.is_file():
+                findings.append(_make_finding("DATA", "FAIL", "DATA.MISSING_FILE", str(p), "explicit dataset missing"))
+                continue
+            if safe_p not in seen:
+                seen.add(safe_p)
+                specs.append((safe_p, manifest_meta_by_path.get(safe_p, {})))
+        return specs, seen
+
+    data_dir = root / "data"
+    if data_dir.is_dir() and not _is_linked_or_escaped(data_dir, root):
+        for pat in ("*.csv", "*.tsv", "*.jsonl", "*.json"):
+            for child in sorted(data_dir.glob(pat)):
+                if child.is_file() and not _is_linked_or_escaped(child, root):
+                    res = child.resolve()
+                    if res not in seen:
+                        seen.add(res)
+                        specs.append((res, manifest_meta_by_path.get(res, {})))
+    return specs, seen
+
+
+def _find_col(cols: list[str], preferred: str | None, fallbacks: tuple[str, ...]) -> str | None:
+    lower_map = {c.lower(): c for c in cols}
+    if preferred and preferred.lower() in lower_map:
+        return lower_map[preferred.lower()]
+    for cand in fallbacks:
+        if cand in lower_map:
+            return lower_map[cand]
+    return None
+
+
+def _check_data_gate(
+    root: Path,
+    data_dict: dict[str, Any],
+    explicit_data: list[Path] | None,
+    initial_findings: list[dict[str, str]],
+) -> tuple[str, str, list[dict[str, str]], dict[str, Any]]:
+    findings: list[dict[str, str]] = list(initial_findings)
+    specs, seen_files = _collect_data_specs(root, data_dict, explicit_data, findings)
+    if not specs and not findings:
+        return "SKIP", "no datasets declared or found under data/", findings, {"datasets": [], "paths": set()}
+
+    dataset_stats: list[dict[str, Any]] = []
+    # cohort_prefix -> bucket (train|val|test) -> set of IDs
+    cohort_splits: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+
+    for path, meta in specs:
+        rel = _rel_display(path, root)
+        cols, rows, err = _discover_table_rows(path)
+        if err:
+            findings.append(_make_finding("DATA", "FAIL", "DATA.UNREADABLE", rel, err))
+            continue
+        if not rows:
+            findings.append(_make_finding("DATA", "FAIL", "DATA.EMPTY_DATASET", rel, "0 data rows"))
+            continue
+
+        declared_n = meta.get("n_rows") or meta.get("rows") or meta.get("n")
+        if isinstance(declared_n, int) and not isinstance(declared_n, bool) and declared_n >= 0 and len(rows) != declared_n:
+            findings.append(
+                _make_finding(
+                    "DATA",
+                    "FAIL",
+                    "DATA.ROW_COUNT_MISMATCH",
+                    rel,
+                    f"actual {len(rows)} rows != declared {declared_n}",
+                )
+            )
+
+        id_col = _find_col(cols, meta.get("id_column") or meta.get("primary_key"), _ID_CANDIDATES)
+        split_col = _find_col(cols, meta.get("split_column"), _SPLIT_CANDIDATES)
+
+        if id_col:
+            seen_ids = [str(r.get(id_col)).strip() for r in rows if not _is_null_token(r.get(id_col))]
+            stem_info = _split_bucket_and_cohort(path.stem.lower())
+            if stem_info:
+                bucket, cohort = stem_info
+                cohort_splits[cohort][bucket].update(seen_ids)
+
+            if split_col:
+                split_groups: dict[str, set[str]] = defaultdict(set)
+                same_split_dups = 0
+                for r in rows:
+                    raw_iv = r.get(id_col)
+                    raw_sv = r.get(split_col)
+                    if _is_null_token(raw_iv) or _is_null_token(raw_sv):
+                        continue
+                    iv = str(raw_iv).strip()
+                    sv = _classify_split_value(str(raw_sv))
+                    if iv in split_groups[sv]:
+                        same_split_dups += 1
+                    split_groups[sv].add(iv)
+                if same_split_dups:
+                    findings.append(
+                        _make_finding(
+                            "DATA",
+                            "FAIL",
+                            "DATA.DUPLICATE_ID",
+                            rel,
+                            f"{same_split_dups} duplicate {id_col!r} inside same split",
+                        )
+                    )
+                for g1, g2 in itertools.combinations(sorted(split_groups.keys()), 2):
+                    overlap = split_groups[g1] & split_groups[g2]
+                    if overlap:
+                        findings.append(
+                            _make_finding(
+                                "DATA",
+                                "FAIL",
+                                "DATA.SPLIT_LEAKAGE",
+                                rel,
+                                f"{len(overlap)} shared {id_col} across {g1} & {g2}",
+                            )
+                        )
+            else:
+                dups = [k for k, c in Counter(seen_ids).items() if c > 1]
+                if dups:
+                    findings.append(
+                        _make_finding(
+                            "DATA",
+                            "FAIL",
+                            "DATA.DUPLICATE_ID",
+                            rel,
+                            f"{len(dups)} duplicate {id_col!r} value(s)",
+                        )
+                    )
+
+        for col in cols:
+            vals = [r.get(col) for r in rows]
+            nonfinite_cnt = sum(1 for v in vals if _is_nonfinite_token(v))
+            if nonfinite_cnt > 0:
+                findings.append(
+                    _make_finding(
+                        "DATA",
+                        "FAIL",
+                        "DATA.NONFINITE_VALUES",
+                        f"{rel}:{col}",
+                        f"{nonfinite_cnt} NaN/Inf value(s) in column {col!r}",
+                    )
+                )
+            non_null = [str(v).strip() for v in vals if not _is_null_token(v)]
+            if not non_null and nonfinite_cnt == 0:
+                findings.append(
+                    _make_finding("DATA", "WARN", "DATA.ALL_NULL_COLUMN", f"{rel}:{col}", f"column {col!r} is 100% null")
+                )
+            elif non_null and len(rows) >= 3 and len(set(non_null)) == 1 and col not in {split_col, id_col}:
+                findings.append(
+                    _make_finding("DATA", "WARN", "DATA.CONSTANT_COLUMN", f"{rel}:{col}", f"column {col!r} has zero variance")
+                )
+
+        dataset_stats.append(
+            {
+                "path": rel,
+                "abs_path": path,
+                "rows": len(rows),
+                "cols": len(cols),
+                "mtime": path.stat().st_mtime,
+                "is_split": _split_bucket_and_cohort(path.stem.lower()) is not None,
+            }
+        )
+
+    for cohort, buckets in sorted(cohort_splits.items()):
+        for b1, b2 in (("train", "val"), ("train", "test"), ("val", "test")):
+            overlap = buckets.get(b1, set()) & buckets.get(b2, set())
+            if overlap:
+                scope_label = f"data/{cohort}_*" if cohort else "data/*"
+                findings.append(
+                    _make_finding(
+                        "DATA",
+                        "FAIL",
+                        "DATA.SPLIT_LEAKAGE",
+                        scope_label,
+                        f"{len(overlap)} shared ID(s) across {b1} & {b2} split files",
+                    )
+                )
+
+    status = "FAIL" if any(f["severity"] == "FAIL" for f in findings) else ("WARN" if findings else "PASS")
+    if findings:
+        summary = findings[0]["message"]
+    else:
+        total_rows = sum(d["rows"] for d in dataset_stats)
+        summary = f"{len(dataset_stats)} dataset(s) verified ({total_rows} rows)"
+    return status, summary, findings, {"datasets": dataset_stats, "paths": seen_files}
+
+
+def _walk_numeric_nodes(obj: Any, prefix: str, sink: list[tuple[str, dict[str, Any]]]) -> None:
+    if isinstance(obj, dict):
+        sink.append((prefix, obj))
+        for k, v in obj.items():
+            if isinstance(v, (dict, list)):
+                _walk_numeric_nodes(v, f"{prefix}.{k}" if prefix else str(k), sink)
+    elif isinstance(obj, list):
+        for idx, item in enumerate(obj):
+            if isinstance(item, (dict, list)):
+                _walk_numeric_nodes(item, f"{prefix}[{idx}]", sink)
+
+
+def _check_stats_gate(
+    root: Path,
+    exp_matrix: dict[str, Any],
+    data_dict: dict[str, Any],
+    data_ctx: dict[str, Any],
+    run_files: list[Path],
+    explicit_results: list[Path] | None,
+) -> tuple[str, str, list[dict[str, str]], dict[str, list[float]], dict[str, dict[str, list[float]]], set[Path]]:
+    findings: list[dict[str, str]] = []
+    result_files: list[Path] = []
+    seen: set[Path] = set()
+    flat_metrics: dict[str, list[float]] = defaultdict(list)
+    by_source_metrics: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+
+    def _add_res(raw_path: str | Path) -> None:
+        safe_p, err = _safe_under_root(raw_path, root)
+        if err or safe_p is None:
+            findings.append(_make_finding("STATS", "FAIL", "STATS.PATH_ESCAPE", str(raw_path), err or "unsafe path"))
+            return
+        if not safe_p.exists() or not safe_p.is_file():
+            if explicit_results:
+                findings.append(_make_finding("STATS", "FAIL", "STATS.MISSING_FILE", str(raw_path), "explicit result file missing"))
+            return
+        if safe_p not in seen:
+            seen.add(safe_p)
+            result_files.append(safe_p)
+
+    if explicit_results:
+        for p in explicit_results:
+            _add_res(p)
+    else:
+        for exp in exp_matrix.get("experiments", []) if isinstance(exp_matrix.get("experiments"), list) else []:
+            if not isinstance(exp, dict):
+                continue
+            status_str = str(exp.get("status") or "").strip().lower()
+            if status_str not in _COMPLETE_STATUSES:
+                continue
+            for key in ("output_path", "result_path", "metrics_path"):
+                val = exp.get(key)
+                if isinstance(val, str) and val.lower().endswith((".json", ".csv", ".tsv")):
+                    _add_res(val)
+            for item in exp.get("outputs", []) if isinstance(exp.get("outputs"), list) else []:
+                if isinstance(item, str) and item.lower().endswith((".json", ".csv", ".tsv")):
+                    _add_res(item)
+        for rf in run_files:
+            if _is_linked_or_escaped(rf, root):
+                continue
+            try:
+                receipt = json.loads(rf.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                continue
+            if isinstance(receipt, dict) and isinstance(receipt.get("outputs"), list):
+                for out in receipt["outputs"]:
+                    rel = out.get("path") if isinstance(out, dict) else out
+                    if isinstance(rel, str) and rel.lower().endswith((".json", ".csv", ".tsv")):
+                        _add_res(rel)
+        res_dir = root / "results"
+        if res_dir.is_dir() and not _is_linked_or_escaped(res_dir, root):
+            for pat in ("*.json", "*.csv", "*.tsv"):
+                for child in sorted(res_dir.glob(pat)):
+                    if child.is_file() and not _is_linked_or_escaped(child, root):
+                        _add_res(child.relative_to(root))
+
+    sources: list[tuple[str, Any, bool]] = []
+    for rp in result_files:
+        rel = _rel_display(rp, root)
+        if rp.suffix.lower() == ".json":
+            try:
+                loaded = json.loads(rp.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                findings.append(_make_finding("STATS", "FAIL", "STATS.UNREADABLE", rel, f"invalid/unreadable JSON ({exc})"))
+                continue
+            if loaded is None or loaded == {} or loaded == []:
+                findings.append(_make_finding("STATS", "WARN", "STATS.EMPTY_METRICS", rel, "result JSON contains no metrics"))
+                continue
+            sources.append((rel, loaded, True))
+        else:
+            _cols, rows, err = _discover_table_rows(rp)
+            if err:
+                findings.append(_make_finding("STATS", "FAIL", "STATS.UNREADABLE", rel, err))
+                continue
+            if not rows:
+                findings.append(_make_finding("STATS", "WARN", "STATS.EMPTY_METRICS", rel, "result table has 0 data rows"))
+                continue
+            sources.append((rel, rows, True))
+
+    exp_list = exp_matrix.get("experiments")
+    if isinstance(exp_list, list) and exp_list:
+        exp_nodes: list[tuple[str, dict[str, Any]]] = []
+        _walk_numeric_nodes(exp_list, "", exp_nodes)
+        if any(str(k).lower() in _STAT_HINT_KEYS for _p, node in exp_nodes for k in node.keys()):
+            sources.append((".research/experiment_matrix.yml", exp_list, False))
+
+    if not sources and not findings:
+        return "SKIP", "no result files or experiment metrics found", findings, flat_metrics, by_source_metrics, seen
+
+    declared_n: int | None = None
+    n_total_raw = data_dict.get("n_total")
+    if isinstance(n_total_raw, int) and not isinstance(n_total_raw, bool):
+        declared_n = int(n_total_raw)
+    elif len(data_ctx.get("datasets", [])) == 1 and not data_ctx["datasets"][0]["is_split"]:
+        declared_n = int(data_ctx["datasets"][0]["rows"])
+
+    pvals_found = 0
+    has_uncertainty_note = False
+    has_mult_adj = False
+    metric_hits = 0
+
+    for src_label, payload, is_file_source in sources:
+        nodes: list[tuple[str, dict[str, Any]]] = []
+        _walk_numeric_nodes(payload, "", nodes)
+        src_hits = 0
+        for sub_path, d in nodes:
+            loc = f"{src_label}:{sub_path}" if sub_path else src_label
+            lower_keys = {str(k).lower(): k for k in d.keys()}
+
+            for lk, orig_k in lower_keys.items():
+                val = d[orig_k]
+                if _is_nonfinite_token(val):
+                    src_hits += 1
+                    findings.append(
+                        _make_finding("STATS", "FAIL", "STATS.NONFINITE_METRIC", f"{loc}.{orig_k}", f"non-finite value {val!r}")
+                    )
+                    continue
+                fval = _parse_float(val)
+                if fval is None:
+                    continue
+                if lk in _STAT_HINT_KEYS:
+                    src_hits += 1
+                flat_metrics[lk].append(fval)
+                by_source_metrics[src_label][lk].append(fval)
+                if lk in _UNIT_INTERVAL_KEYS:
+                    if not (0.0 <= fval <= 1.0):
+                        findings.append(
+                            _make_finding("STATS", "FAIL", "STATS.OUT_OF_RANGE", f"{loc}.{orig_k}", f"{orig_k}={fval} outside [0, 1]")
+                        )
+                    if lk in {"p", "p_value", "pval"}:
+                        pvals_found += 1
+                    if lk in {"p_adj", "padj", "q_value", "qval", "fdr"}:
+                        has_mult_adj = True
+                elif lk in _UPPER_ONE_KEYS and fval > 1.0:
+                    findings.append(
+                        _make_finding("STATS", "FAIL", "STATS.OUT_OF_RANGE", f"{loc}.{orig_k}", f"{orig_k}={fval} > 1.0")
+                    )
+                if lk in _NONNEG_KEYS and fval < 0.0:
+                    findings.append(
+                        _make_finding("STATS", "FAIL", "STATS.NEGATIVE_SCALE", f"{loc}.{orig_k}", f"{orig_k}={fval} < 0")
+                    )
+                if lk in _COUNT_KEYS and declared_n is not None and fval > declared_n:
+                    findings.append(
+                        _make_finding(
+                            "STATS",
+                            "FAIL",
+                            "STATS.SAMPLE_SIZE_MISMATCH",
+                            f"{loc}.{orig_k}",
+                            f"reported {orig_k}={int(fval)} exceeds dataset N={declared_n}",
+                        )
+                    )
+
+            ci_low = _parse_float(d.get(lower_keys.get("ci_low", "") or lower_keys.get("ci_lower", "")))
+            ci_high = _parse_float(d.get(lower_keys.get("ci_high", "") or lower_keys.get("ci_upper", "")))
+            if ci_low is not None or ci_high is not None:
+                src_hits += 1
+                has_uncertainty_note = True
+            if any(
+                k in lower_keys and d[lower_keys[k]] not in (None, False, "", "none")
+                for k in ("sd", "std", "se", "sem", "ci", "effect_size", "cohens_d")
+            ):
+                has_uncertainty_note = True
+            if any(
+                k in lower_keys and str(d[lower_keys[k]]).strip().lower() not in {"", "false", "0", "none", "null"}
+                for k in ("correction", "multiplicity", "adjusted")
+            ):
+                has_mult_adj = True
+
+            if ci_low is not None and ci_high is not None:
+                est = None
+                for ek in ("estimate", "mean", "point", "value", "effect", "auc", "score", "accuracy", "r2", "effect_size"):
+                    if ek in lower_keys:
+                        est = _parse_float(d[lower_keys[ek]])
+                        if est is not None:
+                            break
+                if ci_low > ci_high or (est is not None and (est < ci_low or est > ci_high)):
+                    findings.append(
+                        _make_finding(
+                            "STATS",
+                            "FAIL",
+                            "STATS.CI_BOUNDS",
+                            loc,
+                            f"invalid CI [{ci_low}, {ci_high}]" + (f" around {est}" if est is not None else ""),
+                        )
+                    )
+        if is_file_source and src_hits == 0:
+            findings.append(_make_finding("STATS", "WARN", "STATS.EMPTY_METRICS", src_label, "no recognizable numeric metrics found"))
+        metric_hits += src_hits
+
+    if pvals_found > 0 and not has_uncertainty_note:
+        findings.append(
+            _make_finding(
+                "STATS",
+                "WARN",
+                "STATS.MISSING_UNCERTAINTY",
+                sources[0][0],
+                "p-value reported without CI, SE/SD, or effect size",
+            )
+        )
+    if pvals_found >= 2 and not has_mult_adj:
+        findings.append(
+            _make_finding(
+                "STATS",
+                "WARN",
+                "STATS.UNADJUSTED_MULTIPLICITY",
+                sources[0][0],
+                f"{pvals_found} p-values with no multiplicity adjustment field",
+            )
+        )
+
+    if not findings and metric_hits == 0 and not result_files:
+        return "SKIP", "no result files or experiment metrics found", findings, flat_metrics, by_source_metrics, seen
+
+    status = "FAIL" if any(f["severity"] == "FAIL" for f in findings) else ("WARN" if findings else "PASS")
+    summary = findings[0]["message"] if findings else f"{len(result_files)} result file(s) verified ({metric_hits} metric checks)"
+    return status, summary, findings, flat_metrics, by_source_metrics, seen
+
+
+def _check_input_mtime(root: Path, raw_inputs: Any, fallback_mtime: float | None) -> float | None:
+    if isinstance(raw_inputs, list) and raw_inputs:
+        mtimes: list[float] = []
+        for item in raw_inputs:
+            rel = item.get("path") if isinstance(item, dict) else item
+            if not isinstance(rel, str):
+                continue
+            safe_p, err = _safe_under_root(rel, root)
+            if not err and safe_p and safe_p.exists():
+                mtimes.append(safe_p.stat().st_mtime)
+        if mtimes:
+            return max(mtimes)
+    return fallback_mtime
+
+
+def _check_runs_gate(
+    root: Path,
+    exp_matrix: dict[str, Any],
+    claims_entries: list[tuple[str, dict[str, Any]]],
+    run_files: list[Path],
+    data_ctx: dict[str, Any],
+    initial_findings: list[dict[str, str]],
+) -> tuple[str, str, list[dict[str, str]]]:
+    findings: list[dict[str, str]] = list(initial_findings)
+    experiments = exp_matrix.get("experiments") if isinstance(exp_matrix.get("experiments"), list) else []
+    fallback_data_mtime = max((d["mtime"] for d in data_ctx.get("datasets", [])), default=None)
+    checked = 0
+
+    for exp in experiments:
+        if not isinstance(exp, dict):
+            continue
+        eid = str(exp.get("id") or exp.get("name") or "exp")
+        status_str = str(exp.get("status") or "").strip().lower()
+        if status_str not in _COMPLETE_STATUSES:
+            continue
+        checked += 1
+        out_items: list[str] = []
+        for key in ("output_path", "result_path", "metrics_path"):
+            if exp.get(key):
+                out_items.append(str(exp[key]))
+        if isinstance(exp.get("outputs"), list):
+            out_items.extend(str(x) for x in exp["outputs"] if x)
+        if not out_items:
+            findings.append(_make_finding("RUNS", "WARN", "RUNS.NO_DECLARED_OUTPUT", f".research/experiment_matrix.yml:{eid}", f"{eid} marked complete without output paths"))
+        input_mtime = _check_input_mtime(root, exp.get("inputs"), fallback_data_mtime)
+        for item in out_items:
+            safe_p, err = _safe_under_root(item, root)
+            if err or safe_p is None:
+                findings.append(_make_finding("RUNS", "FAIL", "RUNS.PATH_ESCAPE", item, err or "unsafe path"))
+            elif not safe_p.exists() or safe_p.stat().st_size == 0:
+                findings.append(_make_finding("RUNS", "FAIL", "RUNS.MISSING_OUTPUT", item, f"{eid} output missing or 0 bytes"))
+            elif input_mtime and safe_p.stat().st_mtime + 2.0 < input_mtime:
+                findings.append(_make_finding("RUNS", "WARN", "RUNS.STALE_OUTPUT", item, f"{eid} output older than input dataset"))
+        if "seed" not in exp and "random_seed" not in exp:
+            findings.append(_make_finding("RUNS", "WARN", "RUNS.MISSING_SEED", f".research/experiment_matrix.yml:{eid}", f"{eid} missing `seed` provenance"))
+
+    for cl_src, claims_data in claims_entries:
+        claims = claims_data.get("claims") if isinstance(claims_data.get("claims"), list) else []
+        for cl in claims:
+            if not isinstance(cl, dict):
+                continue
+            cid = str(cl.get("id") or "claim")
+            ev_type = str(cl.get("evidence_type") or "").strip()
+            c_status = str(cl.get("status") or "").strip()
+            ev_arts = cl.get("evidence_artifacts") if isinstance(cl.get("evidence_artifacts"), list) else []
+            if c_status == "supported" and ev_type in {"dataset_output", "run_receipt"}:
+                checked += 1
+                art_paths = [
+                    str(art.get("path") if isinstance(art, dict) else art)
+                    for art in ev_arts
+                    if (art.get("path") if isinstance(art, dict) else art)
+                ]
+                if not art_paths:
+                    findings.append(
+                        _make_finding("RUNS", "FAIL", "RUNS.MISSING_OUTPUT", f"{cl_src}:{cid}", f"supported empirical claim {cid} has no evidence_artifacts")
+                    )
+                    continue
+                for art_path in art_paths:
+                    safe_p, err = _safe_under_root(art_path, root)
+                    if err or safe_p is None:
+                        findings.append(_make_finding("RUNS", "FAIL", "RUNS.PATH_ESCAPE", f"{cid}:{art_path}", err or "unsafe path"))
+                    elif not safe_p.exists() or safe_p.stat().st_size == 0:
+                        findings.append(_make_finding("RUNS", "FAIL", "RUNS.MISSING_OUTPUT", art_path, f"claim {cid} artifact missing or empty"))
+
+    for rf in run_files:
+        checked += 1
+        rel_rf = _rel_display(rf, root)
+        if _is_linked_or_escaped(rf, root):
+            findings.append(_make_finding("RUNS", "FAIL", "RUNS.PATH_ESCAPE", rel_rf, "run receipt path escapes workspace or traverses symlink/junction"))
+            continue
+        try:
+            receipt = json.loads(rf.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            findings.append(_make_finding("RUNS", "FAIL", "RUNS.CORRUPT_RECEIPT", rel_rf, str(exc)))
+            continue
+        if not isinstance(receipt, dict):
+            findings.append(_make_finding("RUNS", "FAIL", "RUNS.CORRUPT_RECEIPT", rel_rf, "run receipt JSON must be an object"))
+            continue
+        outputs = receipt.get("outputs")
+        if outputs is not None and not isinstance(outputs, list):
+            findings.append(_make_finding("RUNS", "FAIL", "RUNS.CORRUPT_RECEIPT", rel_rf, "receipt `outputs` must be a list"))
+            continue
+        rec_input_mtime = _check_input_mtime(root, receipt.get("inputs"), fallback_data_mtime)
+        for out in outputs or []:
+            rel = out.get("path") if isinstance(out, dict) else out
+            if not isinstance(rel, str) or not rel.strip():
+                continue
+            safe_p, err = _safe_under_root(rel, root)
+            if err or safe_p is None:
+                findings.append(_make_finding("RUNS", "FAIL", "RUNS.PATH_ESCAPE", rel, err or "unsafe path"))
+            elif not safe_p.exists() or safe_p.stat().st_size == 0:
+                findings.append(_make_finding("RUNS", "FAIL", "RUNS.MISSING_OUTPUT", rel, f"receipt {rel_rf} output missing/empty"))
+            else:
+                expected_sha = out.get("sha256") if isinstance(out, dict) else None
+                if isinstance(expected_sha, str) and expected_sha.strip():
+                    actual_sha = hashlib.sha256(safe_p.read_bytes()).hexdigest()
+                    if actual_sha != expected_sha.strip().lower():
+                        findings.append(
+                            _make_finding(
+                                "RUNS",
+                                "FAIL",
+                                "RUNS.DIGEST_MISMATCH",
+                                rel,
+                                f"output SHA-256 changed since receipt {rel_rf} was recorded",
+                            )
+                        )
+                if rec_input_mtime and safe_p.stat().st_mtime + 2.0 < rec_input_mtime:
+                    findings.append(_make_finding("RUNS", "WARN", "RUNS.STALE_OUTPUT", rel, f"receipt {rel_rf} output older than input"))
+
+    if checked == 0 and not findings:
+        return "SKIP", "no completed runs, receipts, or supported empirical claims found", findings
+
+    status = "FAIL" if any(f["severity"] == "FAIL" for f in findings) else ("WARN" if findings else "PASS")
+    summary = findings[0]["message"] if findings else f"{checked} run/claim provenance record(s) verified"
+    return status, summary, findings
+
+
+def _check_figures_gate(
+    root: Path,
+    figures_entries: list[tuple[str, dict[str, Any]]],
+    claims_entries: list[tuple[str, dict[str, Any]]],
+    flat_metrics: dict[str, list[float]],
+    by_source_metrics: dict[str, dict[str, list[float]]],
+    initial_findings: list[dict[str, str]],
+) -> tuple[str, str, list[dict[str, str]]]:
+    findings: list[dict[str, str]] = list(initial_findings)
+    claim_ids = {
+        str(c.get("id"))
+        for _src, cdata in claims_entries
+        for c in (cdata.get("claims") if isinstance(cdata.get("claims"), list) else [])
+        if isinstance(c, dict) and c.get("id")
+    }
+    has_claims_index = bool(claims_entries)
+
+    all_entries: list[tuple[str, Any]] = []
+    for fsrc, fdata in figures_entries:
+        for group_key in ("figures", "tables"):
+            grp = fdata.get(group_key)
+            if grp is not None and not isinstance(grp, list):
+                findings.append(_make_finding("FIGURES", "FAIL", "FIGURES.INVALID_SCHEMA", fsrc, f"`{group_key}` must be a list"))
+                continue
+            for item in grp or []:
+                all_entries.append((fsrc, item))
+
+    if not all_entries and not findings:
+        fig_dir = root / "figures"
+        if fig_dir.is_dir() and not _is_linked_or_escaped(fig_dir, root):
+            raw_files = [p for p in sorted(fig_dir.iterdir()) if p.is_file()]
+            if raw_files:
+                findings.append(
+                    _make_finding("FIGURES", "WARN", "FIGURES.UNINDEXED_ASSETS", "figures/", f"{len(raw_files)} asset(s) present without .paper/figures.yml index")
+                )
+                return "WARN", findings[0]["message"], findings
+        return "SKIP", "no .paper/figures.yml or figures/ assets found", findings
+
+    seen_ids: set[str] = set()
+    verified_entries = 0
+    for fsrc, fig in all_entries:
+        if not isinstance(fig, dict):
+            findings.append(_make_finding("FIGURES", "FAIL", "FIGURES.INVALID_ENTRY", fsrc, "figure/table entry must be a mapping"))
+            continue
+        fid = str(fig.get("id") or "fig")
+        if fid in seen_ids:
+            findings.append(_make_finding("FIGURES", "FAIL", "FIGURES.DUPLICATE_ID", f"{fsrc}:{fid}", f"duplicate figure/table id {fid!r}"))
+        seen_ids.add(fid)
+
+        fpath = fig.get("file") or fig.get("path")
+        checked_something = False
+        if fpath:
+            f_str = str(fpath).strip()
+            check_target = str(fig.get("document_path") or "") if f_str in _EMBEDDED_FIGURE_SENTINELS else f_str
+            if check_target:
+                checked_something = True
+                safe_p, err = _safe_under_root(check_target, root)
+                if err or safe_p is None:
+                    findings.append(_make_finding("FIGURES", "FAIL", "FIGURES.PATH_ESCAPE", f"{fid}:{check_target}", err or "unsafe path"))
+                elif not safe_p.exists() or safe_p.stat().st_size == 0:
+                    findings.append(_make_finding("FIGURES", "FAIL", "FIGURES.MISSING_ASSET", check_target, f"asset {fid} missing or 0 bytes"))
+            elif f_str in _EMBEDDED_FIGURE_SENTINELS:
+                findings.append(_make_finding("FIGURES", "WARN", "FIGURES.MISSING_ASSET", f"{fsrc}:{fid}", f"embedded asset {fid} missing document_path"))
+
+        if has_claims_index:
+            for cid in fig.get("supports_claims", []) if isinstance(fig.get("supports_claims"), list) else []:
+                checked_something = True
+                if str(cid) not in claim_ids:
+                    findings.append(
+                        _make_finding("FIGURES", "FAIL", "FIGURES.ORPHAN_CLAIM_LINK", f"{fsrc}:{fid}", f"supports unknown claim {cid!r}")
+                    )
+
+        kn_raw = fig.get("key_numbers")
+        kn_texts = [str(x) for x in kn_raw] if isinstance(kn_raw, list) else ([str(kn_raw)] if kn_raw is not None else [])
+        src_ref = str(fig.get("source_artifact") or fig.get("source") or "").replace("\\", "/").lstrip("./")
+        metric_pool = by_source_metrics.get(src_ref, flat_metrics) if (src_ref and src_ref in by_source_metrics) else flat_metrics
+
+        for kn in kn_texts:
+            for m in _KEY_VAL_PAIR_RE.finditer(kn):
+                metric_key = m.group(1).lower()
+                fig_val = _parse_float(m.group(2))
+                if fig_val is not None and metric_key in metric_pool and metric_pool[metric_key]:
+                    checked_something = True
+                    candidates = metric_pool[metric_key]
+                    if not any(abs(fig_val - rv) <= max(1e-9, abs(rv) * 1e-3) for rv in candidates):
+                        findings.append(
+                            _make_finding(
+                                "FIGURES",
+                                "FAIL",
+                                "FIGURES.NUMBER_MISMATCH",
+                                f"{fsrc}:{fid}",
+                                f"{metric_key}={fig_val} disagrees with recorded result value(s) {candidates}",
+                            )
+                        )
+        if not checked_something and not kn_texts:
+            findings.append(_make_finding("FIGURES", "WARN", "FIGURES.MISSING_ASSET", f"{fsrc}:{fid}", f"entry {fid} has no file, document_path, or key_numbers"))
+        else:
+            verified_entries += 1
+
+    status = "FAIL" if any(f["severity"] == "FAIL" for f in findings) else ("WARN" if findings else "PASS")
+    summary = findings[0]["message"] if findings else f"{verified_entries} figure/table asset(s) verified"
+    return status, summary, findings
+
+
+def verify_analysis(
+    project_root: Path,
+    *,
+    data_paths: list[Path] | None = None,
+    result_paths: list[Path] | None = None,
+    strict: bool = False,
+    write_report: Path | None = None,
+) -> dict[str, Any]:
+    """Run all 4 deterministic Stage 4-6 empirical verification gates on a project."""
+    raw_root = Path(project_root).expanduser()
+    if _is_linked_or_escaped(raw_root, raw_root) or not raw_root.exists() or not raw_root.is_dir():
+        return {
+            "schema_version": TOOL_VERSION,
+            "ok": False,
+            "verdict": "FAIL",
+            "project_root": str(project_root),
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "counts": {"fail": 1, "warn": 0, "skip": 3, "pass": 0},
+            "gates": {g: {"status": "FAIL" if g == "DATA" else "SKIP", "summary": "invalid project root"} for g in ("DATA", "STATS", "RUNS", "FIGURES")},
+            "findings": [_make_finding("DATA", "FAIL", "DATA.INVALID_ROOT", str(project_root), "project root missing or unsafe")],
+        }
+    root = raw_root.resolve()
+
+    gate_init: dict[str, list[dict[str, str]]] = defaultdict(list)
+
+    def _safe_load(rel: Path, gate: str, code_esc: str, code_yaml: str) -> dict[str, Any] | None:
+        cand = root / rel
+        if _is_linked_or_escaped(cand, root):
+            gate_init[gate].append(_make_finding(gate, "FAIL", code_esc, str(rel).replace("\\", "/"), "metadata path traverses symlink/junction"))
+            return None
+        if not cand.exists():
+            return None
+        loaded, err = _load_yaml_checked(cand)
+        if err:
+            gate_init[gate].append(_make_finding(gate, "FAIL", code_yaml, str(rel).replace("\\", "/"), err))
+            return None
+        return loaded or {}
+
+    data_dict = _safe_load(Path(".research") / "data_dictionary.yml", "DATA", "DATA.PATH_ESCAPE", "DATA.INVALID_YAML") or {}
+    exp_matrix = _safe_load(Path(".research") / "experiment_matrix.yml", "RUNS", "RUNS.PATH_ESCAPE", "RUNS.INVALID_YAML") or {}
+
+    claims_entries: list[tuple[str, dict[str, Any]]] = []
+    figures_entries: list[tuple[str, dict[str, Any]]] = []
+    run_files: list[Path] = []
+
+    def _scan_meta_scope(prefix: Path) -> None:
+        cl = _safe_load(prefix / ".paper" / "claims.yml", "RUNS", "RUNS.PATH_ESCAPE", "RUNS.INVALID_YAML")
+        if cl is not None:
+            claims_entries.append((str((prefix / ".paper" / "claims.yml")).replace("\\", "/"), cl))
+        fg = _safe_load(prefix / ".paper" / "figures.yml", "FIGURES", "FIGURES.PATH_ESCAPE", "FIGURES.INVALID_YAML")
+        if fg is not None:
+            figures_entries.append((str((prefix / ".paper" / "figures.yml")).replace("\\", "/"), fg))
+
+    _scan_meta_scope(Path("."))
+    root_runs_dir = root / ".research" / "runs"
+    if root_runs_dir.is_dir():
+        if _is_linked_or_escaped(root_runs_dir, root):
+            gate_init["RUNS"].append(_make_finding("RUNS", "FAIL", "RUNS.PATH_ESCAPE", ".research/runs", "runs directory traverses symlink/junction"))
+        else:
+            run_files.extend(sorted(root_runs_dir.glob("*.json")))
+
+    projects_root = root / ".research" / "projects"
+    if projects_root.is_dir() and not _is_linked_or_escaped(projects_root, root):
+        for pdir in sorted(projects_root.iterdir()):
+            if pdir.is_dir() and not _is_linked_or_escaped(pdir, root):
+                rel_p = pdir.relative_to(root)
+                _scan_meta_scope(rel_p)
+                pruns = pdir / "runs"
+                if pruns.is_dir() and not _is_linked_or_escaped(pruns, root):
+                    run_files.extend(sorted(pruns.glob("*.json")))
+
+    d_stat, d_sum, d_find, d_ctx = _check_data_gate(root, data_dict, data_paths, gate_init["DATA"])
+    s_stat, s_sum, s_find, flat_metrics, by_source_metrics, res_seen = _check_stats_gate(
+        root, exp_matrix, data_dict, d_ctx, run_files, result_paths
+    )
+    r_stat, r_sum, r_find = _check_runs_gate(root, exp_matrix, claims_entries, run_files, d_ctx, gate_init["RUNS"])
+    f_stat, f_sum, f_find = _check_figures_gate(
+        root, figures_entries, claims_entries, flat_metrics, by_source_metrics, gate_init["FIGURES"]
+    )
+
+    findings = d_find + s_find + r_find + f_find
+    fail_n = sum(1 for f in findings if f["severity"] == "FAIL")
+    warn_n = sum(1 for f in findings if f["severity"] == "WARN")
+    gates = {
+        "DATA": {"status": d_stat, "summary": d_sum},
+        "STATS": {"status": s_stat, "summary": s_sum},
+        "RUNS": {"status": r_stat, "summary": r_sum},
+        "FIGURES": {"status": f_stat, "summary": f_sum},
+    }
+    pass_n = sum(1 for g in gates.values() if g["status"] == "PASS")
+    skip_n = sum(1 for g in gates.values() if g["status"] == "SKIP")
+    if fail_n > 0:
+        verdict = "FAIL"
+    elif warn_n > 0:
+        verdict = "WARN"
+    elif pass_n == 0:
+        verdict = "SKIP"
+    else:
+        verdict = "PASS"
+    ok = (fail_n == 0) and (not strict or (warn_n == 0 and pass_n > 0))
+
+    report: dict[str, Any] = {
+        "schema_version": TOOL_VERSION,
+        "ok": ok,
+        "verdict": verdict,
+        "project_root": str(root),
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "counts": {"fail": fail_n, "warn": warn_n, "pass": pass_n, "skip": skip_n},
+        "gates": gates,
+        "findings": findings,
+    }
+
+    if write_report is not None:
+        dest = write_report if write_report.is_absolute() else (root / write_report)
+        protected_sources = d_ctx.get("paths", set()) | res_seen
+        dest_is_protected = False
+        try:
+            dest_is_protected = dest.resolve() in {p.resolve() for p in protected_sources}
+        except OSError:
+            dest_is_protected = False
+        if (
+            _has_any_linked_ancestor(dest)
+            or _is_linked_node(dest)
+            or _is_linked_or_escaped(dest, root)
+        ):
+            report["write_error"] = "Refused unsafe or escaped write-report destination"
+            report["ok"] = False
+            report["verdict"] = "FAIL"
+        elif dest_is_protected:
+            report["write_error"] = "Refused overwriting audited input/result artifact"
+            report["ok"] = False
+            report["verdict"] = "FAIL"
+        else:
+            tmp_p: str | None = None
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_p = tempfile.mkstemp(prefix=".analysis_audit.", suffix=".tmp", dir=str(dest.parent))
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                    fh.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                if _has_any_linked_ancestor(dest) or _is_linked_node(dest):
+                    raise OSError("Linked report destination")
+                os.replace(tmp_p, dest)
+                report["report_path"] = str(dest)
+            except OSError as exc:
+                if tmp_p:
+                    Path(tmp_p).unlink(missing_ok=True)
+                report["write_error"] = f"Unable to write report: {type(exc).__name__}"
+                report["ok"] = False
+                report["verdict"] = "FAIL"
+
+    return report
+
+
+def format_human_report(report: dict[str, Any], *, max_findings: int = 8) -> str:
+    """Format a compact <=20-line terminal summary for quick user scanning."""
+    c = report["counts"]
+    lines = [
+        f"[check-analysis] VERDICT: {report['verdict']} ({c['fail']} fail, {c['warn']} warn) - root: {report['project_root']}",
+        "GATE     STATUS  SUMMARY",
+    ]
+    for gate_name in ("DATA", "STATS", "RUNS", "FIGURES"):
+        info = report["gates"][gate_name]
+        lines.append(f"{gate_name:<8} {info['status']:<7} {info['summary'][:90]}")
+
+    ordered = sorted(report["findings"], key=lambda x: (0 if x["severity"] == "FAIL" else 1, x["gate"], x["code"]))
+    if ordered:
+        lines.append("FINDINGS:")
+        for item in ordered[:max_findings]:
+            lines.append(f"  [{item['severity']}] {item['code']}  {item['target']} - {item['message']}")
+        extra = len(ordered) - max_findings
+        if extra > 0:
+            lines.append(f"  ... +{extra} more finding(s); re-run with --json for full details.")
+
+    if report.get("report_path"):
+        lines.append(f"Report: {report['report_path']}")
+    if report.get("write_error"):
+        lines.append(f"[FAIL] {report['write_error']}")
+
+    if c["fail"] or report["verdict"] == "FAIL":
+        next_line = f"Next: fix {max(1, c['fail'])} FAIL item(s), then re-run `research-hub context check-analysis`."
+    elif c["warn"]:
+        next_line = "Next: review WARN item(s) or run with --strict."
+    elif report["verdict"] == "SKIP":
+        next_line = "Next: add data/, results/, or .research/ manifests, then re-run `research-hub context check-analysis`."
+    else:
+        next_line = "Next: ready for Stage 6-7 synthesis (`paper-memory-builder`)."
+    lines.append(next_line)
+    return "\n".join(lines[:20])
+
+
+def _resolve_root(args: argparse.Namespace, cfg: Any) -> Path:
+    explicit = getattr(args, "project", None) or getattr(args, "vault", None)
+    if explicit:
+        return Path(explicit).expanduser()
+    if cfg is not None and getattr(cfg, "research_hub_dir", None):
+        return Path(cfg.research_hub_dir).parent
+    return Path.cwd()
+
+
+def context_check_analysis(args: argparse.Namespace, cfg: Any) -> int:
+    """CLI handler for `research-hub context check-analysis` and standalone `research-hub-check-analysis`."""
+    raw_root = _resolve_root(args, cfg)
+    data_list = [Path(p) for p in (getattr(args, "data", None) or [])]
+    res_list = [Path(p) for p in (getattr(args, "results", None) or [])]
+    write_p = Path(args.write_report) if getattr(args, "write_report", None) else None
+    want_json = bool(getattr(args, "json", False))
+
+    if raw_root.exists() and raw_root.is_dir() and not _is_linked_or_escaped(raw_root, raw_root):
+        res_root = raw_root.resolve()
+        for p in data_list + res_list:
+            safe_p, err = _safe_under_root(p, res_root)
+            if err or safe_p is None:
+                if want_json:
+                    print(json.dumps({"ok": False, "verdict": "FAIL", "error": f"unsafe explicit path: {p} ({err})"}))
+                else:
+                    print(f"[check-analysis] ERROR: unsafe explicit path: {p} ({err})", file=sys.stderr)
+                return 2
+            if not safe_p.exists():
+                if want_json:
+                    print(json.dumps({"ok": False, "verdict": "FAIL", "error": f"explicit path does not exist: {p}"}))
+                else:
+                    print(f"[check-analysis] ERROR: explicit path does not exist: {p}", file=sys.stderr)
+                return 2
+
+    report = verify_analysis(
+        raw_root,
+        data_paths=data_list or None,
+        result_paths=res_list or None,
+        strict=bool(getattr(args, "strict", False)),
+        write_report=write_p,
+    )
+    if want_json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(format_human_report(report))
+    if report.get("write_error"):
+        return 1
+    return 0 if report.get("ok") else 1
+
+
+def cli_check_analysis(argv: list[str] | None = None) -> int:
+    """Standalone CLI entry point `research-hub-check-analysis`."""
+    parser = argparse.ArgumentParser(
+        prog="research-hub-check-analysis",
+        description="Verify Stage 4-6 data integrity, statistical bounds, run provenance, and figure assets.",
+    )
+    parser.add_argument("--project", "--vault", dest="project", default=None, help="Project root (default: cwd or hub parent)")
+    parser.add_argument("--data", nargs="*", default=None, help="Explicit dataset files (.csv/.tsv/.json/.jsonl)")
+    parser.add_argument("--results", nargs="*", default=None, help="Explicit result files (.json/.csv/.tsv)")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+    parser.add_argument("--write-report", default=None, help="Write JSON report atomically inside workspace")
+    parser.add_argument("--strict", action="store_true", help="Fail on WARN as well as FAIL")
+    args = parser.parse_args(argv)
+    return context_check_analysis(args, None)
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli_check_analysis())

@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Research Analysis Audit Report",
+  "type": "object",
+  "required": ["schema_version", "ok", "verdict", "project_root", "checked_at", "counts", "gates", "findings"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "analysis_verifier.v1" },
+    "ok": { "type": "boolean" },
+    "verdict": { "type": "string", "enum": ["PASS", "WARN", "FAIL", "SKIP"] },
+    "project_root": { "type": "string" },
+    "checked_at": { "type": "string" },
+    "counts": {
+      "type": "object",
+      "required": ["fail", "warn", "pass", "skip"],
+      "properties": {
+        "fail": { "type": "integer", "minimum": 0 },
+        "warn": { "type": "integer", "minimum": 0 },
+        "pass": { "type": "integer", "minimum": 0 },
+        "skip": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "gates": {
+      "type": "object",
+      "required": ["DATA", "STATS", "RUNS", "FIGURES"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["status", "summary"],
+        "properties": {
+          "status": { "type": "string", "enum": ["PASS", "WARN", "FAIL", "SKIP"] },
+          "summary": { "type": "string" }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["gate", "severity", "code", "target", "message"],
+        "properties": {
+          "gate": { "type": "string", "enum": ["DATA", "STATS", "RUNS", "FIGURES"] },
+          "severity": { "type": "string", "enum": ["FAIL", "WARN"] },
+          "code": { "type": "string" },
+          "target": { "type": "string" },
+          "message": { "type": "string" }
+        }
+      }
+    },
+    "report_path": { "type": "string" },
+    "write_error": { "type": "string" }
+  }
+}

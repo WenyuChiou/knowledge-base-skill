@@ -997,5 +997,9 @@ def dispatch(args, cfg) -> int:
         return context_record_run(args, cfg)
     if sub == "check-scope":
         return context_check_scope(args, cfg)
+    if sub == "check-analysis":
+        from research_hub.analysis_verifier import context_check_analysis
+
+        return context_check_analysis(args, cfg)
     print(f"unknown context subcommand: {sub!r}", flush=True)
     return 2
