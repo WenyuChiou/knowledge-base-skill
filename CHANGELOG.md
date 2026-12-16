@@ -12,6 +12,15 @@
 
 ## [Unreleased]
 
+## [1.12.3] - 2026-12-16
+
+### Fixed
+- **Literal Bracket, Quoted-Space Command & Normalized Future-Glob Protection (`research_hub.analysis_verifier`, plugin `0.5.57`):**
+  - Registered literal workspace paths containing character-class brackets (e.g., `checkpoints/model[1].bin`, `outputs/fold[1]/`) before glob expansion so non-wildcard bracketed filenames and directories cannot bypass `--write-report` protection.
+  - Added quote-aware command tokenization (`_extract_command_candidates`, `_PROTECTED_CMD_SUFFIXES`) for `execution.{entrypoint,command,command_or_procedure}` and manifest `entrypoints`, protecting quoted scripts/configs containing spaces (including `python "scripts/proc step.py"`, `--config="configs/my cfg.yml"`, and nested `bash -lc "..."`).
+  - Replaced `fnmatch.fnmatchcase` with segment-aware POSIX regex compilation (`_compile_workspace_glob_regexes`), protecting `./`-prefixed and root-level declared output globs (`./outputs/glob_*.json`, `planned_*.json`, `outputs/run[1]/*.json`) while leaving `.research/analysis_audit.json` and `reports/audit.json` writable.
+  - Bumped package version (`pyproject.toml`, `src/research_hub/__init__.py`, `server.json`) to `1.12.3` and `.claude-plugin/plugin.json` to `0.5.57`.
+
 ## [1.12.2] - 2026-12-16
 
 ### Fixed
