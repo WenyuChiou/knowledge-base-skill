@@ -570,3 +570,14 @@ def test_evidence_root_nonexistent_directory_exits_2(checker, tmp_path, capsys):
     rc = checker.main(["--evidence-root", str(tmp_path / "no-such-dir"), str(claims_path)])
     assert rc == 2
     assert "--evidence-root" in capsys.readouterr().err
+
+
+def test_section_number_matches_dotted_top_level_markdown_headings():
+    from research_hub.paper_memory import _section_number_in_document
+
+    doc = "## 1. Introduction\n\n## 2. Methods\n\n### 3.1 Baseline\n\n### 3.2 Results\n"
+    assert _section_number_in_document("1", doc) is True
+    assert _section_number_in_document("2", doc) is True
+    assert _section_number_in_document("3.1", doc) is True
+    assert _section_number_in_document("3.2", doc) is True
+    assert _section_number_in_document("3", "## 1. Introduction\n\n### 3.1 Subonly\n") is False
