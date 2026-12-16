@@ -727,3 +727,231 @@ def test_cli_context_check_analysis_does_not_mkdir_or_chmod(tmp_path: Path, monk
     assert rc3 == 0
     assert mkdir_calls == []
     assert chmod_calls == []
+
+
+def test_write_report_protects_complete_evidence_inventory_under_selection_filters(tmp_path: Path) -> None:
+    import research_hub.cli as cli_mod
+
+    _build_valid_project(tmp_path)
+    (tmp_path / "data" / "other.csv").write_text(
+        "id,split,outcome,age\n"
+        "O01,train,0.40,30\n"
+        "O02,train,0.50,35\n"
+        "O03,train,0.60,40\n"
+        "O04,test,0.70,45\n"
+        "O05,test,0.80,50\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "data" / "harvey").mkdir(parents=True)
+    (tmp_path / "data" / "harvey" / "grid.csv").write_text("id,val\nH1,1.0\n", encoding="utf-8")
+    (tmp_path / "results" / "other.json").write_text(
+        json.dumps(
+            {
+                "n": 5,
+                "metrics": {
+                    "auc": 0.84,
+                    "ci_low": 0.78,
+                    "ci_high": 0.90,
+                    "p_value": 0.012,
+                    "p_adj": 0.024,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "raw").mkdir()
+    (tmp_path / "raw" / "measurements.csv").write_text("id,val\nM1,1.0\n", encoding="utf-8")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "train.py").write_text("print('train')\n", encoding="utf-8")
+    (tmp_path / "scripts" / "eval.py").write_text("print('eval')\n", encoding="utf-8")
+    (tmp_path / "scripts" / "entry.py").write_text("print('entry')\n", encoding="utf-8")
+    (tmp_path / "scripts" / "run_baseline.py").write_text("print('baseline')\n", encoding="utf-8")
+    (tmp_path / "scripts" / "proc.py").write_text("print('proc')\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "custom_brief.md").write_text("# Custom Design Brief\n", encoding="utf-8")
+    (tmp_path / "ext").mkdir()
+    (tmp_path / "ext" / "cohort.csv").write_text("id,x\nE1,1\n", encoding="utf-8")
+    (tmp_path / "ext" / "schema_ds.csv").write_text("id,x\nD1,1\n", encoding="utf-8")
+    (tmp_path / "tables").mkdir()
+    (tmp_path / "tables" / "t1.tex").write_text("\\begin{tabular}{ll}\\end{tabular}\n", encoding="utf-8")
+    (tmp_path / "outputs").mkdir()
+    (tmp_path / "outputs" / "planned.json").write_text(json.dumps({"planned": True}), encoding="utf-8")
+    (tmp_path / "summary").mkdir()
+    (tmp_path / "summary" / "fig1_source.json").write_text(json.dumps({"auc": 0.84}), encoding="utf-8")
+    (tmp_path / "checkpoints").mkdir()
+    (tmp_path / "checkpoints" / "model.bin").write_bytes(b"CKPT-BIN-V1")
+    (tmp_path / "results" / "model.bin").write_bytes(b"RES-BIN-V1")
+    (tmp_path / ".research" / "run_log.md").write_text("# Run log\n", encoding="utf-8")
+    (tmp_path / ".research" / "workflow_state.yml").write_text("stage: 5\n", encoding="utf-8")
+    (tmp_path / ".research" / "workspace.sqlite3").write_bytes(b"SQLITE-DUMMY")
+
+    def _sha(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    (tmp_path / ".research" / "data_dictionary.yml").write_text(
+        "datasets:\n"
+        "  - id: primary-splits\n"
+        "    path: data/splits.csv\n"
+        "  - id: other-splits\n"
+        "    path: data/other.csv\n"
+        "  - id: harvey-dir\n"
+        "    source: FEMA\n"
+        "    location: data/harvey/\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "experiment_matrix.yml").write_text(
+        "experiments:\n"
+        "  - id: exp_01\n"
+        "    status: completed\n"
+        "    seed: 42\n"
+        "    output_path: results/main.json\n"
+        "  - id: exp_02_planned\n"
+        "    status: planned\n"
+        "    seed: 7\n"
+        "    script_path: scripts/eval.py\n"
+        "    output_path: outputs/planned.json\n"
+        "  - id: exp_03_future_dir\n"
+        "    status: planned\n"
+        "    seed: 9\n"
+        "    outputs:\n"
+        "      - outputs/E1/\n"
+        "      - outputs/glob_*.json\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "project_manifest.yml").write_text(
+        "project_name: complete-guard\n"
+        "research_area: ML\n"
+        "research_question: Does selection bypass overwrite guard?\n"
+        "current_stage: experiments\n"
+        "datasets:\n"
+        "  canonical_cohort: ext/schema_ds.csv\n"
+        "entrypoints:\n"
+        '  baseline_run: "python scripts/run_baseline.py --eval"\n'
+        "data_sources:\n"
+        "  - ext/cohort.csv\n"
+        "main_entrypoints:\n"
+        '  - "python scripts/entry.py --fast"\n'
+        "important_outputs:\n"
+        "  - tables/t1.tex\n"
+        'last_updated: "2026-12-16"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / ".paper" / "figures.yml").write_text(
+        "figures:\n"
+        "  - id: F1\n"
+        "    file: figures/fig1_roc.png\n"
+        "    source_artifact: summary/fig1_source.json\n"
+        '    key_numbers: "auc=0.84"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "runs" / "exp_01.json").write_text(
+        json.dumps(
+            {
+                "run_id": "exp_01",
+                "execution": {
+                    "status": "completed",
+                    "script_path": "scripts/train.py",
+                    "script_sha256": _sha(tmp_path / "scripts" / "train.py"),
+                    "command_or_procedure": "python scripts/proc.py --strict",
+                },
+                "design_revision": {
+                    "brief_path": "docs/custom_brief.md",
+                    "brief_sha256": _sha(tmp_path / "docs" / "custom_brief.md"),
+                },
+                "inputs": [
+                    {"path": "data/splits.csv", "sha256": _sha(tmp_path / "data" / "splits.csv")},
+                    {"path": "raw/measurements.csv", "sha256": _sha(tmp_path / "raw" / "measurements.csv")},
+                ],
+                "outputs": [
+                    {"path": "results/main.json", "sha256": _sha(tmp_path / "results" / "main.json")},
+                    {"path": "results/model.bin", "sha256": _sha(tmp_path / "results" / "model.bin")},
+                    {"path": "checkpoints/model.bin", "sha256": _sha(tmp_path / "checkpoints" / "model.bin")},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    blocked = [
+        Path("data/splits.csv"),
+        Path("results/main.json"),
+        Path("raw/measurements.csv"),
+        Path("results/model.bin"),
+        Path("checkpoints/model.bin"),
+        Path("scripts/train.py"),
+        Path("scripts/proc.py"),
+        Path("docs/custom_brief.md"),
+        Path("outputs/planned.json"),
+        Path("scripts/eval.py"),
+        Path("ext/cohort.csv"),
+        Path("ext/schema_ds.csv"),
+        Path("scripts/entry.py"),
+        Path("scripts/run_baseline.py"),
+        Path("tables/t1.tex"),
+        Path("summary/fig1_source.json"),
+        Path(".research/run_log.md"),
+        Path(".research/workflow_state.yml"),
+        Path(".research/workspace.sqlite3"),
+    ]
+    for dest in blocked:
+        orig_bytes = (tmp_path / dest).read_bytes()
+        rep = verify_analysis(
+            tmp_path,
+            data_paths=[tmp_path / "data" / "other.csv"],
+            result_paths=[tmp_path / "results" / "other.json"],
+            strict=True,
+            write_report=dest,
+        )
+        assert rep["ok"] is False, f"expected refusal for {dest}"
+        assert "Refused overwriting" in rep.get("write_error", ""), f"unexpected write_error for {dest}: {rep}"
+        assert (tmp_path / dest).read_bytes() == orig_bytes, f"file modified on API refusal: {dest}"
+
+        rc = cli_mod.main(
+            [
+                "context",
+                "check-analysis",
+                "--project",
+                str(tmp_path),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                "--write-report",
+                str(dest),
+                "--json",
+            ]
+        )
+        assert rc == 1, f"expected CLI exit 1 for {dest}"
+        assert (tmp_path / dest).read_bytes() == orig_bytes, f"file modified on CLI refusal: {dest}"
+
+    # Declared/reserved directories (existing, uncreated trailing-slash, globs, results/, data/) and trailing-slash CLI targets
+    for new_blocked in (
+        Path("data/harvey/new_audit.json"),
+        Path("outputs/E1/new_audit.json"),
+        Path("outputs/glob_01.json"),
+        Path("results/new_audit.json"),
+        Path("data/new_audit.json"),
+    ):
+        rep_dir = verify_analysis(tmp_path, strict=True, write_report=new_blocked)
+        assert rep_dir["ok"] is False, f"expected refusal for {new_blocked}"
+        assert "Refused overwriting" in rep_dir.get("write_error", "")
+        assert not (tmp_path / new_blocked).exists()
+
+    rc_trailing = cli_mod.main(
+        ["context", "check-analysis", "--project", str(tmp_path), "--write-report", "new_dir_target/", "--json"]
+    )
+    assert rc_trailing == 1
+    assert not (tmp_path / "new_dir_target").exists()
+
+    # Permitted audit destinations still succeed under --strict + --data + --results filters
+    for allowed in (Path(".research/analysis_audit.json"), Path("reports/audit.json")):
+        rep_ok = verify_analysis(
+            tmp_path,
+            data_paths=[tmp_path / "data" / "other.csv"],
+            result_paths=[tmp_path / "results" / "other.json"],
+            strict=True,
+            write_report=allowed,
+        )
+        assert rep_ok["ok"] is True, f"expected allowed write for {allowed}: {rep_ok}"
+        assert (tmp_path / allowed).is_file()

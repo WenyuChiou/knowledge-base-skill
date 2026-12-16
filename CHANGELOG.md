@@ -12,6 +12,13 @@
 
 ## [Unreleased]
 
+## [1.12.2] - 2026-12-16
+
+### Fixed
+- **Complete Evidence-Inventory `--write-report` Guard (`research_hub.analysis_verifier`, plugin `0.5.56`):**
+  - Protected the complete workspace evidence inventory independently of `--data` / `--results` CLI filters and experiment/receipt/claim `status` — covering all files/paths under `data/` and `results/` (plus project-scoped trees), declared datasets, globs, and uncreated trailing-slash directories in `data_dictionary.yml` / `experiment_matrix.yml`, `project_manifest.yml` (`datasets`, `data_sources`, `entrypoints`, `main_entrypoints`, `important_outputs`, `paper_or_deliverable`), all receipt `inputs`, non-table `outputs` (e.g., `.bin` weights), `execution.{script_path,entrypoint,command_or_procedure}`, and `design_revision.brief_path`, `figures.yml` `source_artifact`/`source`, and additional `.research/` metadata (`run_log.md`, `workflow_state.yml`, `decisions.md`, `open_questions.md`, `workspace.sqlite3`, `project.json`, `topic_dossier.*`, `literature_matrix.md`), plus trailing-slash directory CLI destinations.
+  - Bumped package version (`pyproject.toml`, `src/research_hub/__init__.py`, `server.json`) to `1.12.2` and `.claude-plugin/plugin.json` to `0.5.56`.
+
 ## [1.12.1] - 2026-12-16
 
 ### Fixed
