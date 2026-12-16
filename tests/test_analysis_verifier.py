@@ -955,3 +955,177 @@ def test_write_report_protects_complete_evidence_inventory_under_selection_filte
         )
         assert rep_ok["ok"] is True, f"expected allowed write for {allowed}: {rep_ok}"
         assert (tmp_path / allowed).is_file()
+
+
+def test_write_report_literal_brackets_quoted_space_commands_globs_and_single_source_isolation(
+    tmp_path: Path,
+) -> None:
+    import research_hub.cli as cli_mod
+
+    def _sha(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    # Minimal project with NO .paper/claims.yml so single-source protections are verified independently
+    (tmp_path / "data").mkdir(parents=True)
+    (tmp_path / "results").mkdir(parents=True)
+    (tmp_path / "checkpoints").mkdir(parents=True)
+    (tmp_path / "outputs" / "run[1]").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir(parents=True)
+    (tmp_path / "configs").mkdir(parents=True)
+    (tmp_path / ".research" / "runs").mkdir(parents=True)
+
+    (tmp_path / "data" / "splits.csv").write_text(
+        "id,split,val\nS1,train,1\nS2,train,2\nS3,test,3\n", encoding="utf-8"
+    )
+    (tmp_path / "data" / "other.csv").write_text(
+        "id,split,val\nO1,train,4\nO2,train,5\nO3,test,6\n", encoding="utf-8"
+    )
+    (tmp_path / "results" / "main.json").write_text(
+        json.dumps({"n": 3, "metrics": {"auc": 0.84}}), encoding="utf-8"
+    )
+    (tmp_path / "results" / "other.json").write_text(
+        json.dumps({"n": 3, "metrics": {"auc": 0.82}}), encoding="utf-8"
+    )
+    (tmp_path / "checkpoints" / "model[1].bin").write_bytes(b"BRACKET-BIN-01")
+    (tmp_path / "scripts" / "proc step.py").write_text("print('proc step')\n", encoding="utf-8")
+    (tmp_path / "scripts" / "run baseline.py").write_text("print('baseline')\n", encoding="utf-8")
+    (tmp_path / "scripts" / "nested [1] step.py").write_text("print('nested')\n", encoding="utf-8")
+    (tmp_path / "configs" / "my cfg.yml").write_text("mode: eval\n", encoding="utf-8")
+
+    (tmp_path / ".research" / "data_dictionary.yml").write_text(
+        "datasets:\n  - path: data/splits.csv\n", encoding="utf-8"
+    )
+    (tmp_path / ".research" / "project_manifest.yml").write_text(
+        "project_name: edge-case-guard\n"
+        "research_area: ML\n"
+        "research_question: Are bracketed, quoted-space, and glob paths protected?\n"
+        "current_stage: experiments\n"
+        "entrypoints:\n"
+        '  baseline_run: "python \'scripts/run baseline.py\' --eval"\n'
+        'last_updated: "2026-12-16"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "experiment_matrix.yml").write_text(
+        "experiments:\n"
+        "  - id: exp_01\n"
+        "    status: completed\n"
+        "    seed: 11\n"
+        "    output_path: results/main.json\n"
+        "  - id: exp_02_globs\n"
+        "    status: planned\n"
+        "    seed: 12\n"
+        '    entrypoint: "bash -lc \\"python \'scripts/nested [1] step.py\'\\""\n'
+        "    outputs:\n"
+        '      - "./outputs/glob_*.json"\n'
+        '      - "planned_*.json"\n'
+        '      - "*.json"\n'
+        '      - "outputs/run[1]/*.json"\n'
+        '      - "outputs/fold[1]/"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "runs" / "exp_01.json").write_text(
+        json.dumps(
+            {
+                "run_id": "exp_01",
+                "execution": {
+                    "status": "completed",
+                    "command_or_procedure": 'python "scripts/proc step.py" --config="configs/my cfg.yml" --strict',
+                },
+                "outputs": [
+                    {"path": "results/main.json", "sha256": _sha(tmp_path / "results" / "main.json")},
+                    {"path": "checkpoints/model[1].bin", "sha256": _sha(tmp_path / "checkpoints" / "model[1].bin")},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Initial strict run succeeds cleanly
+    assert (
+        cli_mod.main(["context", "check-analysis", "--project", str(tmp_path), "--strict", "--json"])
+        == 0
+    )
+
+    existing_blocked = [
+        Path("data/splits.csv"),
+        Path("results/main.json"),
+        Path("checkpoints/model[1].bin"),
+        Path("scripts/proc step.py"),
+        Path("configs/my cfg.yml"),
+        Path("scripts/run baseline.py"),
+        Path("scripts/nested [1] step.py"),
+    ]
+    for dest in existing_blocked:
+        orig_bytes = (tmp_path / dest).read_bytes()
+        rep = verify_analysis(
+            tmp_path,
+            data_paths=[tmp_path / "data" / "other.csv"],
+            result_paths=[tmp_path / "results" / "other.json"],
+            strict=True,
+            write_report=dest,
+        )
+        assert rep["ok"] is False, f"expected API refusal for {dest}"
+        assert "Refused overwriting" in rep.get("write_error", "")
+        assert (tmp_path / dest).read_bytes() == orig_bytes
+
+        rc = cli_mod.main(
+            [
+                "context",
+                "check-analysis",
+                "--project",
+                str(tmp_path),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                "--write-report",
+                str(dest),
+                "--json",
+            ]
+        )
+        assert rc == 1, f"expected CLI refusal for {dest}"
+        assert (tmp_path / dest).read_bytes() == orig_bytes
+
+    for future_blocked in (
+        Path("outputs/glob_01.json"),
+        Path("planned_01.json"),
+        Path("root_report.json"),
+        Path("outputs/run[1]/metric.json"),
+        Path("outputs/fold[1]/new.json"),
+    ):
+        rc_fut = cli_mod.main(
+            [
+                "context",
+                "check-analysis",
+                "--project",
+                str(tmp_path),
+                "--strict",
+                "--write-report",
+                str(future_blocked),
+                "--json",
+            ]
+        )
+        assert rc_fut == 1, f"expected future refusal for {future_blocked}"
+        assert not (tmp_path / future_blocked).exists()
+
+    # Follow-up strict check still passes (zero checkpoint corruption) and standard report paths remain writable even with root *.json glob
+    for allowed in (Path(".research/analysis_audit.json"), Path("reports/audit.json")):
+        rc_ok = cli_mod.main(
+            [
+                "context",
+                "check-analysis",
+                "--project",
+                str(tmp_path),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                "--write-report",
+                str(allowed),
+                "--json",
+            ]
+        )
+        assert rc_ok == 0, f"expected allowed write for {allowed}"
+        assert (tmp_path / allowed).is_file()

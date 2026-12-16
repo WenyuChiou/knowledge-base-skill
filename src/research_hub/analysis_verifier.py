@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import argparse
 import csv
-import fnmatch
 import glob
 import hashlib
 import itertools
 import json
 import math
 import os
+import posixpath
 import re
 import sys
 import tempfile
@@ -76,6 +76,115 @@ _PROTECTED_RESEARCH_METADATA = frozenset({
     "project.json",
 })
 _COMMAND_INTERPRETERS = frozenset({"python", "python3", "py", "bash", "sh", "uv", "rscript"})
+_CMD_TOKEN_RE = re.compile(r"""(?:\\\s|[^\s"'\\]+|\\(?!\s)|"[^"]*"|'[^']*')+""")
+_PROTECTED_CMD_SUFFIXES = frozenset({
+    ".py", ".sh", ".ps1", ".r", ".jl", ".ipynb", ".mjs", ".js", ".ts",
+    ".sql", ".json", ".csv", ".tsv", ".jsonl", ".yml", ".yaml",
+    ".parquet", ".bin", ".pt", ".pth", ".ckpt", ".onnx", ".tex",
+})
+
+
+def _extract_command_candidates(raw: str, depth: int = 0) -> list[str]:
+    """Extract file/path token candidates from command strings, preserving quoted spaces."""
+    tokens = _CMD_TOKEN_RE.findall(raw.strip())
+    if not tokens:
+        return []
+    cands: list[str] = []
+
+    def _unquote(val: str) -> tuple[str, bool]:
+        s = val.strip()
+        if len(s) >= 2 and s[0] == s[-1] and s[0] in {'"', "'"}:
+            return s[1:-1], True
+        return re.sub(r"\\(\s)", r"\1", s), False
+
+    for tok in tokens:
+        t = tok.strip()
+        if not t:
+            continue
+        val, was_quoted = _unquote(t)
+        if was_quoted:
+            cands.append(val)
+            if depth < 1 and any(ch.isspace() for ch in val):
+                cands.extend(_extract_command_candidates(val, depth + 1))
+            continue
+        if "=" in t:
+            _lhs, rhs = t.split("=", 1)
+            rhs_val, rhs_quoted = _unquote(rhs)
+            if rhs_val:
+                cands.append(rhs_val)
+                if rhs_quoted and depth < 1 and any(ch.isspace() for ch in rhs_val):
+                    cands.extend(_extract_command_candidates(rhs_val, depth + 1))
+            continue
+        if not val.startswith("-"):
+            cands.append(val)
+    return list(dict.fromkeys(cands))
+
+
+def _compile_workspace_glob_regexes(raw_pat: str, root: Path) -> list[re.Pattern[str]]:
+    """Translate a declared workspace glob pattern into normalized POSIX regexes."""
+    norm = raw_pat.strip().replace("\\", "/")
+    if Path(norm).is_absolute() or re.match(r"^[a-zA-Z]:/", norm):
+        norm_ci_full = os.path.normcase(norm).replace("\\", "/")
+        root_prefix = os.path.normcase(str(root)).replace("\\", "/").rstrip("/") + "/"
+        if not norm_ci_full.startswith(root_prefix):
+            return []
+        norm = norm[len(root_prefix):]
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = re.sub(r"/+", "/", norm).rstrip("/")
+    if not norm:
+        return []
+    norm = posixpath.normpath(norm)
+    if norm in {"", ".", "*"} or norm == ".." or norm.startswith("../") or norm.startswith("/") or norm.startswith("**"):
+        return []
+    norm_ci = os.path.normcase(norm).replace("\\", "/")
+
+    def _to_rx(p: str, *, literal_brackets: bool) -> re.Pattern[str] | None:
+        out: list[str] = ["^"]
+        i = 0
+        n = len(p)
+        while i < n:
+            if p[i : i + 3] == "**/":
+                out.append("(?:.+/)?")
+                i += 3
+            elif p[i : i + 3] == "/**":
+                out.append("(?:/.*)?")
+                i += 3
+            elif p[i : i + 2] == "**":
+                out.append(".*")
+                i += 2
+            elif p[i] == "*":
+                out.append("[^/]*")
+                i += 1
+            elif p[i] == "?":
+                out.append("[^/]")
+                i += 1
+            elif p[i] == "[" and not literal_brackets:
+                j = p.find("]", i + 1)
+                if j != -1 and j > i + 1:
+                    inner = p[i + 1 : j]
+                    if inner.startswith("!"):
+                        inner = "^" + inner[1:]
+                    out.append("[" + inner + "]")
+                    i = j + 1
+                else:
+                    out.append(re.escape("["))
+                    i += 1
+            else:
+                out.append(re.escape(p[i]))
+                i += 1
+        out.append("$")
+        try:
+            return re.compile("".join(out))
+        except re.error:
+            return None
+
+    rxs = [rx for rx in (_to_rx(norm_ci, literal_brackets=False),) if rx is not None]
+    if "[" in norm_ci and "]" in norm_ci:
+        lit_rx = _to_rx(norm_ci, literal_brackets=True)
+        if lit_rx is not None:
+            rxs.append(lit_rx)
+    return rxs
 
 
 def _rel_display(path: Path, resolved_root: Path) -> str:
@@ -1111,11 +1220,11 @@ def _collect_protected_write_targets(
     run_files: list[Path],
     selected_data_paths: set[Path],
     selected_result_paths: set[Path],
-) -> tuple[set[str], set[tuple[str, ...]], list[str]]:
-    """Collect normalized protected file paths, directory prefixes, and glob patterns across the workspace inventory."""
+) -> tuple[set[str], set[tuple[str, ...]], list[re.Pattern[str]]]:
+    """Collect normalized protected file paths, directory prefixes, and glob regexes across the workspace inventory."""
     protected_norm_files: set[str] = set()
     protected_dir_rel_parts: set[tuple[str, ...]] = set()
-    protected_glob_patterns: list[str] = []
+    protected_glob_regexes: list[re.Pattern[str]] = []
     reserved_roots = {root, root / ".research"}
 
     def _add_norm_file(path: Path) -> None:
@@ -1145,40 +1254,57 @@ def _collect_protected_write_targets(
                 if not _is_linked_or_escaped(fpath, root):
                     _add_norm_file(fpath)
 
+    def _register_glob_matches(glob_pat: str) -> None:
+        for match in glob.glob(glob_pat, recursive=True):
+            safe_m, err = _safe_under_root(match, root)
+            if not err and safe_m is not None:
+                if safe_m.is_dir():
+                    _add_protected_dir(safe_m)
+                    _walk_safe_dir(safe_m)
+                else:
+                    _add_norm_file(safe_m)
+
     def _register_path_str(raw: str, *, allow_command_tokens: bool = False) -> None:
         s = raw.strip().replace("\\", "/")
         if not s or s in _EMBEDDED_FIGURE_SENTINELS or _REMOTE_URL_RE.match(s):
             return
         declared_dir_hint = s.endswith("/")
-        if any(ch in s for ch in "*?["):
-            pat_path = Path(s)
-            if "/" in s and not pat_path.is_absolute() and not s.startswith("../") and not s.startswith("./"):
-                protected_glob_patterns.append(os.path.normcase(s.lstrip("./")))
-            glob_pat = s if pat_path.is_absolute() else str(root / s)
-            for match in glob.glob(glob_pat, recursive=True):
-                safe_m, err = _safe_under_root(match, root)
-                if not err and safe_m is not None:
-                    if safe_m.is_dir():
-                        _add_protected_dir(safe_m)
-                        _walk_safe_dir(safe_m)
-                    else:
-                        _add_norm_file(safe_m)
-            return
-        safe_p, err = _safe_under_root(s, root)
-        if not err and safe_p is not None:
-            if safe_p.is_dir() or declared_dir_hint:
-                _add_protected_dir(safe_p)
-                _walk_safe_dir(safe_p)
-            else:
-                _add_norm_file(safe_p)
-        if allow_command_tokens and any(ch.isspace() for ch in s) and (err or safe_p is None or not safe_p.exists()):
-            for tok in raw.strip().split():
-                cleaned = tok.strip("\"'").replace("\\", "/")
-                if not cleaned or cleaned.startswith("-") or cleaned.lower() in _COMMAND_INTERPRETERS:
+        has_star_q = ("*" in s or "?" in s)
+        has_glob_meta = has_star_q or ("[" in s and "]" in s)
+        safe_p: Path | None = None
+        err: str | None = "wildcard path"
+        if not has_star_q:
+            safe_p, err = _safe_under_root(s, root)
+            if not err and safe_p is not None:
+                if safe_p.is_dir() or declared_dir_hint:
+                    _add_protected_dir(safe_p)
+                    _walk_safe_dir(safe_p)
+                else:
+                    _add_norm_file(safe_p)
+        if has_glob_meta and not (not has_star_q and not err and safe_p is not None and safe_p.exists()):
+            protected_glob_regexes.extend(_compile_workspace_glob_regexes(s, root))
+            glob_pat = s if Path(s).is_absolute() else str(root / s)
+            _register_glob_matches(glob_pat)
+            if "[" in s and has_star_q:
+                escaped_pat = "".join("[[]" if ch == "[" else ch for ch in glob_pat)
+                _register_glob_matches(escaped_pat)
+        if allow_command_tokens and (has_star_q or err or safe_p is None or not safe_p.exists()):
+            for cand in _extract_command_candidates(raw):
+                cleaned = cand.strip().replace("\\", "/")
+                if (
+                    not cleaned
+                    or cleaned.startswith("-")
+                    or cleaned.lower() in _COMMAND_INTERPRETERS
+                    or _REMOTE_URL_RE.match(cleaned)
+                ):
                     continue
                 tok_p, tok_err = _safe_under_root(cleaned, root)
-                if not tok_err and tok_p is not None and tok_p.is_file():
-                    _add_norm_file(tok_p)
+                if not tok_err and tok_p is not None:
+                    if tok_p.is_dir():
+                        _add_protected_dir(tok_p)
+                        _walk_safe_dir(tok_p)
+                    elif tok_p.is_file() or tok_p.suffix.lower() in _PROTECTED_CMD_SUFFIXES:
+                        _add_norm_file(tok_p)
 
     def _register_any(
         val: Any,
@@ -1292,7 +1418,7 @@ def _collect_protected_write_targets(
                 _register_any(
                     exp,
                     dict_keys=em_keys,
-                    cmd_keys=("entrypoint", "command"),
+                    cmd_keys=("entrypoint", "command", "command_or_procedure"),
                     nested_keys=("inputs", "outputs", "artifacts"),
                 )
 
@@ -1360,7 +1486,7 @@ def _collect_protected_write_targets(
                         if fig.get(fig_key) is not None:
                             _register_any(fig.get(fig_key), dict_keys=("path", "file"))
 
-    return protected_norm_files, protected_dir_rel_parts, protected_glob_patterns
+    return protected_norm_files, protected_dir_rel_parts, protected_glob_regexes
 
 
 def verify_analysis(
@@ -1476,8 +1602,10 @@ def verify_analysis(
     }
 
     if write_report is not None:
-        dest = write_report if write_report.is_absolute() else (root / write_report)
-        protected_norm_paths, protected_dir_rel_parts, protected_glob_patterns = _collect_protected_write_targets(
+        raw_write_str = str(write_report)
+        write_report_path = Path(write_report)
+        dest = write_report_path if write_report_path.is_absolute() else (root / write_report_path)
+        protected_norm_paths, protected_dir_rel_parts, protected_glob_regexes = _collect_protected_write_targets(
             root,
             data_dict=data_dict,
             exp_matrix=exp_matrix,
@@ -1492,16 +1620,16 @@ def verify_analysis(
         dest_is_protected = False
         try:
             dest_resolved = dest.resolve()
-            dest_is_dir = dest.is_dir() or str(write_report).endswith(("/", "\\"))
+            dest_is_dir = dest.is_dir() or raw_write_str.strip().endswith(("/", "\\"))
             if os.path.normcase(str(dest_resolved)) in protected_norm_paths:
                 dest_is_protected = True
             else:
                 rel_parts = tuple(os.path.normcase(part) for part in dest_resolved.relative_to(root).parts)
                 if rel_parts:
-                    rel_posix = os.path.normcase("/".join(dest_resolved.relative_to(root).parts))
+                    rel_posix = os.path.normcase("/".join(dest_resolved.relative_to(root).parts)).replace("\\", "/")
                     if any(len(rel_parts) >= len(dp) and rel_parts[: len(dp)] == dp for dp in protected_dir_rel_parts):
                         dest_is_protected = True
-                    elif any(fnmatch.fnmatchcase(rel_posix, pat) for pat in protected_glob_patterns):
+                    elif any(rx.match(rel_posix) is not None for rx in protected_glob_regexes):
                         dest_is_protected = True
                     elif rel_parts[0] in {".paper", "figures", "data", "results"}:
                         dest_is_protected = True
