@@ -652,12 +652,14 @@ describe("PR B v1.11.0 regression suite", () => {
         });
       }
       if (url.endsWith("/workspace/hygiene/cleanup")) {
+        const parsedBody = init?.body ? JSON.parse(String(init.body)) : {};
+        const dryRun = parsedBody.dry_run ?? true;
         return jsonResponse({
           ok: true,
-          dry_run: false,
-          applied: true,
-          deleted_count: 2,
-          reclaimed_bytes: 2048,
+          dry_run: dryRun,
+          applied: !dryRun,
+          deleted_count: dryRun ? 0 : 2,
+          reclaimed_bytes: dryRun ? 0 : 2048,
           preserved_user_edits: ["exports/human.md"],
         });
       }
@@ -766,5 +768,12 @@ describe("PR B v1.11.0 regression suite", () => {
     await user.click(screen.getByRole("button", { name: tEn("hygieneCleanBtn") }));
     await user.click(screen.getByRole("button", { name: tEn("hygieneConfirmRun") }));
     expect(await screen.findByText(/Cleaned 2 item\(s\), reclaimed 2\.0 KB/)).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/workspace/hygiene/cleanup",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ dry_run: false }),
+      }),
+    );
   });
 });

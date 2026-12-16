@@ -5,7 +5,7 @@ The skill always emits a **preview plan**, never applies. If the report has 0 is
 ```
 ## Zotero curation report (read-only)
 
-**Library**: <library_id>  ·  **Items audited**: <N>
+**Library**: <library_id>  ·  **Items audited**: <N> / <total_library_items> (default 100-item scan; pass "full library" for all items)
 
 ### Duplicate DOIs (<count>)
 - 10.1234/abcd: 2 items (KEEP item ABC123, MERGE/TRASH XYZ456)
@@ -29,9 +29,7 @@ The skill always emits a **preview plan**, never applies. If the report has 0 is
 
 ### Suggested follow-ups
 
-> **Back up first.** In Zotero desktop: File → Export Library → Zotero
-> RDF. Any modifications via `zotero-skills` or `research-hub zotero ...
-> --apply` are irreversible without this snapshot.
+> **Back up first.** Quit Zotero desktop and copy your Zotero data directory (`zotero.sqlite` + `storage/` — check *Settings → Advanced → Data Directory Location*). Do **not** rely on Zotero RDF export/re-import as a backup: re-importing mints new item keys and breaks Word/LibreOffice citation links.
 
 1. Run `research-hub zotero backfill --tags --notes` to fix the 12 missing-tag items
 2. Run `research-hub clusters rebind --emit` to review the 3 mismatches

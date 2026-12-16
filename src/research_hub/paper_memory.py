@@ -920,13 +920,16 @@ def _is_valid_embedded_locator(raw_loc: Any) -> bool:
 def _section_number_in_document(sec_num: str, doc_text: str) -> bool:
     esc = re.escape(sec_num)
     heading_pat = re.compile(
-        rf"(?im)^(?:#{{1,6}}\s*|\\(?:sub)*section\*?\{{|\\chapter\*?\{{|\\paragraph\*?\{{)?\s*"
-        rf"(?:(?:Section|Sec\.?|§)\s*)?{esc}(?![A-Za-z0-9.])(?:[\s.:}}\)\-—–]|$)"
+        rf"(?im)^\s*(?:"
+        rf"(?:#{{1,6}}\s+|\\(?:sub)*section\*?\{{|\\chapter\*?\{{|\\paragraph\*?\{{|(?:Section|Sec\.?|§)\s*)"
+        rf"(?:(?:Section|Sec\.?|§)\s*)?{esc}(?![A-Za-z0-9]|\.\d)(?:[\s.:}}\)\-—–]|$)"
+        rf"|{esc}(?![A-Za-z0-9.])(?:[\s:}}\)\-—–]|$)"
+        rf")"
     )
     if heading_pat.search(doc_text):
         return True
     in_heading_pat = re.compile(
-        rf"(?im)^(?:#{{1,6}}\s+|\\(?:sub)*section\*?\{{).*?(?:§\s*|\b(?:Section|Sec\.?)\s+){esc}(?![A-Za-z0-9.])"
+        rf"(?im)^(?:#{{1,6}}\s+|\\(?:sub)*section\*?\{{).*?(?:§\s*|\b(?:Section|Sec\.?)\s+){esc}(?![A-Za-z0-9]|\.\d)"
     )
     if in_heading_pat.search(doc_text):
         return True

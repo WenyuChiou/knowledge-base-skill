@@ -39,20 +39,21 @@ empty (see "What NOT to do"). Skim, do not deep-read.
 
 1. `README.md` at the repo root — project overview. Single most useful
    input.
-2. `.research/design_brief.md` if it exists — Stage 3a handoff from
-   `research-design-helper` (plugin v0.3.12+). Read the frontmatter
-   (`project`, `status`, `source`, `gap_verdict`, `placeholder_segments`) plus
-   section 1 (Research question, claim boundary, and explicit nonclaims) — informs
-   the `project_manifest.yml` `research_question` field. The brief is the
-   authority on the sharpened RQ; the manifest mirrors it. Compute/record the
-   brief's `brief_status`, normalized `brief_sha256`, and non-empty
-   `placeholder_segments` warning rather than implying a `draft` or
-   placeholder brief is approved for downstream execution. Don't deep-read; skim.
-   If frontmatter `source: topic_dossier.gaps.yml#<id>` is set, copy that
-   gap-id into the manifest's `provenance.from_gap` field (forward-compat with
-   the Stage 2 → 3a wire). Also note whether `.research/workspace.sqlite3` or
-   `literature_matrix.md` was modified after `project_manifest.yml` so stale
-   curation/screening state is visible to the next session.
+2. `.research/design_brief.md` (or `.research/projects/<id>/design_brief.md`)
+   if it exists — Stage 3a handoff from `research-design-helper` (plugin
+   v0.3.12+). Read the frontmatter (`project`, `status`, `source`,
+   `gap_verdict`, `placeholder_segments`) plus section 1 (Research question,
+   claim boundary, and explicit nonclaims) — informs the `project_manifest.yml`
+   `research_question` field. The brief is the authority on the sharpened RQ;
+   the manifest mirrors it. Compute/record the brief's `brief_status`,
+   normalized `brief_sha256`, and non-empty `placeholder_segments` warning
+   rather than implying a `draft` or placeholder brief is approved for
+   downstream execution. Don't deep-read; skim. If frontmatter
+   `source: topic_dossier.gaps.yml#<id>` is set, also copy that gap-id into
+   `provenance.from_gap` (forward-compat with the Stage 2 → 3a wire). Also note
+   whether `.research/workspace.sqlite3` or `literature_matrix.md` was modified
+   after `project_manifest.yml` so stale curation/screening state is visible to
+   the next session.
 
 **For code-based research projects** (Python / JS / R / Julia / etc.):
 
@@ -92,29 +93,32 @@ Write these to `<project-root>/.research/`:
 - `open_questions.md` — list any obvious unknowns you spotted (e.g.
   undocumented dataset, missing license, ambiguous entrypoint).
 
-**Stage 2 → 3a provenance (v0.3.13+).** If `.research/design_brief.md`
-exists AND its frontmatter sets `source: topic_dossier.gaps.yml#<gap-id>`,
-copy that pointer into the `project_manifest.yml` `provenance.from_gap`
-field as part of every write:
+**Design brief & Stage 2 → 3a provenance (v0.3.13+).** Whenever
+`design_brief.md` exists (at `<project-root>/.research/design_brief.md` or
+`.research/projects/<id>/design_brief.md`), record `provenance.brief_status`
+and `provenance.brief_sha256` in `project_manifest.yml`. Include
+`provenance.from_gap` **only** when the brief's frontmatter sets
+`source: topic_dossier.gaps.yml#<gap-id>`:
 
 ```yaml
 # project_manifest.yml — minimal example showing the provenance & brief readiness wire
 project_name: "..."
 research_question: |
   ...  # mirrored from design_brief.md §1 (sharpened RQ)
-current_stage: "design"
+current_stage: "exploration"
 last_updated: "YYYY-MM-DD"
 provenance:
-  from_gap: "topic_dossier.gaps.yml#G2"   # exact copy of design_brief frontmatter `source`
+  from_gap: "topic_dossier.gaps.yml#G2"   # include ONLY when design_brief frontmatter sets `source`
   brief_status: "reviewed"                # draft | reviewed | confirmed | locked
-  brief_sha256: "<64-hex-sha256>"         # optional SHA-256 of .research/design_brief.md
+  brief_sha256: "<64-hex-sha256>"         # normalized SHA-256 of design_brief.md
 ```
 
-If no `design_brief.md` exists or its frontmatter `source` field is
-empty, omit the `provenance:` block entirely — do NOT write
-`provenance: {}` or `provenance: null`. The schema doc
-(`docs/research-workspace-manifest.md`) records the field as optional;
-absent is the honest state when the upstream chain isn't connected.
+If `design_brief.md` exists with an empty `source` (standalone brief), still
+write `provenance:` with `brief_status` and `brief_sha256` (omitting
+`from_gap`). Omit `provenance:` **only** when no `design_brief.md` exists —
+do NOT write `provenance: {}` or `provenance: null`. The schema doc
+(`docs/research-workspace-manifest.md`) records `provenance` as optional;
+absent is the honest state only when no design brief exists.
 
 If a file already exists, **update don't replace**: keep human-edited
 fields, fill in only the empty ones unless the user said "regenerate from

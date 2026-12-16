@@ -113,17 +113,15 @@ Full check details + suggested fixes for each: `references/audit-checks.md`.
 
 Always emit a **preview plan**, never apply. The report has 5 sections that map 1:1 onto the audit checks (skip a section if its check returned no findings) plus a "Suggested follow-ups" section listing concrete CLI commands for the user to run.
 
-The "Suggested follow-ups" section MUST open with a one-line backup
-reminder before any apply/CRUD handoff suggestion:
+The "Suggested follow-ups" section MUST open with a backup reminder
+before any apply/CRUD handoff suggestion:
 
-> **Back up first.** In Zotero desktop: File → Export Library → Zotero
-> RDF. Any modifications via `zotero-skills` or `research-hub zotero
-> ... --apply` are irreversible without this snapshot.
+> **Back up first.** Quit Zotero desktop and copy your Zotero data directory (`zotero.sqlite` + `storage/` — check *Settings → Advanced → Data Directory Location*). Do **not** rely on Zotero RDF export/re-import as a backup: re-importing mints new item keys and breaks Word/LibreOffice citation links.
 
-This is required because this skill is read-only but its output
-typically feeds an apply step run by `zotero-skills`. Surfacing the
-backup step at handoff prevents the most common data-loss class
-(accidental tag mass-rename or collection move with no undo).
+This is required because this skill is read-only, while its output
+typically feeds an apply step run by `zotero-skills`. Surfacing a
+citation-safe data-directory backup at handoff prevents irreversible data
+loss from accidental batch tag renames, merges, or collection moves.
 
 Full report template: `references/report-template.md`.
 
@@ -133,8 +131,9 @@ If the report has 0 issues, emit a single OK line and stop.
 
 - Read the dedup index first; only hit the Zotero local API for items
   not in the index.
-- Cap full-library scans at 100 items per audit run unless the user
-  explicitly says "full library".
+- Cap scans at 100 items per audit run unless the user explicitly says
+  "full library", and always report `<N> / <total_library_items>` audited
+  scope so a 100-item default scan is never mistaken for full coverage.
 - Don't quote item titles back if a DOI / Zotero key is enough.
 - Cache the report in `.research_hub/curator-<timestamp>.md` if the
   user asks "save this report".

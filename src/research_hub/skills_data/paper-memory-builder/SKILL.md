@@ -140,8 +140,8 @@ Do **not** touch `journal_format.md`, `reviewer_comments.md`, or `style_override
 - Don't edit the manuscript file. Read-only.
 - Don't paraphrase claim text. Copy exactly from the manuscript.
 - Don't fabricate figures or claims that aren't in the source.
-- Don't emit an unsupported claim as `status: draft` — see the
-  anti-leakage rule below.
+- Don't emit an unsupported claim as `status: draft` (never self-anchor an
+  unbacked claim to its own sentence/section) — see the anti-leakage rule below.
 - Don't write to `.paper/journal_format.md`, `reviewer_comments.md`, or
   `style_overrides.md`. Those are owned by `academic-writing-skills`.
 - Don't write to `.research/` — that's the workspace layer, not the
@@ -150,28 +150,17 @@ Do **not** touch `journal_format.md`, `reviewer_comments.md`, or `style_override
 
 ## Anti-leakage rule (binding contract)
 
-> An active claim with empty or absent `evidence_artifacts` MUST have
-> `status: gap` plus a non-empty `gap_reason`. Never emit such a claim as
-> `status: draft` or `status: supported`. Editorially removed claims use
-> `status: rejected` and may omit evidence or use `[]`, without `gap_reason`.
+> - **Empirical claims** (`dataset_output` / `run_receipt`, or any experimental/quantitative assertion) with empty or absent `evidence_artifacts` MUST use `status: gap` plus a non-empty `gap_reason` — **never** `status: draft` or `status: supported` (never use `manuscript_anchors` like `"Introduction §1"` to self-anchor an unbacked empirical claim; `sentence_in_manuscript` records where a claim is stated, whereas `manuscript_anchors` is strictly for evidence-bearing passages).
+> - **Non-empirical claims** (`evidence_type` in `source_passage | formal_proof | qualitative_coding | conceptual_mapping`, including untyped `status: draft` non-empirical claims) may omit `evidence_artifacts` (or use `[]`) only when `manuscript_anchors` (`minItems: 1`) points to the supporting passage, proof, coding excerpt, or conceptual mapping.
+> - **`status: supported`** always requires explicit `evidence_type` plus verifiable `evidence_artifacts` (or typed `manuscript_anchors` for those four non-empirical types; `evidence_type: run_receipt` requires a valid run receipt).
+> - **Editorially removed claims** use `status: rejected` and may omit evidence or use `[]`, without `gap_reason`.
 
-This is the contract that prevents an unsupported claim from leaking
-into the downstream writing/audit pipeline as if it were evidenced.
+This contract prevents unsupported claims from leaking into the downstream
+writing/audit pipeline as evidenced prose:
 
-How it manifests in normal use:
-
-- The manuscript intro asserts something the experiment section never
-  backs up → emit it as `status: gap` with a `gap_reason` like
-  "intro claim with no matching E-run output". The writing skill then
-  surfaces it as `[MATERIAL GAP]` rather than treating it as evidenced
-  prose.
-- A claim has evidence pointers but you're not yet sure they back it
-  fully → still `status: draft`; document the doubt in `risk:` rather
-  than emptying `evidence_artifacts`.
-- A claim was dropped from the latest revision → keep the row,
-  use `status: rejected`; keep its ID and row (audit trail). This means
-  editorial removal, not scientific contradiction. Record the removal
-  reason in revision history; do not resurrect it on extraction refresh.
+- **Unbacked empirical claim** (e.g., intro claim with no matching experiment/artifact output) → `status: gap` with a non-empty `gap_reason` (surfaced downstream as `[MATERIAL GAP]`).
+- **Provisional claim** (empirical claim with `evidence_artifacts`, or non-empirical claim with evidence-bearing `manuscript_anchors`, whose support is not yet confirmed) → `status: draft`; record caveats in `risk:` rather than stripping evidence/anchors.
+- **Removed claim** (editorial removal, not scientific contradiction) → keep its ID and row as `status: rejected` for the audit trail; record the removal reason in revision history and do not resurrect it on extraction refresh.
 
 Preserve existing IDs and unknown fields when refreshing memory. Evidence
 pointers alone do not establish scientific support or trigger promotion; a

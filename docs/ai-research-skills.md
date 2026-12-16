@@ -203,7 +203,7 @@ handed back to the researcher + advisor.
 
 **Reads**: user intent (Socratic §0), `research-hub search --adversarial
 --screen --json` results (§1), `.research/literature_matrix.md` (§1
-step 2 output), optional `.research/claims.yml` for cross-link.
+step 2 output), optional `.paper/claims.yml` for cross-link.
 **Writes**: `.research/topic_dossier.md` + `.docx` (research-grade
 Word memo via `scripts/dossier_to_docx.js`, v0.3.10+),
 `.research/topic_dossier.bib`, `.research/topic_dossier.gaps.yml`,

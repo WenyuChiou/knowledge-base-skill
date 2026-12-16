@@ -359,7 +359,7 @@ def test_figures_schema_run_ids_skill_doc_and_plugin_version() -> None:
     assert ".research/projects/<id>/.paper/" in skill_src
 
     plugin = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    assert plugin["version"] == "0.5.52"
+    assert plugin["version"] == "0.5.53"
 
 
 def test_context_audit_unified_paper_authority_and_coverage_disclosure(
