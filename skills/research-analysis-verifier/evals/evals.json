@@ -14,7 +14,7 @@
     {
       "id": 3,
       "prompt": "Run a strict pre-submission data/stats audit on data/train.csv, data/test.csv, and results/eval.json and save a JSON audit receipt.",
-      "expected_output": "Executes `research-hub context check-analysis --data data/train.csv data/test.csv --results results/eval.json --strict --write-report .research/analysis_audit.json`."
+      "expected_output": "Executes `research-hub context check-analysis --project . --data data/train.csv data/test.csv --results results/eval.json --strict --write-report .research/analysis_audit.json`."
     },
     {
       "id": 4,

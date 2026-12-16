@@ -365,3 +365,70 @@ def test_escaped_run_receipt_output_emits_runs_path_escape(tmp_path: Path) -> No
     )
     rep = verify_analysis(tmp_path)
     assert any(f["code"] == "RUNS.PATH_ESCAPE" for f in rep["findings"])
+
+
+def test_relative_dot_project_and_scientific_notation_and_source_artifact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _build_valid_project(tmp_path)
+    (tmp_path / "results" / "main.json").write_text(
+        json.dumps({"n": 5, "metrics": {"auc": 0.84, "p_value": 1.2e-5, "p_adj": 2.4e-5, "ci_low": 0.78, "ci_high": 0.9}}),
+        encoding="utf-8",
+    )
+    (tmp_path / ".paper" / "figures.yml").write_text(
+        "figures:\n"
+        "  - id: F1\n"
+        "    file: figures/fig1_roc.png\n"
+        "    source_artifact: results/main.json\n"
+        '    key_numbers: ["AUC=0.84", "p_value=1.2e-5"]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    rep = verify_analysis(Path("."), strict=True)
+    assert rep["ok"] is True
+    assert rep["verdict"] == "PASS"
+
+
+def test_all_skip_returns_skip_verdict_and_strict_false(tmp_path: Path) -> None:
+    rep_loose = verify_analysis(tmp_path, strict=False)
+    assert rep_loose["verdict"] == "SKIP"
+    assert rep_loose["ok"] is True
+    rep_strict = verify_analysis(tmp_path, strict=True)
+    assert rep_strict["verdict"] == "SKIP"
+    assert rep_strict["ok"] is False
+
+
+def test_run_receipt_sha256_mismatch_fails_runs_gate(tmp_path: Path) -> None:
+    _build_valid_project(tmp_path)
+    (tmp_path / ".research" / "runs" / "exp_01.json").write_text(
+        json.dumps({"run_id": "exp_01", "outputs": [{"path": "results/main.json", "sha256": "0" * 64}]}),
+        encoding="utf-8",
+    )
+    rep = verify_analysis(tmp_path)
+    assert rep["ok"] is False
+    assert any(f["code"] == "RUNS.DIGEST_MISMATCH" for f in rep["findings"])
+
+
+def test_project_scoped_claims_and_runs_are_discovered(tmp_path: Path) -> None:
+    proj = tmp_path / ".research" / "projects" / "study-a"
+    (proj / ".paper").mkdir(parents=True)
+    (proj / "runs").mkdir(parents=True)
+    (proj / "runs" / "r1.json").write_text(
+        json.dumps({"run_id": "r1", "outputs": [{"path": "results/missing.json"}]}),
+        encoding="utf-8",
+    )
+    (proj / ".paper" / "claims.yml").write_text(
+        "claims:\n  - id: C_PROJ\n    status: supported\n    evidence_type: dataset_output\n",
+        encoding="utf-8",
+    )
+    rep = verify_analysis(tmp_path)
+    assert rep["ok"] is False
+    assert any("C_PROJ" in f["target"] or "results/missing.json" in f["target"] for f in rep["findings"])
+
+
+def test_cohort_split_isolation_and_all_nonfinite_column(tmp_path: Path) -> None:
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "cohort_a_train.csv").write_text("id,score\nX1,1.0\nX2,NaN\n", encoding="utf-8")
+    (tmp_path / "data" / "cohort_b_test.csv").write_text("id,score\nX1,Inf\n", encoding="utf-8")
+    rep = verify_analysis(tmp_path)
+    codes = {f["code"] for f in rep["findings"]}
+    assert "DATA.SPLIT_LEAKAGE" not in codes
+    assert "DATA.NONFINITE_VALUES" in codes

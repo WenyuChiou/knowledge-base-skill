@@ -6,7 +6,7 @@
   "properties": {
     "schema_version": { "type": "string", "const": "analysis_verifier.v1" },
     "ok": { "type": "boolean" },
-    "verdict": { "type": "string", "enum": ["PASS", "WARN", "FAIL"] },
+    "verdict": { "type": "string", "enum": ["PASS", "WARN", "FAIL", "SKIP"] },
     "project_root": { "type": "string" },
     "checked_at": { "type": "string" },
     "counts": {
