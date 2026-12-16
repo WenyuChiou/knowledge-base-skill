@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -50,8 +51,9 @@ def _build_valid_project(root: Path) -> None:
         encoding="utf-8",
     )
     (root / "figures" / "fig1_roc.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+    main_sha = hashlib.sha256((root / "results" / "main.json").read_bytes()).hexdigest()
     (root / ".research" / "runs" / "exp_01.json").write_text(
-        json.dumps({"run_id": "exp_01", "outputs": [{"path": "results/main.json"}]}),
+        json.dumps({"run_id": "exp_01", "outputs": [{"path": "results/main.json", "sha256": main_sha}]}),
         encoding="utf-8",
     )
     (root / ".research" / "data_dictionary.yml").write_text(
@@ -169,6 +171,11 @@ def test_multiple_pvalues_and_missing_seed_emit_warnings_caught_by_strict(tmp_pa
     _build_valid_project(tmp_path)
     (tmp_path / "results" / "main.json").write_text(
         json.dumps({"n": 5, "tests": [{"p_value": 0.01}, {"p_value": 0.04}]}),
+        encoding="utf-8",
+    )
+    main_sha = hashlib.sha256((tmp_path / "results" / "main.json").read_bytes()).hexdigest()
+    (tmp_path / ".research" / "runs" / "exp_01.json").write_text(
+        json.dumps({"run_id": "exp_01", "outputs": [{"path": "results/main.json", "sha256": main_sha}]}),
         encoding="utf-8",
     )
     (tmp_path / ".research" / "experiment_matrix.yml").write_text(
@@ -373,6 +380,11 @@ def test_relative_dot_project_and_scientific_notation_and_source_artifact(tmp_pa
         json.dumps({"n": 5, "metrics": {"auc": 0.84, "p_value": 1.2e-5, "p_adj": 2.4e-5, "ci_low": 0.78, "ci_high": 0.9}}),
         encoding="utf-8",
     )
+    main_sha = hashlib.sha256((tmp_path / "results" / "main.json").read_bytes()).hexdigest()
+    (tmp_path / ".research" / "runs" / "exp_01.json").write_text(
+        json.dumps({"run_id": "exp_01", "outputs": [{"path": "results/main.json", "sha256": main_sha}]}),
+        encoding="utf-8",
+    )
     (tmp_path / ".paper" / "figures.yml").write_text(
         "figures:\n"
         "  - id: F1\n"
@@ -432,3 +444,286 @@ def test_cohort_split_isolation_and_all_nonfinite_column(tmp_path: Path) -> None
     codes = {f["code"] for f in rep["findings"]}
     assert "DATA.SPLIT_LEAKAGE" not in codes
     assert "DATA.NONFINITE_VALUES" in codes
+
+
+def test_write_report_refuses_directories_manifests_and_protected_dirs(tmp_path: Path) -> None:
+    _build_valid_project(tmp_path)
+    (tmp_path / ".research" / "project_manifest.yml").write_text("project_name: x\n", encoding="utf-8")
+    (tmp_path / ".research" / "design_brief.md").write_text("# Brief\n", encoding="utf-8")
+    proj = tmp_path / ".research" / "projects" / "study-a"
+    (proj / ".paper").mkdir(parents=True)
+    (proj / "runs").mkdir(parents=True)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "manuscript.docx").write_bytes(b"PK\x03\x04dummy")
+    (tmp_path / "artifacts").mkdir()
+    (tmp_path / "artifacts" / "claim_ev.txt").write_text("evidence", encoding="utf-8")
+    (proj / ".paper" / "claims.yml").write_text(
+        "claims:\n"
+        "  - id: CP1\n"
+        "    status: supported\n"
+        "    evidence_type: dataset_output\n"
+        "    evidence_artifacts:\n"
+        "      - path: artifacts/claim_ev.txt\n",
+        encoding="utf-8",
+    )
+    (proj / ".paper" / "figures.yml").write_text(
+        "figures:\n"
+        "  - id: FP1\n"
+        "    file: embedded-in-manuscript\n"
+        "    document_path: docs/manuscript.docx\n",
+        encoding="utf-8",
+    )
+
+    (tmp_path / "reports").mkdir()
+    blocked = [
+        Path("data"),
+        Path("reports"),
+        Path(".paper/claims.yml"),
+        Path(".paper/new_audit.json"),
+        Path(".research/projects/study-a/.paper/audit.json"),
+        Path(".research/runs/exp_01.json"),
+        Path(".research/runs/audit.json"),
+        Path(".research/projects/study-a/runs/audit.json"),
+        Path("figures/fig1_roc.png"),
+        Path("figures/audit.json"),
+        Path(".research/data_dictionary.yml"),
+        Path(".research/experiment_matrix.yml"),
+        Path(".research/project_manifest.yml"),
+        Path(".research/design_brief.md"),
+        Path(".research/projects/study-a/data_dictionary.yml"),
+        Path(".research/projects/study-a/experiment_matrix.yml"),
+        Path(".research/projects/study-a/project_manifest.yml"),
+        Path(".research/projects/study-a/design_brief.md"),
+        Path("data/splits.csv"),
+        Path("results/main.json"),
+        Path("artifacts/claim_ev.txt"),
+        Path("docs/manuscript.docx"),
+    ]
+    for dest in blocked:
+        rep = verify_analysis(tmp_path, write_report=dest)
+        assert rep["ok"] is False, f"expected refusal for {dest}"
+        assert "write_error" in rep, f"missing write_error for {dest}"
+
+    for allowed in (Path(".research/analysis_audit.json"), Path("reports/audit.json")):
+        rep_ok = verify_analysis(tmp_path, strict=True, write_report=allowed)
+        assert rep_ok["ok"] is True, f"expected allowed write for {allowed}: {rep_ok.get('write_error')}"
+        assert (tmp_path / allowed).is_file()
+
+
+def test_receipt_provenance_status_inputs_outputs_and_strict_digests(tmp_path: Path) -> None:
+    _build_valid_project(tmp_path)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "train.py").write_text("print('ok')\n", encoding="utf-8")
+    (tmp_path / ".research" / "design_brief.md").write_text("# Brief\n", encoding="utf-8")
+
+    # 1. Empty dict {} and dict without provenance fields -> CORRUPT_RECEIPT
+    (tmp_path / ".research" / "runs" / "empty.json").write_text("{}", encoding="utf-8")
+    (tmp_path / ".research" / "runs" / "noprov.json").write_text(json.dumps({"note": "only"}), encoding="utf-8")
+    # 2. execution without status -> CORRUPT_RECEIPT
+    (tmp_path / ".research" / "runs" / "nostat.json").write_text(
+        json.dumps({"run_id": "nostat", "execution": {"script_path": "scripts/train.py"}}), encoding="utf-8"
+    )
+    # 3. Non-complete execution.status and top-level status -> INCOMPLETE_RUN
+    for bad_st in ("failed", "abandoned", "cancelled", "started", "unknown", ""):
+        (tmp_path / ".research" / "runs" / f"st_{bad_st or 'blank'}.json").write_text(
+            json.dumps({"run_id": "r", "execution": {"status": bad_st}, "outputs": [{"path": "results/main.json"}]}),
+            encoding="utf-8",
+        )
+    (tmp_path / ".research" / "runs" / "top_bad.json").write_text(
+        json.dumps({"run_id": "top", "status": "failed", "outputs": [{"path": "results/main.json"}]}),
+        encoding="utf-8",
+    )
+    # 4. Non-list inputs -> CORRUPT_RECEIPT
+    (tmp_path / ".research" / "runs" / "bad_inputs.json").write_text(
+        json.dumps({"run_id": "bi", "inputs": "data/splits.csv"}), encoding="utf-8"
+    )
+
+    rep = verify_analysis(tmp_path)
+    codes = {f["code"] for f in rep["findings"]}
+    assert "RUNS.CORRUPT_RECEIPT" in codes
+    assert "RUNS.INCOMPLETE_RUN" in codes
+    assert sum(1 for f in rep["findings"] if f["code"] == "RUNS.INCOMPLETE_RUN") == 7
+
+    # Clean up corrupt/incomplete receipts and test inputs/script/brief/outputs checks
+    for p in (tmp_path / ".research" / "runs").glob("*.json"):
+        if p.name != "exp_01.json":
+            p.unlink()
+
+    main_sha = hashlib.sha256((tmp_path / "results" / "main.json").read_bytes()).hexdigest()
+    splits_sha = hashlib.sha256((tmp_path / "data" / "splits.csv").read_bytes()).hexdigest()
+
+    # Unhashed input & unhashed output & no declared output -> WARN (fails --strict)
+    (tmp_path / ".research" / "runs" / "exp_01.json").write_text(
+        json.dumps(
+            {
+                "run_id": "exp_01",
+                "execution": {"status": "completed"},
+                "inputs": [{"path": "data/splits.csv"}],
+                "outputs": [{"path": "results/main.json"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "runs" / "no_out.json").write_text(
+        json.dumps({"run_id": "no_out", "execution": {"status": "completed"}, "outputs": []}),
+        encoding="utf-8",
+    )
+    rep_warn = verify_analysis(tmp_path, strict=False)
+    assert rep_warn["ok"] is True
+    warn_codes = {f["code"] for f in rep_warn["findings"]}
+    assert {"RUNS.UNHASHED_INPUT", "RUNS.UNHASHED_OUTPUT", "RUNS.NO_DECLARED_OUTPUT"} <= warn_codes
+    assert verify_analysis(tmp_path, strict=True)["ok"] is False
+
+    # Input escape, missing input, input digest mismatch, script/brief mismatch, directory output
+    (tmp_path / ".research" / "runs" / "no_out.json").unlink()
+    (tmp_path / ".research" / "runs" / "exp_01.json").write_text(
+        json.dumps(
+            {
+                "run_id": "exp_01",
+                "execution": {
+                    "status": "completed",
+                    "script_path": "scripts/train.py",
+                    "script_sha256": "a" * 64,
+                },
+                "design_revision": {
+                    "brief_path": ".research/design_brief.md",
+                    "brief_sha256": "b" * 64,
+                },
+                "inputs": [
+                    {"path": "../secret.csv"},
+                    {"path": "data/missing.csv"},
+                    {"path": "data/splits.csv", "sha256": "c" * 64},
+                    {"path": "data/splits.csv", "sha256": splits_sha},
+                ],
+                "outputs": [
+                    {"path": "results", "sha256": main_sha},
+                    {"path": "results/main.json", "sha256": main_sha},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_fail = verify_analysis(tmp_path)
+    fail_codes = {f["code"] for f in rep_fail["findings"]}
+    assert {"RUNS.PATH_ESCAPE", "RUNS.MISSING_INPUT", "RUNS.INPUT_DIGEST_MISMATCH", "RUNS.MISSING_OUTPUT"} <= fail_codes
+    assert sum(1 for f in rep_fail["findings"] if f["code"] == "RUNS.INPUT_DIGEST_MISMATCH") == 3
+
+    # Directory in exp_matrix outputs & claim evidence_artifacts -> MISSING_OUTPUT (no crash)
+    (tmp_path / ".research" / "experiment_matrix.yml").write_text(
+        "experiments:\n  - id: exp_01\n    status: completed\n    seed: 1\n    output_path: results\n",
+        encoding="utf-8",
+    )
+    (tmp_path / ".paper" / "claims.yml").write_text(
+        "claims:\n  - id: C1\n    status: supported\n    evidence_type: dataset_output\n    evidence_artifacts:\n      - path: results\n",
+        encoding="utf-8",
+    )
+    rep_dirs = verify_analysis(tmp_path)
+    assert sum(1 for f in rep_dirs["findings"] if f["code"] == "RUNS.MISSING_OUTPUT") >= 3
+
+
+def test_figures_scope_isolation_multiline_csv_and_wrapped_json_validation(tmp_path: Path) -> None:
+    # 1. Cross-scope claim isolation & per-scope figure IDs
+    (tmp_path / "figures").mkdir()
+    (tmp_path / "figures" / "f1.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+    (tmp_path / ".paper").mkdir()
+    (tmp_path / ".paper" / "figures.yml").write_text(
+        "figures:\n  - id: F1\n    file: figures/f1.png\n    supports_claims: [C_PROJ]\n",
+        encoding="utf-8",
+    )
+    proj = tmp_path / ".research" / "projects" / "study-a"
+    (proj / ".paper").mkdir(parents=True)
+    (proj / ".paper" / "claims.yml").write_text(
+        "claims:\n  - id: C_PROJ\n    status: supported\n    evidence_type: conceptual_mapping\n",
+        encoding="utf-8",
+    )
+    (proj / ".paper" / "figures.yml").write_text(
+        "figures:\n  - id: F1\n    file: figures/f1.png\n    supports_claims: [C_PROJ]\n",
+        encoding="utf-8",
+    )
+    rep_scope = verify_analysis(tmp_path)
+    assert any(
+        f["code"] == "FIGURES.ORPHAN_CLAIM_LINK" and ".paper/figures.yml:F1" in f["target"]
+        for f in rep_scope["findings"]
+    )
+    assert not any(f["code"] == "FIGURES.DUPLICATE_ID" for f in rep_scope["findings"])
+
+    # Directory as figure asset -> MISSING_ASSET
+    (proj / ".paper" / "figures.yml").write_text(
+        "figures:\n  - id: F_DIR\n    file: figures\n", encoding="utf-8"
+    )
+    rep_fig_dir = verify_analysis(tmp_path)
+    assert any(f["code"] == "FIGURES.MISSING_ASSET" and f["target"] == "figures" for f in rep_fig_dir["findings"])
+
+    # 2. Multiline CSV header/target sanitization keeps report <= 20 lines
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "multi.csv").write_text(
+        '"id","col\nwith\nmany\nlines"\n"1",""\n"2",""\n',
+        encoding="utf-8",
+    )
+    # 3. Wrapped JSON dict with non-object list element -> DATA.UNREADABLE
+    (tmp_path / "data" / "wrapped.json").write_text(
+        json.dumps({"rows": [{"id": "1"}, "not-an-object"]}), encoding="utf-8"
+    )
+    rep_tbl = verify_analysis(tmp_path)
+    assert any(
+        f["code"] == "DATA.UNREADABLE" and "JSON array rows must be objects" in f["message"]
+        for f in rep_tbl["findings"]
+    )
+    text = format_human_report(rep_tbl)
+    assert len(text.splitlines()) <= 20
+    assert all("\n" not in f["target"] and "\n" not in f["message"] for f in rep_tbl["findings"])
+
+
+def test_cli_context_check_analysis_does_not_mkdir_or_chmod(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import research_hub.cli as cli_mod
+    import research_hub.config as cfg_mod
+
+    _build_valid_project(tmp_path)
+    mkdir_calls: list[Path] = []
+    chmod_calls: list[Path] = []
+
+    orig_mkdir = Path.mkdir
+
+    def _spy_mkdir(self: Path, *args, **kwargs):
+        mkdir_calls.append(self)
+        return orig_mkdir(self, *args, **kwargs)
+
+    def _spy_chmod(path: Path, mode: int = 0o600):
+        chmod_calls.append(Path(path))
+
+    monkeypatch.setattr(Path, "mkdir", _spy_mkdir)
+    monkeypatch.setattr(cfg_mod, "chmod_sensitive", _spy_chmod)
+    monkeypatch.setenv("HOME", str(tmp_path / "fake_home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "fake_home"))
+    monkeypatch.delenv("RESEARCH_HUB_CONFIG", raising=False)
+
+    # 1. Explicit --project
+    rc1 = cli_mod.main(["context", "check-analysis", "--project", str(tmp_path), "--json"])
+    assert rc1 == 0
+    assert mkdir_calls == []
+    assert chmod_calls == []
+
+    # 2. Implicit cwd (no config file exists)
+    monkeypatch.setattr(cfg_mod, "_resolve_config_path", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    rc2 = cli_mod.main(["context", "check-analysis", "--json"])
+    assert rc2 == 0
+    assert mkdir_calls == []
+    assert chmod_calls == []
+
+    # 3. Implicit with existing config file (read-only lookup, still zero mkdir/chmod)
+    cfg_dir = tmp_path / "fake_home" / ".claude" / "skills" / "knowledge-base"
+    orig_mkdir(cfg_dir, parents=True, exist_ok=True)
+    cfg_file = cfg_dir / "config.json"
+    cfg_file.write_text(json.dumps({"knowledge_base": {"root": str(tmp_path)}}), encoding="utf-8")
+    monkeypatch.setattr(cfg_mod, "_resolve_config_path", lambda: cfg_file)
+    monkeypatch.setenv("RESEARCH_HUB_ALLOW_EXTERNAL_ROOT", "1")
+    other_dir = tmp_path / "elsewhere"
+    orig_mkdir(other_dir)
+    monkeypatch.chdir(other_dir)
+    mkdir_calls.clear()
+
+    rc3 = cli_mod.main(["context", "check-analysis", "--json"])
+    assert rc3 == 0
+    assert mkdir_calls == []
+    assert chmod_calls == []

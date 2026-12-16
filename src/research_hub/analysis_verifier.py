@@ -117,8 +117,8 @@ def _make_finding(gate: str, severity: str, code: str, target: str, message: str
         "gate": gate,
         "severity": severity,
         "code": code,
-        "target": target,
-        "message": message,
+        "target": " ".join(str(target).splitlines()),
+        "message": " ".join(str(message).splitlines()),
     }
 
 
@@ -192,7 +192,10 @@ def _discover_table_rows(path: Path) -> tuple[list[str], list[dict[str, Any]], s
         if isinstance(obj, dict):
             for key in ("rows", "records", "data", "items"):
                 if isinstance(obj.get(key), list):
-                    dict_rows = [r for r in obj[key] if isinstance(r, dict)]
+                    raw_rows = obj[key]
+                    dict_rows = [r for r in raw_rows if isinstance(r, dict)]
+                    if len(dict_rows) != len(raw_rows):
+                        return [], [], "JSON array rows must be objects"
                     cols = list(dict.fromkeys(k for r in dict_rows for k in r.keys()))
                     return cols, dict_rows, None
             return list(obj.keys()), [obj], None
@@ -686,11 +689,71 @@ def _check_input_mtime(root: Path, raw_inputs: Any, fallback_mtime: float | None
             if not isinstance(rel, str):
                 continue
             safe_p, err = _safe_under_root(rel, root)
-            if not err and safe_p and safe_p.exists():
+            if not err and safe_p and safe_p.is_file():
                 mtimes.append(safe_p.stat().st_mtime)
         if mtimes:
             return max(mtimes)
     return fallback_mtime
+
+
+def _verify_receipt_artifact(
+    root: Path,
+    rel_rf: str,
+    raw_path: Any,
+    expected_sha: Any,
+    *,
+    is_output: bool,
+    findings: list[dict[str, str]],
+) -> Path | None:
+    """Validate one receipt file path (existence as regular file, non-empty, optional sha256)."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        findings.append(
+            _make_finding(
+                "RUNS",
+                "FAIL",
+                "RUNS.CORRUPT_RECEIPT",
+                rel_rf,
+                f"receipt {'output' if is_output else 'input'} entry missing non-empty path",
+            )
+        )
+        return None
+    rel = raw_path.strip()
+    safe_p, err = _safe_under_root(rel, root)
+    if err or safe_p is None:
+        findings.append(_make_finding("RUNS", "FAIL", "RUNS.PATH_ESCAPE", rel, err or "unsafe path"))
+        return None
+    missing_code = "RUNS.MISSING_OUTPUT" if is_output else "RUNS.MISSING_INPUT"
+    mismatch_code = "RUNS.DIGEST_MISMATCH" if is_output else "RUNS.INPUT_DIGEST_MISMATCH"
+    unhashed_code = "RUNS.UNHASHED_OUTPUT" if is_output else "RUNS.UNHASHED_INPUT"
+    role = "output" if is_output else "input"
+    if not safe_p.is_file() or safe_p.stat().st_size == 0:
+        findings.append(
+            _make_finding("RUNS", "FAIL", missing_code, rel, f"receipt {rel_rf} {role} missing or empty")
+        )
+        return None
+    if isinstance(expected_sha, str) and expected_sha.strip():
+        actual_sha = hashlib.sha256(safe_p.read_bytes()).hexdigest()
+        if actual_sha != expected_sha.strip().lower():
+            findings.append(
+                _make_finding(
+                    "RUNS",
+                    "FAIL",
+                    mismatch_code,
+                    rel,
+                    f"{role} SHA-256 changed since receipt {rel_rf} was recorded",
+                )
+            )
+    else:
+        findings.append(
+            _make_finding(
+                "RUNS",
+                "WARN",
+                unhashed_code,
+                rel,
+                f"receipt {rel_rf} {role} lacks sha256 digest",
+            )
+        )
+    return safe_p
 
 
 def _check_runs_gate(
@@ -727,7 +790,7 @@ def _check_runs_gate(
             safe_p, err = _safe_under_root(item, root)
             if err or safe_p is None:
                 findings.append(_make_finding("RUNS", "FAIL", "RUNS.PATH_ESCAPE", item, err or "unsafe path"))
-            elif not safe_p.exists() or safe_p.stat().st_size == 0:
+            elif not safe_p.is_file() or safe_p.stat().st_size == 0:
                 findings.append(_make_finding("RUNS", "FAIL", "RUNS.MISSING_OUTPUT", item, f"{eid} output missing or 0 bytes"))
             elif input_mtime and safe_p.stat().st_mtime + 2.0 < input_mtime:
                 findings.append(_make_finding("RUNS", "WARN", "RUNS.STALE_OUTPUT", item, f"{eid} output older than input dataset"))
@@ -759,7 +822,7 @@ def _check_runs_gate(
                     safe_p, err = _safe_under_root(art_path, root)
                     if err or safe_p is None:
                         findings.append(_make_finding("RUNS", "FAIL", "RUNS.PATH_ESCAPE", f"{cid}:{art_path}", err or "unsafe path"))
-                    elif not safe_p.exists() or safe_p.stat().st_size == 0:
+                    elif not safe_p.is_file() or safe_p.stat().st_size == 0:
                         findings.append(_make_finding("RUNS", "FAIL", "RUNS.MISSING_OUTPUT", art_path, f"claim {cid} artifact missing or empty"))
 
     for rf in run_files:
@@ -773,39 +836,134 @@ def _check_runs_gate(
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             findings.append(_make_finding("RUNS", "FAIL", "RUNS.CORRUPT_RECEIPT", rel_rf, str(exc)))
             continue
-        if not isinstance(receipt, dict):
-            findings.append(_make_finding("RUNS", "FAIL", "RUNS.CORRUPT_RECEIPT", rel_rf, "run receipt JSON must be an object"))
+        if not isinstance(receipt, dict) or not receipt or not any(
+            k in receipt for k in ("run_id", "execution", "inputs", "outputs")
+        ):
+            findings.append(
+                _make_finding(
+                    "RUNS",
+                    "FAIL",
+                    "RUNS.CORRUPT_RECEIPT",
+                    rel_rf,
+                    "run receipt JSON must be an object with provenance fields",
+                )
+            )
+            continue
+
+        execution = receipt.get("execution")
+        if "execution" in receipt and (not isinstance(execution, dict) or "status" not in execution):
+            findings.append(
+                _make_finding(
+                    "RUNS",
+                    "FAIL",
+                    "RUNS.CORRUPT_RECEIPT",
+                    rel_rf,
+                    "receipt `execution` must be an object containing `status`",
+                )
+            )
+            continue
+
+        incomplete_fields: list[str] = []
+        if isinstance(execution, dict) and "status" in execution:
+            ex_st = execution.get("status")
+            ex_norm = (ex_st if isinstance(ex_st, str) else ("" if ex_st is None else str(ex_st))).strip().lower()
+            if ex_norm not in _COMPLETE_STATUSES:
+                incomplete_fields.append(f"execution.status={ex_st!r}")
+        if "status" in receipt:
+            top_st = receipt.get("status")
+            top_norm = (top_st if isinstance(top_st, str) else ("" if top_st is None else str(top_st))).strip().lower()
+            if top_norm not in _COMPLETE_STATUSES:
+                incomplete_fields.append(f"status={top_st!r}")
+        if incomplete_fields:
+            findings.append(
+                _make_finding(
+                    "RUNS",
+                    "FAIL",
+                    "RUNS.INCOMPLETE_RUN",
+                    rel_rf,
+                    f"run receipt has non-complete status ({', '.join(incomplete_fields)})",
+                )
+            )
+
+        if "inputs" in receipt and not isinstance(receipt.get("inputs"), list):
+            findings.append(_make_finding("RUNS", "FAIL", "RUNS.CORRUPT_RECEIPT", rel_rf, "receipt `inputs` must be a list"))
             continue
         outputs = receipt.get("outputs")
         if outputs is not None and not isinstance(outputs, list):
             findings.append(_make_finding("RUNS", "FAIL", "RUNS.CORRUPT_RECEIPT", rel_rf, "receipt `outputs` must be a list"))
             continue
-        rec_input_mtime = _check_input_mtime(root, receipt.get("inputs"), fallback_data_mtime)
-        for out in outputs or []:
-            rel = out.get("path") if isinstance(out, dict) else out
-            if not isinstance(rel, str) or not rel.strip():
-                continue
-            safe_p, err = _safe_under_root(rel, root)
-            if err or safe_p is None:
-                findings.append(_make_finding("RUNS", "FAIL", "RUNS.PATH_ESCAPE", rel, err or "unsafe path"))
-            elif not safe_p.exists() or safe_p.stat().st_size == 0:
-                findings.append(_make_finding("RUNS", "FAIL", "RUNS.MISSING_OUTPUT", rel, f"receipt {rel_rf} output missing/empty"))
+        design_rev = receipt.get("design_revision")
+        if "design_revision" in receipt and design_rev is not None and not isinstance(design_rev, dict):
+            findings.append(_make_finding("RUNS", "FAIL", "RUNS.CORRUPT_RECEIPT", rel_rf, "receipt `design_revision` must be an object"))
+            continue
+
+        for inp in receipt.get("inputs") or []:
+            if isinstance(inp, str):
+                _verify_receipt_artifact(root, rel_rf, inp, None, is_output=False, findings=findings)
+            elif isinstance(inp, dict):
+                _verify_receipt_artifact(
+                    root, rel_rf, inp.get("path"), inp.get("sha256"), is_output=False, findings=findings
+                )
             else:
-                expected_sha = out.get("sha256") if isinstance(out, dict) else None
-                if isinstance(expected_sha, str) and expected_sha.strip():
-                    actual_sha = hashlib.sha256(safe_p.read_bytes()).hexdigest()
-                    if actual_sha != expected_sha.strip().lower():
-                        findings.append(
-                            _make_finding(
-                                "RUNS",
-                                "FAIL",
-                                "RUNS.DIGEST_MISMATCH",
-                                rel,
-                                f"output SHA-256 changed since receipt {rel_rf} was recorded",
-                            )
-                        )
-                if rec_input_mtime and safe_p.stat().st_mtime + 2.0 < rec_input_mtime:
-                    findings.append(_make_finding("RUNS", "WARN", "RUNS.STALE_OUTPUT", rel, f"receipt {rel_rf} output older than input"))
+                findings.append(
+                    _make_finding("RUNS", "FAIL", "RUNS.CORRUPT_RECEIPT", rel_rf, "receipt input entry must be a string or object")
+                )
+
+        if isinstance(execution, dict) and execution.get("script_path") is not None:
+            _verify_receipt_artifact(
+                root,
+                rel_rf,
+                execution.get("script_path"),
+                execution.get("script_sha256"),
+                is_output=False,
+                findings=findings,
+            )
+        if isinstance(design_rev, dict) and design_rev.get("brief_path") is not None:
+            _verify_receipt_artifact(
+                root,
+                rel_rf,
+                design_rev.get("brief_path"),
+                design_rev.get("brief_sha256"),
+                is_output=False,
+                findings=findings,
+            )
+
+        if not outputs:
+            findings.append(
+                _make_finding(
+                    "RUNS",
+                    "WARN",
+                    "RUNS.NO_DECLARED_OUTPUT",
+                    rel_rf,
+                    f"receipt {rel_rf} declares no outputs",
+                )
+            )
+            continue
+
+        rec_input_mtime = _check_input_mtime(root, receipt.get("inputs"), fallback_data_mtime)
+        for out in outputs:
+            if isinstance(out, str):
+                out_path, expected_sha = out, None
+            elif isinstance(out, dict):
+                out_path, expected_sha = out.get("path"), out.get("sha256")
+            else:
+                findings.append(
+                    _make_finding("RUNS", "FAIL", "RUNS.CORRUPT_RECEIPT", rel_rf, "receipt output entry must be a string or object")
+                )
+                continue
+            safe_p = _verify_receipt_artifact(
+                root, rel_rf, out_path, expected_sha, is_output=True, findings=findings
+            )
+            if safe_p is not None and rec_input_mtime and safe_p.stat().st_mtime + 2.0 < rec_input_mtime:
+                findings.append(
+                    _make_finding(
+                        "RUNS",
+                        "WARN",
+                        "RUNS.STALE_OUTPUT",
+                        str(out_path).strip(),
+                        f"receipt {rel_rf} output older than input",
+                    )
+                )
 
     if checked == 0 and not findings:
         return "SKIP", "no completed runs, receipts, or supported empirical claims found", findings
@@ -824,13 +982,14 @@ def _check_figures_gate(
     initial_findings: list[dict[str, str]],
 ) -> tuple[str, str, list[dict[str, str]]]:
     findings: list[dict[str, str]] = list(initial_findings)
-    claim_ids = {
-        str(c.get("id"))
-        for _src, cdata in claims_entries
-        for c in (cdata.get("claims") if isinstance(cdata.get("claims"), list) else [])
-        if isinstance(c, dict) and c.get("id")
-    }
-    has_claims_index = bool(claims_entries)
+    claim_ids_by_scope: dict[str, set[str]] = {}
+    for csrc, cdata in claims_entries:
+        scope_key = str(Path(csrc).parent.parent).replace("\\", "/")
+        claim_ids_by_scope[scope_key] = {
+            str(c.get("id"))
+            for c in (cdata.get("claims") if isinstance(cdata.get("claims"), list) else [])
+            if isinstance(c, dict) and c.get("id")
+        }
 
     all_entries: list[tuple[str, Any]] = []
     for fsrc, fdata in figures_entries:
@@ -853,16 +1012,17 @@ def _check_figures_gate(
                 return "WARN", findings[0]["message"], findings
         return "SKIP", "no .paper/figures.yml or figures/ assets found", findings
 
-    seen_ids: set[str] = set()
+    seen_ids_by_scope: dict[str, set[str]] = defaultdict(set)
     verified_entries = 0
     for fsrc, fig in all_entries:
         if not isinstance(fig, dict):
             findings.append(_make_finding("FIGURES", "FAIL", "FIGURES.INVALID_ENTRY", fsrc, "figure/table entry must be a mapping"))
             continue
+        fscope = str(Path(fsrc).parent.parent).replace("\\", "/")
         fid = str(fig.get("id") or "fig")
-        if fid in seen_ids:
+        if fid in seen_ids_by_scope[fscope]:
             findings.append(_make_finding("FIGURES", "FAIL", "FIGURES.DUPLICATE_ID", f"{fsrc}:{fid}", f"duplicate figure/table id {fid!r}"))
-        seen_ids.add(fid)
+        seen_ids_by_scope[fscope].add(fid)
 
         fpath = fig.get("file") or fig.get("path")
         checked_something = False
@@ -874,15 +1034,17 @@ def _check_figures_gate(
                 safe_p, err = _safe_under_root(check_target, root)
                 if err or safe_p is None:
                     findings.append(_make_finding("FIGURES", "FAIL", "FIGURES.PATH_ESCAPE", f"{fid}:{check_target}", err or "unsafe path"))
-                elif not safe_p.exists() or safe_p.stat().st_size == 0:
+                elif not safe_p.is_file() or safe_p.stat().st_size == 0:
                     findings.append(_make_finding("FIGURES", "FAIL", "FIGURES.MISSING_ASSET", check_target, f"asset {fid} missing or 0 bytes"))
             elif f_str in _EMBEDDED_FIGURE_SENTINELS:
                 findings.append(_make_finding("FIGURES", "WARN", "FIGURES.MISSING_ASSET", f"{fsrc}:{fid}", f"embedded asset {fid} missing document_path"))
 
-        if has_claims_index:
-            for cid in fig.get("supports_claims", []) if isinstance(fig.get("supports_claims"), list) else []:
+        supports = fig.get("supports_claims")
+        if isinstance(supports, list) and supports:
+            scoped_claim_ids = claim_ids_by_scope.get(fscope, set())
+            for cid in supports:
                 checked_something = True
-                if str(cid) not in claim_ids:
+                if str(cid) not in scoped_claim_ids:
                     findings.append(
                         _make_finding("FIGURES", "FAIL", "FIGURES.ORPHAN_CLAIM_LINK", f"{fsrc}:{fid}", f"supports unknown claim {cid!r}")
                     )
@@ -1033,12 +1195,66 @@ def verify_analysis(
 
     if write_report is not None:
         dest = write_report if write_report.is_absolute() else (root / write_report)
-        protected_sources = d_ctx.get("paths", set()) | res_seen
+        protected_sources: set[Path] = set(d_ctx.get("paths", set())) | set(res_seen) | set(run_files)
+        for _csrc, cdata in claims_entries:
+            for cl in cdata.get("claims") if isinstance(cdata.get("claims"), list) else []:
+                if not isinstance(cl, dict) or not isinstance(cl.get("evidence_artifacts"), list):
+                    continue
+                for art in cl["evidence_artifacts"]:
+                    raw_art = art.get("path") if isinstance(art, dict) else art
+                    if isinstance(raw_art, str) and raw_art.strip():
+                        safe_p, err = _safe_under_root(raw_art.strip(), root)
+                        if not err and safe_p is not None:
+                            protected_sources.add(safe_p)
+        for _fsrc, fdata in figures_entries:
+            for grp_key in ("figures", "tables"):
+                for fig in fdata.get(grp_key) if isinstance(fdata.get(grp_key), list) else []:
+                    if not isinstance(fig, dict):
+                        continue
+                    for fig_key in ("file", "path", "document_path"):
+                        raw_fp = fig.get(fig_key)
+                        if isinstance(raw_fp, str) and raw_fp.strip() and raw_fp.strip() not in _EMBEDDED_FIGURE_SENTINELS:
+                            safe_p, err = _safe_under_root(raw_fp.strip(), root)
+                            if not err and safe_p is not None:
+                                protected_sources.add(safe_p)
+
+        protected_norm_paths: set[str] = set()
+        for p in protected_sources:
+            try:
+                protected_norm_paths.add(os.path.normcase(str(p.resolve())))
+            except OSError:
+                pass
+
+        dest_is_dir = False
         dest_is_protected = False
         try:
-            dest_is_protected = dest.resolve() in {p.resolve() for p in protected_sources}
-        except OSError:
+            dest_resolved = dest.resolve()
+            dest_is_dir = dest.is_dir() or str(write_report).endswith(("/", "\\"))
+            if os.path.normcase(str(dest_resolved)) in protected_norm_paths:
+                dest_is_protected = True
+            else:
+                rel_parts = tuple(os.path.normcase(part) for part in dest_resolved.relative_to(root).parts)
+                protected_manifests = {
+                    "data_dictionary.yml",
+                    "experiment_matrix.yml",
+                    "project_manifest.yml",
+                    "design_brief.md",
+                }
+                if rel_parts:
+                    if rel_parts[0] in {".paper", "figures"}:
+                        dest_is_protected = True
+                    elif len(rel_parts) >= 2 and rel_parts[0] == ".research" and rel_parts[1] == "runs":
+                        dest_is_protected = True
+                    elif len(rel_parts) == 2 and rel_parts[0] == ".research" and rel_parts[1] in protected_manifests:
+                        dest_is_protected = True
+                    elif len(rel_parts) >= 4 and rel_parts[0] == ".research" and rel_parts[1] == "projects":
+                        if rel_parts[3] in {".paper", "runs"}:
+                            dest_is_protected = True
+                        elif len(rel_parts) == 4 and rel_parts[3] in protected_manifests:
+                            dest_is_protected = True
+        except (OSError, ValueError):
             dest_is_protected = False
+
         if (
             _has_any_linked_ancestor(dest)
             or _is_linked_node(dest)
@@ -1047,8 +1263,12 @@ def verify_analysis(
             report["write_error"] = "Refused unsafe or escaped write-report destination"
             report["ok"] = False
             report["verdict"] = "FAIL"
+        elif dest_is_dir:
+            report["write_error"] = "Refused directory as write-report destination"
+            report["ok"] = False
+            report["verdict"] = "FAIL"
         elif dest_is_protected:
-            report["write_error"] = "Refused overwriting audited input/result artifact"
+            report["write_error"] = "Refused overwriting protected workspace metadata or audited artifact"
             report["ok"] = False
             report["verdict"] = "FAIL"
         else:
@@ -1060,8 +1280,8 @@ def verify_analysis(
                     fh.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
                     fh.flush()
                     os.fsync(fh.fileno())
-                if _has_any_linked_ancestor(dest) or _is_linked_node(dest):
-                    raise OSError("Linked report destination")
+                if _has_any_linked_ancestor(dest) or _is_linked_node(dest) or dest.is_dir():
+                    raise OSError("Unsafe or directory report destination")
                 os.replace(tmp_p, dest)
                 report["report_path"] = str(dest)
             except OSError as exc:

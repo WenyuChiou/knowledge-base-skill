@@ -3313,10 +3313,17 @@ def _main_dispatch(args, parser) -> int:
         return _dedup(args)
     if args.command == "context":
         from research_hub.context_cli import dispatch as _context_dispatch
-        try:
-            cfg = get_config()
-        except Exception:
+
+        has_explicit_root = bool(getattr(args, "project", None) or getattr(args, "vault", None))
+        if has_explicit_root:
             cfg = None
+        elif getattr(args, "context_command", None) == "check-analysis":
+            cfg = _readonly_context_cfg()
+        else:
+            try:
+                cfg = get_config()
+            except Exception:
+                cfg = None
         return _context_dispatch(args, cfg)
     if args.command == "clusters":
         if args.clusters_command == "coverage":
@@ -3984,6 +3991,27 @@ def _main_dispatch(args, parser) -> int:
 
     parser.error(f"Unknown command: {args.command}")
     return 2
+
+
+def _readonly_context_cfg():
+    """Resolve Hub root read-only from an existing config file without mkdir/chmod."""
+    from types import SimpleNamespace
+    from research_hub.config import _resolve_config_path, _validate_root_under_home
+
+    cfg_path = _resolve_config_path()
+    if cfg_path is None or not cfg_path.is_file():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        kb = data.get("knowledge_base") if isinstance(data, dict) else None
+        raw_root = (kb.get("root") if isinstance(kb, dict) else None) or os.environ.get("RESEARCH_HUB_ROOT")
+        if not raw_root:
+            return None
+        root_p = Path(str(raw_root)).expanduser()
+        _validate_root_under_home(root_p)
+        return SimpleNamespace(research_hub_dir=root_p / ".research_hub")
+    except Exception:
+        return None
 
 
 def main(argv: list[str] | None = None) -> int:

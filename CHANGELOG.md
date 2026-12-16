@@ -12,6 +12,16 @@
 
 ## [Unreleased]
 
+## [1.12.1] - 2026-12-16
+
+### Fixed
+- **Stage 4–6 Empirical Verifier & CLI Provenance Hardening (`research_hub.analysis_verifier`, `research_hub.cli`, plugin `0.5.55`):**
+  - Protected `.paper/`, `.research/runs/`, `figures/`, project-scoped `.paper/` / `runs/`, workspace manifests (`data_dictionary.yml`, `experiment_matrix.yml`, `project_manifest.yml`, `design_brief.md`), directories, claim `evidence_artifacts`, and figure asset paths from `--write-report` overwrites while keeping `.research/analysis_audit.json` and `reports/audit.json` atomic and allowed.
+  - Hardened `_check_runs_gate` against empty/provenance-free receipts (`RUNS.CORRUPT_RECEIPT`), non-complete execution or top-level statuses (`RUNS.INCOMPLETE_RUN`), missing/empty/escaped/mismatched/unhashed `inputs`, `execution.script_path`, `design_revision.brief_path`, and `outputs` (`RUNS.MISSING_INPUT`, `RUNS.INPUT_DIGEST_MISMATCH`, `RUNS.UNHASHED_INPUT`, `RUNS.NO_DECLARED_OUTPUT`, `RUNS.UNHASHED_OUTPUT`), and directory paths masquerading as files.
+  - Scoped `_check_figures_gate` claim cross-links and figure IDs by scope root (`.paper` vs `.research/projects/<id>/.paper`), sanitized multiline findings in `_make_finding`, and rejected non-object elements in wrapped JSON table arrays.
+  - Eliminated side-effect `get_config()` directory creation / `chmod_sensitive` calls on `research-hub context` with explicit `--project`/`--vault` or read-only `check-analysis`.
+  - Bumped `_BOOTSTRAP_PROVIDER_TIMEOUT_S` in `test_e11_bootstrap_late_timed_out_openalex_does_not_overwrite_crossref` from `0.08` to `0.35` for macOS stability, and reformatted dense prose blocks in `skills/gap-to-topic/SKILL.md` and `skills/research-context-compressor/SKILL.md`.
+
 ## [1.12.0] - 2026-12-16
 
 ### Added

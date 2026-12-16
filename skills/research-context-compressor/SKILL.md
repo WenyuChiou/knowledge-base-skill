@@ -41,19 +41,20 @@ empty (see "What NOT to do"). Skim, do not deep-read.
    input.
 2. `.research/design_brief.md` (or `.research/projects/<id>/design_brief.md`)
    if it exists — Stage 3a handoff from `research-design-helper` (plugin
-   v0.3.12+). Read the frontmatter (`project`, `status`, `source`,
-   `gap_verdict`, `placeholder_segments`) plus section 1 (Research question,
-   claim boundary, and explicit nonclaims) — informs the `project_manifest.yml`
-   `research_question` field. The brief is the authority on the sharpened RQ;
-   the manifest mirrors it. Compute/record the brief's `brief_status`,
-   normalized `brief_sha256`, and non-empty `placeholder_segments` warning
-   rather than implying a `draft` or placeholder brief is approved for
-   downstream execution. Don't deep-read; skim. If frontmatter
-   `source: topic_dossier.gaps.yml#<id>` is set, also copy that gap-id into
-   `provenance.from_gap` (forward-compat with the Stage 2 → 3a wire). Also note
-   whether `.research/workspace.sqlite3` or `literature_matrix.md` was modified
-   after `project_manifest.yml` so stale curation/screening state is visible to
-   the next session.
+   v0.3.12+):
+   - Read the frontmatter (`project`, `status`, `source`, `gap_verdict`,
+     `placeholder_segments`) plus section 1 (Research question, claim boundary,
+     and explicit nonclaims) — informs the `project_manifest.yml`
+     `research_question` field. The brief is the authority on the sharpened RQ;
+     the manifest mirrors it. Don't deep-read; skim.
+   - Compute/record the brief's `brief_status`, normalized `brief_sha256`, and
+     non-empty `placeholder_segments` warning rather than implying a `draft` or
+     placeholder brief is approved for downstream execution.
+   - If frontmatter `source: topic_dossier.gaps.yml#<id>` is set, also copy that
+     gap-id into `provenance.from_gap` (forward-compat with the Stage 2 → 3a wire).
+   - Also note whether `.research/workspace.sqlite3` or `literature_matrix.md`
+     was modified after `project_manifest.yml` so stale curation/screening state
+     is visible to the next session.
 
 **For code-based research projects** (Python / JS / R / Julia / etc.):
 
