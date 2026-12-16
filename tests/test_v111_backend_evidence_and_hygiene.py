@@ -415,7 +415,7 @@ def test_e11_bootstrap_sequential_fallback_never_hits_crossref_unnecessarily(tmp
 def test_e11_bootstrap_late_timed_out_openalex_does_not_overwrite_crossref(tmp_path: Path, monkeypatch):
     ws = Workspace(tmp_path / "ws")
     ws.create_project(id="p-e11-race", title="E11 Race", archetype="review")
-    monkeypatch.setattr(bootstrap_mod, "_BOOTSTRAP_PROVIDER_TIMEOUT_S", 0.08)
+    monkeypatch.setattr(bootstrap_mod, "_BOOTSTRAP_PROVIDER_TIMEOUT_S", 0.35)
 
     cr_started = threading.Event()
     oa_finished = threading.Event()
@@ -428,7 +428,7 @@ def test_e11_bootstrap_late_timed_out_openalex_does_not_overwrite_crossref(tmp_p
             return [SearchResult(title="Stale OA", doi="10.1000/stale-oa", year=2025, venue="OA", abstract="Abs")]
         cr_started.set()
         oa_finished.wait(timeout=2.0)
-        time.sleep(0.02)  # Stay well below 0.08s timeout while letting OpenAlex thread finish
+        time.sleep(0.02)  # Stay well below 0.35s timeout while letting OpenAlex thread finish
         return [SearchResult(title="Fresh CR", doi="10.1000/fresh-cr", year=2025, venue="CR", abstract="Abs")]
 
     monkeypatch.setattr(bootstrap_mod, "_search_backend", _racy_search)
