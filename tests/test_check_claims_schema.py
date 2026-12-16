@@ -581,3 +581,4 @@ def test_section_number_matches_dotted_top_level_markdown_headings():
     assert _section_number_in_document("3.1", doc) is True
     assert _section_number_in_document("3.2", doc) is True
     assert _section_number_in_document("3", "## 1. Introduction\n\n### 3.1 Subonly\n") is False
+    assert _section_number_in_document("2", "## Checklist\n\n1. First.\n2. Check the logs.\n") is False
