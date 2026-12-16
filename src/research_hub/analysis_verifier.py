@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import fnmatch
+import glob
 import hashlib
 import itertools
 import json
@@ -56,6 +58,24 @@ _STAT_HINT_KEYS = (
     | _NONNEG_KEYS
     | {"metrics", "results", "ci_low", "ci_lower", "ci_high", "ci_upper", "estimate", "mean", "effect_size", "cohens_d"}
 )
+_PROTECTED_RESEARCH_METADATA = frozenset({
+    "data_dictionary.yml",
+    "experiment_matrix.yml",
+    "project_manifest.yml",
+    "design_brief.md",
+    "topic_dossier.md",
+    "topic_dossier.docx",
+    "topic_dossier.bib",
+    "topic_dossier.gaps.yml",
+    "literature_matrix.md",
+    "decisions.md",
+    "open_questions.md",
+    "run_log.md",
+    "workflow_state.yml",
+    "workspace.sqlite3",
+    "project.json",
+})
+_COMMAND_INTERPRETERS = frozenset({"python", "python3", "py", "bash", "sh", "uv", "rscript"})
 
 
 def _rel_display(path: Path, resolved_root: Path) -> str:
@@ -1081,6 +1101,268 @@ def _check_figures_gate(
     return status, summary, findings
 
 
+def _collect_protected_write_targets(
+    root: Path,
+    *,
+    data_dict: dict[str, Any],
+    exp_matrix: dict[str, Any],
+    claims_entries: list[tuple[str, dict[str, Any]]],
+    figures_entries: list[tuple[str, dict[str, Any]]],
+    run_files: list[Path],
+    selected_data_paths: set[Path],
+    selected_result_paths: set[Path],
+) -> tuple[set[str], set[tuple[str, ...]], list[str]]:
+    """Collect normalized protected file paths, directory prefixes, and glob patterns across the workspace inventory."""
+    protected_norm_files: set[str] = set()
+    protected_dir_rel_parts: set[tuple[str, ...]] = set()
+    protected_glob_patterns: list[str] = []
+    reserved_roots = {root, root / ".research"}
+
+    def _add_norm_file(path: Path) -> None:
+        try:
+            protected_norm_files.add(os.path.normcase(str(path.resolve())))
+        except OSError:
+            pass
+
+    def _add_protected_dir(dir_path: Path) -> None:
+        if dir_path in reserved_roots:
+            return
+        try:
+            rel_parts = tuple(os.path.normcase(part) for part in dir_path.relative_to(root).parts)
+            if rel_parts:
+                protected_dir_rel_parts.add(rel_parts)
+        except ValueError:
+            pass
+
+    def _walk_safe_dir(base_dir: Path) -> None:
+        if not base_dir.is_dir() or _is_linked_or_escaped(base_dir, root):
+            return
+        for dirpath, dirnames, filenames in os.walk(base_dir, followlinks=False):
+            cur_dir = Path(dirpath)
+            dirnames[:] = [d for d in dirnames if not _is_linked_or_escaped(cur_dir / d, root)]
+            for fname in filenames:
+                fpath = cur_dir / fname
+                if not _is_linked_or_escaped(fpath, root):
+                    _add_norm_file(fpath)
+
+    def _register_path_str(raw: str, *, allow_command_tokens: bool = False) -> None:
+        s = raw.strip().replace("\\", "/")
+        if not s or s in _EMBEDDED_FIGURE_SENTINELS or _REMOTE_URL_RE.match(s):
+            return
+        declared_dir_hint = s.endswith("/")
+        if any(ch in s for ch in "*?["):
+            pat_path = Path(s)
+            if "/" in s and not pat_path.is_absolute() and not s.startswith("../") and not s.startswith("./"):
+                protected_glob_patterns.append(os.path.normcase(s.lstrip("./")))
+            glob_pat = s if pat_path.is_absolute() else str(root / s)
+            for match in glob.glob(glob_pat, recursive=True):
+                safe_m, err = _safe_under_root(match, root)
+                if not err and safe_m is not None:
+                    if safe_m.is_dir():
+                        _add_protected_dir(safe_m)
+                        _walk_safe_dir(safe_m)
+                    else:
+                        _add_norm_file(safe_m)
+            return
+        safe_p, err = _safe_under_root(s, root)
+        if not err and safe_p is not None:
+            if safe_p.is_dir() or declared_dir_hint:
+                _add_protected_dir(safe_p)
+                _walk_safe_dir(safe_p)
+            else:
+                _add_norm_file(safe_p)
+        if allow_command_tokens and any(ch.isspace() for ch in s) and (err or safe_p is None or not safe_p.exists()):
+            for tok in raw.strip().split():
+                cleaned = tok.strip("\"'").replace("\\", "/")
+                if not cleaned or cleaned.startswith("-") or cleaned.lower() in _COMMAND_INTERPRETERS:
+                    continue
+                tok_p, tok_err = _safe_under_root(cleaned, root)
+                if not tok_err and tok_p is not None and tok_p.is_file():
+                    _add_norm_file(tok_p)
+
+    def _register_any(
+        val: Any,
+        *,
+        dict_keys: tuple[str, ...],
+        cmd_keys: tuple[str, ...] = (),
+        nested_keys: tuple[str, ...] = (),
+        allow_command_tokens: bool = False,
+    ) -> None:
+        if isinstance(val, Path):
+            _register_path_str(str(val), allow_command_tokens=allow_command_tokens)
+        elif isinstance(val, str):
+            _register_path_str(val, allow_command_tokens=allow_command_tokens)
+        elif isinstance(val, (list, tuple, set)):
+            for item in val:
+                _register_any(
+                    item,
+                    dict_keys=dict_keys,
+                    cmd_keys=cmd_keys,
+                    nested_keys=nested_keys,
+                    allow_command_tokens=allow_command_tokens,
+                )
+        elif isinstance(val, dict):
+            for key in dict_keys:
+                if key in val and val[key] is not None:
+                    _register_any(
+                        val[key],
+                        dict_keys=dict_keys,
+                        cmd_keys=cmd_keys,
+                        nested_keys=nested_keys,
+                        allow_command_tokens=False,
+                    )
+            for key in cmd_keys:
+                if key in val and val[key] is not None:
+                    _register_any(
+                        val[key],
+                        dict_keys=dict_keys,
+                        cmd_keys=cmd_keys,
+                        nested_keys=nested_keys,
+                        allow_command_tokens=True,
+                    )
+            for key in nested_keys:
+                if key in val and val[key] is not None:
+                    _register_any(
+                        val[key],
+                        dict_keys=dict_keys,
+                        cmd_keys=cmd_keys,
+                        nested_keys=nested_keys,
+                        allow_command_tokens=False,
+                    )
+
+    # 1. Selected CLI paths and discovered run receipt files
+    for p in selected_data_paths | selected_result_paths | set(run_files):
+        if not _is_linked_or_escaped(p, root):
+            _add_norm_file(p)
+
+    # 2. Default data/ and results/ trees (plus project-scoped data/ and results/)
+    _walk_safe_dir(root / "data")
+    _walk_safe_dir(root / "results")
+
+    data_dicts: list[dict[str, Any]] = [data_dict]
+    exp_matrices: list[dict[str, Any]] = [exp_matrix]
+    manifest_docs: list[dict[str, Any]] = []
+
+    def _safe_load_yaml_doc(cand: Path) -> dict[str, Any] | None:
+        if _is_linked_or_escaped(cand, root) or not cand.is_file():
+            return None
+        loaded, err = _load_yaml_checked(cand)
+        return loaded if not err and isinstance(loaded, dict) else None
+
+    root_manifest = _safe_load_yaml_doc(root / ".research" / "project_manifest.yml")
+    if root_manifest is not None:
+        manifest_docs.append(root_manifest)
+
+    projects_root = root / ".research" / "projects"
+    if projects_root.is_dir() and not _is_linked_or_escaped(projects_root, root):
+        for pdir in sorted(projects_root.iterdir()):
+            if not pdir.is_dir() or _is_linked_or_escaped(pdir, root):
+                continue
+            _walk_safe_dir(pdir / "data")
+            _walk_safe_dir(pdir / "results")
+            p_dd = _safe_load_yaml_doc(pdir / "data_dictionary.yml")
+            if p_dd is not None:
+                data_dicts.append(p_dd)
+            p_em = _safe_load_yaml_doc(pdir / "experiment_matrix.yml")
+            if p_em is not None:
+                exp_matrices.append(p_em)
+            p_pm = _safe_load_yaml_doc(pdir / "project_manifest.yml")
+            if p_pm is not None:
+                manifest_docs.append(p_pm)
+
+    # 3. Declared datasets from all data_dictionary.yml files (independent of --data)
+    dd_keys = ("path", "location", "file", "data_path", "dataset_path")
+    for dd in data_dicts:
+        for section_key in ("datasets", "files", "sources", "tables"):
+            sec = dd.get(section_key)
+            if isinstance(sec, list):
+                _register_any(sec, dict_keys=dd_keys, nested_keys=("files", "paths"))
+            elif isinstance(sec, dict):
+                for entry in sec.values():
+                    _register_any(entry, dict_keys=dd_keys, nested_keys=("files", "paths"))
+
+    # 4. Declared experiment inputs, outputs, scripts, entrypoints (regardless of status / --results)
+    em_keys = (
+        "path", "location", "file", "output_path", "result_path", "metrics_path",
+        "script_path", "script", "config_path", "log_path", "data_path", "dataset_path",
+    )
+    for em in exp_matrices:
+        for exp in em.get("experiments", []) if isinstance(em.get("experiments"), list) else []:
+            if isinstance(exp, dict):
+                _register_any(
+                    exp,
+                    dict_keys=em_keys,
+                    cmd_keys=("entrypoint", "command"),
+                    nested_keys=("inputs", "outputs", "artifacts"),
+                )
+
+    # 5. Declared project_manifest.yml datasets, data_sources, entrypoints, important_outputs, deliverable
+    pm_cmd_keys = ("entrypoint", "command", "command_or_procedure")
+    for pm in manifest_docs:
+        for pm_key in ("datasets", "data_sources", "important_outputs", "paper_or_deliverable"):
+            pm_val = pm.get(pm_key)
+            if isinstance(pm_val, dict):
+                for entry in pm_val.values():
+                    _register_any(entry, dict_keys=("path", "location", "file", "data_path", "dataset_path"))
+            else:
+                _register_any(pm_val, dict_keys=("path", "location", "file", "data_path", "dataset_path"))
+        for ep_key in ("entrypoints", "main_entrypoints"):
+            ep_val = pm.get(ep_key)
+            if isinstance(ep_val, dict):
+                for entry in ep_val.values():
+                    _register_any(
+                        entry,
+                        dict_keys=("path", "script_path", "script", "file"),
+                        cmd_keys=pm_cmd_keys,
+                        allow_command_tokens=True,
+                    )
+            else:
+                _register_any(
+                    ep_val,
+                    dict_keys=("path", "script_path", "script", "file"),
+                    cmd_keys=pm_cmd_keys,
+                    allow_command_tokens=True,
+                )
+
+    # 6. Run receipt artifacts across all run_files (regardless of status or file extension)
+    for rf in run_files:
+        if _is_linked_or_escaped(rf, root):
+            continue
+        try:
+            receipt = json.loads(rf.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(receipt, dict):
+            continue
+        for rec_key in ("inputs", "outputs", "artifacts"):
+            _register_any(receipt.get(rec_key), dict_keys=("path", "location", "file"))
+        execution = receipt.get("execution")
+        if isinstance(execution, dict):
+            _register_any(
+                execution,
+                dict_keys=("script_path", "script", "config_path", "log_path"),
+                cmd_keys=pm_cmd_keys,
+            )
+        design_rev = receipt.get("design_revision")
+        if isinstance(design_rev, dict):
+            _register_any(design_rev.get("brief_path"), dict_keys=("path",))
+
+    # 7. Claim evidence artifacts (regardless of claim status or evidence_type) and figure assets
+    for _csrc, cdata in claims_entries:
+        for cl in cdata.get("claims") if isinstance(cdata.get("claims"), list) else []:
+            if isinstance(cl, dict):
+                _register_any(cl.get("evidence_artifacts"), dict_keys=("path", "file", "location"))
+    for _fsrc, fdata in figures_entries:
+        for grp_key in ("figures", "tables"):
+            for fig in fdata.get(grp_key) if isinstance(fdata.get(grp_key), list) else []:
+                if isinstance(fig, dict):
+                    for fig_key in ("file", "path", "document_path", "source_artifact", "source"):
+                        if fig.get(fig_key) is not None:
+                            _register_any(fig.get(fig_key), dict_keys=("path", "file"))
+
+    return protected_norm_files, protected_dir_rel_parts, protected_glob_patterns
+
+
 def verify_analysis(
     project_root: Path,
     *,
@@ -1195,35 +1477,16 @@ def verify_analysis(
 
     if write_report is not None:
         dest = write_report if write_report.is_absolute() else (root / write_report)
-        protected_sources: set[Path] = set(d_ctx.get("paths", set())) | set(res_seen) | set(run_files)
-        for _csrc, cdata in claims_entries:
-            for cl in cdata.get("claims") if isinstance(cdata.get("claims"), list) else []:
-                if not isinstance(cl, dict) or not isinstance(cl.get("evidence_artifacts"), list):
-                    continue
-                for art in cl["evidence_artifacts"]:
-                    raw_art = art.get("path") if isinstance(art, dict) else art
-                    if isinstance(raw_art, str) and raw_art.strip():
-                        safe_p, err = _safe_under_root(raw_art.strip(), root)
-                        if not err and safe_p is not None:
-                            protected_sources.add(safe_p)
-        for _fsrc, fdata in figures_entries:
-            for grp_key in ("figures", "tables"):
-                for fig in fdata.get(grp_key) if isinstance(fdata.get(grp_key), list) else []:
-                    if not isinstance(fig, dict):
-                        continue
-                    for fig_key in ("file", "path", "document_path"):
-                        raw_fp = fig.get(fig_key)
-                        if isinstance(raw_fp, str) and raw_fp.strip() and raw_fp.strip() not in _EMBEDDED_FIGURE_SENTINELS:
-                            safe_p, err = _safe_under_root(raw_fp.strip(), root)
-                            if not err and safe_p is not None:
-                                protected_sources.add(safe_p)
-
-        protected_norm_paths: set[str] = set()
-        for p in protected_sources:
-            try:
-                protected_norm_paths.add(os.path.normcase(str(p.resolve())))
-            except OSError:
-                pass
+        protected_norm_paths, protected_dir_rel_parts, protected_glob_patterns = _collect_protected_write_targets(
+            root,
+            data_dict=data_dict,
+            exp_matrix=exp_matrix,
+            claims_entries=claims_entries,
+            figures_entries=figures_entries,
+            run_files=run_files,
+            selected_data_paths=set(d_ctx.get("paths", set())),
+            selected_result_paths=set(res_seen),
+        )
 
         dest_is_dir = False
         dest_is_protected = False
@@ -1234,23 +1497,26 @@ def verify_analysis(
                 dest_is_protected = True
             else:
                 rel_parts = tuple(os.path.normcase(part) for part in dest_resolved.relative_to(root).parts)
-                protected_manifests = {
-                    "data_dictionary.yml",
-                    "experiment_matrix.yml",
-                    "project_manifest.yml",
-                    "design_brief.md",
-                }
                 if rel_parts:
-                    if rel_parts[0] in {".paper", "figures"}:
+                    rel_posix = os.path.normcase("/".join(dest_resolved.relative_to(root).parts))
+                    if any(len(rel_parts) >= len(dp) and rel_parts[: len(dp)] == dp for dp in protected_dir_rel_parts):
+                        dest_is_protected = True
+                    elif any(fnmatch.fnmatchcase(rel_posix, pat) for pat in protected_glob_patterns):
+                        dest_is_protected = True
+                    elif rel_parts[0] in {".paper", "figures", "data", "results"}:
                         dest_is_protected = True
                     elif len(rel_parts) >= 2 and rel_parts[0] == ".research" and rel_parts[1] == "runs":
                         dest_is_protected = True
-                    elif len(rel_parts) == 2 and rel_parts[0] == ".research" and rel_parts[1] in protected_manifests:
+                    elif (
+                        len(rel_parts) == 2
+                        and rel_parts[0] == ".research"
+                        and rel_parts[1] in _PROTECTED_RESEARCH_METADATA
+                    ):
                         dest_is_protected = True
                     elif len(rel_parts) >= 4 and rel_parts[0] == ".research" and rel_parts[1] == "projects":
-                        if rel_parts[3] in {".paper", "runs"}:
+                        if rel_parts[3] in {".paper", "runs", "figures", "data", "results"}:
                             dest_is_protected = True
-                        elif len(rel_parts) == 4 and rel_parts[3] in protected_manifests:
+                        elif len(rel_parts) == 4 and rel_parts[3] in _PROTECTED_RESEARCH_METADATA:
                             dest_is_protected = True
         except (OSError, ValueError):
             dest_is_protected = False
@@ -1345,7 +1611,9 @@ def context_check_analysis(args: argparse.Namespace, cfg: Any) -> int:
     raw_root = _resolve_root(args, cfg)
     data_list = [Path(p) for p in (getattr(args, "data", None) or [])]
     res_list = [Path(p) for p in (getattr(args, "results", None) or [])]
-    write_p = Path(args.write_report) if getattr(args, "write_report", None) else None
+    raw_write = getattr(args, "write_report", None)
+    write_trailing_dir = isinstance(raw_write, str) and raw_write.strip().endswith(("/", "\\"))
+    write_p = None if write_trailing_dir else (Path(raw_write) if raw_write else None)
     want_json = bool(getattr(args, "json", False))
 
     if raw_root.exists() and raw_root.is_dir() and not _is_linked_or_escaped(raw_root, raw_root):
@@ -1372,6 +1640,10 @@ def context_check_analysis(args: argparse.Namespace, cfg: Any) -> int:
         strict=bool(getattr(args, "strict", False)),
         write_report=write_p,
     )
+    if write_trailing_dir:
+        report["write_error"] = "Refused directory as write-report destination"
+        report["ok"] = False
+        report["verdict"] = "FAIL"
     if want_json:
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
