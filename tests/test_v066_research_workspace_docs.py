@@ -26,6 +26,8 @@ V066_SKILLS = (
     "zotero-library-curator",
     # v0.68: Stage 3a/4 design helper
     "research-design-helper",
+    # plugin v0.5.54: Stage 4-6 empirical analysis verifier
+    "research-analysis-verifier",
 )
 
 

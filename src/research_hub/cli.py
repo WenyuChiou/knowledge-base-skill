@@ -1343,6 +1343,16 @@ def build_parser() -> argparse.ArgumentParser:
     context_scope_p.add_argument("--write-snapshot", default=None, help="Write pre-run baseline JSON snapshot for scope verification")
     context_scope_p.add_argument("--no-compile", action="store_true")
 
+    context_analysis_p = context_subparsers.add_parser(
+        "check-analysis", help="Verify Stage 4-6 empirical data, statistics, run provenance, and figure assets",
+    )
+    context_analysis_p.add_argument("--vault", "--project", dest="project", default=None)
+    context_analysis_p.add_argument("--data", nargs="*", default=None, help="Explicit dataset paths (.csv/.tsv/.json/.jsonl)")
+    context_analysis_p.add_argument("--results", nargs="*", default=None, help="Explicit result summary paths (.json/.csv/.tsv)")
+    context_analysis_p.add_argument("--json", action="store_true")
+    context_analysis_p.add_argument("--write-report", default=None, help="Write JSON report atomically inside workspace")
+    context_analysis_p.add_argument("--strict", action="store_true")
+
     topic_parser = subparsers.add_parser(
         "topic",
         help="Manage cluster topic overview + sub-topic notes",

@@ -15,9 +15,9 @@ cover.
 | **2.5. Decide the topic** | 3-gate go/no-go on a candidate topic; produces a decision dossier | shared | `gap-to-topic` (emits `.gaps.yml` for the chosen candidate — read by Stage 3a in plugin v0.3.12+) |
 | **3a. Frame the problem** | Sharpen RQ; design study | **YOU** (creative) | `research-design-helper` (Socratic guide; pre-fills segments 1 + 5 from `gap-to-topic`'s `.gaps.yml` if present, v0.3.12+) |
 | **3b. Plan artifacts** | Manifest + experiment matrix | mechanical | `research-context-compressor`, `research-project-orienter` |
-| 4. Design & build the model | Implement | YOU + cross-cutting tools | (see Cross-cutting tools below) |
-| 5. Run experiments | Execute | YOU | (cross-cutting) |
-| 6. Synthesize | Brief / claims | research-hub | `paper-memory-builder`, `notebooklm-brief-verifier` |
+| 4. Design & build the model | Implement | YOU + research-hub | `research-analysis-verifier` (`DATA` & `STATS` sanity checks) |
+| 5. Run experiments | Execute | YOU + research-hub | `research-analysis-verifier` (`RUNS` & `STATS` provenance gates) |
+| 6. Synthesize | Brief / claims | research-hub | `research-analysis-verifier`, `paper-memory-builder`, `notebooklm-brief-verifier` |
 | 7. Write & revise | Manuscript | external skill | `academic-writing-skills` |
 | 8. Submission ops | Cover letter, response | mixed | external |
 
@@ -65,6 +65,7 @@ The `research-hub-multi-ai` SKILL.md lists the routing rules.
 | Project already has `.research/` manifests, just need orientation | `research-project-orienter` | seconds |
 | Comparing 5–30 papers for a literature review | `literature-triage-matrix` | minutes |
 | Preparing a manuscript for AI-assisted writing/revision | `paper-memory-builder` | minutes |
+| Checking Stage 4–6 data splits, statistical bounds, run provenance & figures | `research-analysis-verifier` | seconds |
 | Just downloaded a NotebookLM brief, want to verify it | `notebooklm-brief-verifier` | minutes |
 | Want a Zotero audit / dedupe / tag hygiene plan (no writes) | `zotero-library-curator` | minutes |
 | Deciding whether a research gap is worth pursuing (open / a contribution / feasible) | `gap-to-topic` | one session |
@@ -239,6 +240,14 @@ to `.research_hub/curator-<ts>.md` on request.
 
 Trigger phrases: "audit my Zotero library", "find duplicate DOIs",
 "propose a tag hygiene cleanup plan", "Zotero cleanup preview".
+
+### `research-analysis-verifier` (plugin v0.5.54)
+Deterministic Stage 4–6 gatekeeper before manuscript claims are extracted. Runs `research-hub context check-analysis` across four empirical gates (`DATA`, `STATS`, `RUNS`, `FIGURES`), applies domain checklists from `references/domain-packs.md`, and stops leakage, impossible bounds, orphan figures, or missing provenance early.
+
+**Reads**: `.research/data_dictionary.yml`, `.research/experiment_matrix.yml`, `.research/runs/*.json`, `data/`, `results/`, `.paper/claims.yml`, `.paper/figures.yml`.
+**Writes**: read-only by default (optional `.research/analysis_audit.json` via `--write-report`).
+
+Trigger phrases: "verify my experiments", "check for split leakage", "audit data and stats before writing", "validate results and figures".
 
 ## What these skills deliberately don't cover
 

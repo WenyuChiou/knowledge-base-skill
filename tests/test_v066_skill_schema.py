@@ -31,6 +31,8 @@ V066_SKILLS = (
     "research-design-helper",
     # v0.4 plugin: resumable end-to-end human-in-the-loop workflow controller
     "research-workflow-orchestrator",
+    # plugin v0.5.54: Stage 4-6 empirical analysis verifier
+    "research-analysis-verifier",
 )
 # v0.68: source dir renamed knowledge-base/ -> research-hub/
 LEGACY_SKILLS = ("research-hub", "research-hub-multi-ai")

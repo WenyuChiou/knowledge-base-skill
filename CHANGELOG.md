@@ -12,6 +12,15 @@
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-16
+
+### Added
+- **Stage 4–6 Empirical Analysis Verifier (`research-analysis-verifier`, `research_hub.analysis_verifier`, plugin `0.5.54`):** Added deterministic CLI gates (`research-hub context check-analysis` and `research-hub-check-analysis`) verifying `DATA` (split leakage, duplicate IDs, non-finite values, empty/constant columns), `STATS` (p/AUC/accuracy/R² bounds, negative scale metrics, inverted CI bounds, `N` mismatches, multiplicity/uncertainty warnings), `RUNS` (missing/stale/escaped experiment & empirical claim artifacts, missing seed provenance), and `FIGURES` (missing/0-byte assets, duplicate IDs, orphan `supports_claims`, `key_numbers` numeric contradictions) with concise `<=20`-line terminal verdict output, `--json`, `--write-report`, and `--strict`.
+- **Stage 1–6 Reliability & UX Fixes (PR #351, plugin `0.5.53`):** Updated `zotero-library-curator` SQLite backup + scan-scope reporting, fixed `WorkspaceHygieneCard` live cleanup (`dry_run=false`) + `_raw_dry_run` default, corrected `gap-to-topic` `.paper/claims.yml` handoff path, and tightened `paper-memory-builder` anti-leakage + `Section N` heading matching.
+
+### Changed
+- Bumped package version (`pyproject.toml`, `src/research_hub/__init__.py`, `server.json`) to `1.12.0` (paired with `.claude-plugin/plugin.json` `0.5.54`).
+
 ## [1.11.0] - 2026-12-14
 
 ### Highlights

@@ -31,6 +31,7 @@ SAFETY_STRINGS = {
     "paper-memory-builder": "status: gap",
     "paper-summarize": "hallucinated",
     "notebooklm-brief-verifier": "do NOT assume coverage",
+    "research-analysis-verifier": "Do not invent",
 }
 
 # Each skill's SKILL.md must name these sibling skills so auto-trigger
@@ -41,6 +42,7 @@ DISAMBIGUATION = {
     "literature-triage-matrix": ["paper-memory-builder"],
     "zotero-library-curator": ["zotero-skills"],
     "gap-to-topic": ["literature-triage-matrix", "research-design-helper"],
+    "research-analysis-verifier": ["paper-memory-builder", "academic-writing-skills"],
 }
 
 

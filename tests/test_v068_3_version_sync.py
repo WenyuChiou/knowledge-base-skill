@@ -44,6 +44,7 @@ EXPECTED_SKILL_DIR_NAMES = frozenset({
     "paper-summarize",  # v0.69.0
     "gap-to-topic",  # added in plugin v0.3.0
     "research-workflow-orchestrator",  # plugin v0.5.0 executable HITL controller
+    "research-analysis-verifier",  # plugin v0.5.54 Stage 4-6 empirical gatekeeper
 })
 
 

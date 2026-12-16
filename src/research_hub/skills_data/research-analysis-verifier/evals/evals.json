@@ -1,0 +1,25 @@
+{
+  "skill": "research-analysis-verifier",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Verify my Stage 4-5 datasets and results for split leakage, impossible stats, and missing run provenance before I run paper-memory-builder.",
+      "expected_output": "Runs `research-hub context check-analysis --project .`, reports the 4 gates (`DATA`, `STATS`, `RUNS`, `FIGURES`), and lists any blocking findings cleanly."
+    },
+    {
+      "id": 2,
+      "prompt": "Check whether the AUC and p-values in results/metrics.json agree with .paper/figures.yml and .research/experiment_matrix.yml.",
+      "expected_output": "Validates statistical bounds and cross-checks `.paper/figures.yml` `key_numbers` against `results/metrics.json` without inventing missing metrics."
+    },
+    {
+      "id": 3,
+      "prompt": "Run a strict pre-submission data/stats audit on data/train.csv, data/test.csv, and results/eval.json and save a JSON audit receipt.",
+      "expected_output": "Executes `research-hub context check-analysis --data data/train.csv data/test.csv --results results/eval.json --strict --write-report .research/analysis_audit.json`."
+    },
+    {
+      "id": 4,
+      "prompt": "Audit my econometrics panel experiment before drafting the Results section.",
+      "expected_output": "Runs deterministic CLI checks then applies the Econometrics/Causal domain pack from references/domain-packs.md."
+    }
+  ]
+}
