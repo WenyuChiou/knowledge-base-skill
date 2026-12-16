@@ -917,7 +917,17 @@ def test_workspace_hygiene_dry_run_apply_and_protection_boundaries(tmp_path: Pat
         c_nocsrf, _ = _post_json(f"{base}/api/v1/workspace/hygiene/cleanup", {}, origin=base)
         assert c_nocsrf == 403
 
-        c_apply, body_apply = _post_json(f"{base}/api/v1/workspace/hygiene/cleanup", {}, csrf=csrf, origin=base)
+        # Safe preview-first default: empty payload previews without deleting
+        c_preview, body_preview = _post_json(f"{base}/api/v1/workspace/hygiene/cleanup", {}, csrf=csrf, origin=base)
+        assert c_preview == 200
+        assert body_preview["ok"] is True
+        assert body_preview["dry_run"] is True
+        assert body_preview["applied"] is False
+        assert old_lock.exists() and zip_old.exists()
+
+        c_apply, body_apply = _post_json(
+            f"{base}/api/v1/workspace/hygiene/cleanup", {"dry_run": False}, csrf=csrf, origin=base
+        )
         assert c_apply == 200
         assert body_apply["ok"] is True
         assert body_apply["dry_run"] is False

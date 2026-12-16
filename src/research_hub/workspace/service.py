@@ -671,7 +671,7 @@ class WorkspaceService:
                         f"Unsupported hygiene cleanup option(s): {', '.join(sorted(unknown))}",
                         "invalid_request",
                     )
-                raw_dry_run = values.get("dry_run", False)
+                raw_dry_run = values.get("dry_run", True)
                 if type(raw_dry_run) is not bool:
                     raise WorkspaceError("dry_run must be a boolean", "invalid_request")
                 return apply_workspace_hygiene(

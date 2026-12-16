@@ -33,12 +33,14 @@ claims:
 ### Anti-leakage rule (binding)
 
 An active claim with empty or absent `evidence_artifacts` (and no valid
-`manuscript_anchors` on a `draft` or non-empirical `source_passage` /
+`manuscript_anchors` on a non-empirical `draft` or `source_passage` /
 `formal_proof` / `qualitative_coding` / `conceptual_mapping` claim) MUST have
 `status: gap` and a non-empty `gap_reason`. Never emit an unsupported claim as
-`status: draft` or `status: supported`. Keep file paths in `evidence_artifacts`
-and section/citation pointers in `manuscript_anchors` so `--evidence-root`
-validates disk files without failing on prose anchors.
+`status: draft` or `status: supported`; `manuscript_anchors` is strictly for
+non-empirical evidence-bearing passages (never self-anchoring an unbacked
+empirical claim). Keep file paths in `evidence_artifacts` and section/citation
+pointers in `manuscript_anchors` so `--evidence-root` validates disk files
+without failing on prose anchors.
 
 `status: rejected` means editorial removal, not scientific contradiction. Keep
 `execution_status` (`completed | aborted | not_applicable`) and

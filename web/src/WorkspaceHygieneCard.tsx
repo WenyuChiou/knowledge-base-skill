@@ -109,7 +109,7 @@ export function WorkspaceHygieneCard({
     setCleaning(true);
     setError(null);
     try {
-      const res = await cleanupWorkspaceHygiene({});
+      const res = await cleanupWorkspaceHygiene({ dry_run: false });
       setCleanupResult(res);
       setConfirming(false);
       const refreshed = await fetchWorkspaceHygiene().catch(() => null);

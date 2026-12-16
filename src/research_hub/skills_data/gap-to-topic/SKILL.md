@@ -82,8 +82,10 @@ In priority order:
 1. A research area or a candidate idea, stated by the user in conversation.
 2. `.research/literature_matrix.md` — produced in §1 step 2, or reused
    (appended to) if an earlier run already wrote one.
-3. `.research/claims.yml` if it exists — only when the user is *also*
-   drafting a manuscript; its `status: gap` claims cross-link to §2.
+3. `.paper/claims.yml` (`<project-root>/.paper/claims.yml`, or project-scoped
+   `.research/projects/<id>/.paper/claims.yml`) if it exists — only when the
+   user is *also* drafting a manuscript; its `status: gap` claims cross-link
+   to §2.
 4. The user's free-text answers during the §0 and §3 conversational steps.
 
 This skill orchestrates other research-hub capabilities as tools:

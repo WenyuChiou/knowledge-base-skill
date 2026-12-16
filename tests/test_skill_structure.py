@@ -114,3 +114,60 @@ def test_zotero_curator_preserves_read_only_and_credential_boundaries():
         "Ask the user\nto handle credential or permission changes.",
     ):
         assert guard in text
+
+
+def test_zotero_curator_uses_sqlite_backup_and_audited_scope():
+    text = _read("zotero-library-curator")
+    tpl = (
+        SKILLS_DIR / "zotero-library-curator" / "references" / "report-template.md"
+    ).read_text(encoding="utf-8")
+    for doc in (text, tpl):
+        assert "zotero.sqlite" in doc
+        assert "storage/" in doc
+        assert "Export Library → Zotero" not in doc
+        assert "File → Export Library" not in doc
+        assert "<N> / <total_library_items>" in doc
+    assert "**Items audited**: <N> / <total_library_items>" in tpl
+
+
+def test_gap_to_topic_uses_authoritative_paper_claims_path():
+    text = _read("gap-to-topic")
+    assert ".paper/claims.yml" in text
+    assert ".research/claims.yml" not in text
+    for md_path in sorted(SKILLS_DIR.rglob("*.md")):
+        assert ".research/claims.yml" not in md_path.read_text(encoding="utf-8"), (
+            f"{md_path.relative_to(ROOT)} still references stale .research/claims.yml"
+        )
+    assert ".research/claims.yml" not in (
+        ROOT / "docs" / "ai-research-skills.md"
+    ).read_text(encoding="utf-8")
+
+
+def test_paper_memory_builder_anti_leakage_matches_schema_anchors_contract():
+    text = _read("paper-memory-builder")
+    assert "status: gap" in text
+    assert "manuscript_anchors" in text
+    assert "unanchored `status: draft`" not in text
+    assert "and no anchor" not in text
+    assert "never self-anchor" in text
+    assert "evidence-bearing passages" in text
+    for ev_type in (
+        "source_passage",
+        "formal_proof",
+        "qualitative_coding",
+        "conceptual_mapping",
+    ):
+        assert ev_type in text
+
+
+def test_context_compressor_retains_standalone_design_brief_provenance():
+    normalized = " ".join(_read("research-context-compressor").split())
+    assert "provenance.brief_status" in normalized
+    assert "provenance.brief_sha256" in normalized
+    assert "provenance.from_gap" in normalized
+    assert 'current_stage: "exploration"' in normalized
+    assert 'current_stage: "design"' not in normalized
+    assert "standalone brief" in normalized
+    assert "omitting `from_gap`" in normalized
+    assert "or its frontmatter `source` field is empty, omit the `provenance:` block" not in normalized
+
