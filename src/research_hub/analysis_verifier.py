@@ -76,12 +76,18 @@ _PROTECTED_RESEARCH_METADATA = frozenset({
     "project.json",
 })
 _COMMAND_INTERPRETERS = frozenset({"python", "python3", "py", "bash", "sh", "uv", "rscript"})
-_SUBCOMMAND_WRAPPERS = _COMMAND_INTERPRETERS | frozenset({"env", "srun", "torchrun", "accelerate", "mpirun", "mpiexec"})
+_SUBCOMMAND_WRAPPERS = _COMMAND_INTERPRETERS | frozenset({
+    "env", "srun", "torchrun", "accelerate", "mpirun", "mpiexec", "cmd", "powershell", "pwsh"
+})
 _SHELL_DELIMS = frozenset({"|", "&", ";", "(", ")", "<", ">"})
+_WIN_LEGAL_SHELL_CHARS = frozenset({"&", ";", "(", ")"})
+_SUBCMD_FLAGS = frozenset({"-c", "-lc", "-ec", "-xc", "/c", "--command", "--cmd"})
 _ASSIGN_LHS_RE = re.compile(r"^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*|\+[A-Za-z0-9_.-]+|[A-Z_][A-Z0-9_]*)$")
 _WIN_SLASH_FLAG_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_.-]*:(.+)$")
 _WHOLE_FLAG_ASSIGN_RE = re.compile(r"^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*|\+[A-Za-z0-9_.-]+)=(.+)$")
 _SHORT_ATTACHED_FLAG_RE = re.compile(r"^-[A-Za-z](.+)$")
+_SHORT_FLAG_PREFIX_RE = re.compile(r"^-[A-Za-z]$")
+_SCRIPT_LAUNCH_SUFFIXES = frozenset({".py", ".sh", ".ps1", ".r", ".bat", ".cmd", ".exe", ".jl"})
 _PROTECTED_CMD_SUFFIXES = frozenset({
     ".py", ".sh", ".ps1", ".r", ".jl", ".ipynb", ".mjs", ".js", ".ts",
     ".sql", ".json", ".csv", ".tsv", ".jsonl", ".yml", ".yaml",
@@ -89,8 +95,82 @@ _PROTECTED_CMD_SUFFIXES = frozenset({
 })
 
 
-def _tokenize_hybrid_argv(raw: str) -> list[tuple[str, bool]]:
-    """Tokenize shell-like or Windows CreateProcess command text without losing quoted spaces or backslashes."""
+def _strip_matching_quotes(s: str) -> str:
+    """Strip one balanced pair of outer single or double quotes if present."""
+    t = s.strip()
+    if len(t) >= 2 and t[0] == t[-1] and t[0] in {'"', "'"}:
+        return t[1:-1].strip()
+    return t
+
+
+def _is_interpreter_token(tok: str) -> bool:
+    """Return True when a token names an interpreter/wrapper without matching relative path dirs."""
+    t = tok.strip().strip("\"'")
+    if not t:
+        return False
+    low = t.lower()
+    if low in _SUBCOMMAND_WRAPPERS:
+        return True
+    norm = t.replace("\\", "/")
+    base = Path(norm).name.lower()
+    if base in {f"{w}.exe" for w in _SUBCOMMAND_WRAPPERS}:
+        return True
+    if (
+        norm.startswith(("/", "./", "../"))
+        or re.match(r"^[A-Za-z]:/", norm)
+    ) and Path(norm).stem.lower() in _SUBCOMMAND_WRAPPERS:
+        return True
+    return False
+
+
+def _tokenize_windows_argv(raw: str) -> list[tuple[str, bool]]:
+    """Tokenize Windows CommandLineToArgvW/subprocess.list2cmdline strings keeping literal metachars."""
+    text = raw.strip()
+    n = len(text)
+    i = 0
+    tokens: list[tuple[str, bool]] = []
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        buf: list[str] = []
+        in_double = False
+        had_quotes = False
+        while i < n:
+            ch = text[i]
+            if not in_double and ch.isspace():
+                break
+            if ch == "\\":
+                k = 0
+                while i + k < n and text[i + k] == "\\":
+                    k += 1
+                if i + k < n and text[i + k] == '"':
+                    buf.append("\\" * (k // 2))
+                    if k % 2 == 1:
+                        buf.append('"')
+                    else:
+                        in_double = not in_double
+                        had_quotes = True
+                    i += k + 1
+                else:
+                    buf.append("\\" * k)
+                    i += k
+            elif ch == '"':
+                in_double = not in_double
+                had_quotes = True
+                i += 1
+            else:
+                buf.append(ch)
+                i += 1
+        tok = "".join(buf)
+        if tok or had_quotes:
+            tokens.append((tok, had_quotes))
+    return tokens
+
+
+def _tokenize_posix_shell(raw: str) -> list[tuple[str, bool]]:
+    """Tokenize POSIX shell strings with balanced quotes, backslash-escaped spaces, and shell delimiters."""
     text = raw.strip()
     n = len(text)
     i = 0
@@ -147,12 +227,23 @@ def _tokenize_hybrid_argv(raw: str) -> list[tuple[str, bool]]:
                     in_double = True
                     had_quotes = True
                     i += 1
-                elif ch == "'":
+                elif (
+                    ch == "'"
+                    and "'" in text[i + 1 :]
+                    and (
+                        not buf
+                        or buf[-1] in {"=", ":", "/", "\\"}
+                        or bool(_SHORT_FLAG_PREFIX_RE.match("".join(buf)))
+                    )
+                ):
                     in_single = True
                     had_quotes = True
                     i += 1
                 elif ch == "\\" and i + 1 < n and text[i + 1].isspace():
                     buf.append(text[i + 1])
+                    i += 2
+                elif ch == "\\" and i + 1 < n and text[i + 1] == '"':
+                    buf.append('"')
                     i += 2
                 else:
                     buf.append(ch)
@@ -163,83 +254,278 @@ def _tokenize_hybrid_argv(raw: str) -> list[tuple[str, bool]]:
     return tokens
 
 
-def _looks_like_subcommand(val: str, prev_token: str = "") -> bool:
-    """Return True when a spaced quoted string represents a nested shell command rather than a single file path."""
+def _looks_like_subcommand(val: str, prev_token: str = "", root: Path | None = None) -> bool:
+    """Return True when a spaced string represents a nested shell command rather than a file path."""
     if not any(ch.isspace() for ch in val):
         return False
-    if prev_token.lower() in {"-c", "-lc", "-ec", "-xc", "/c"}:
+    if root is not None:
+        try:
+            if (root / val.strip().replace("\\", "/")).exists():
+                return False
+        except OSError:
+            pass
+    if prev_token.lower() in _SUBCMD_FLAGS:
         return True
     first = val.strip().split(None, 1)[0]
-    first_norm = Path(first.replace("\\", "/")).stem.lower()
-    if first.lower() in _SUBCOMMAND_WRAPPERS or first_norm in _SUBCOMMAND_WRAPPERS:
+    if _is_interpreter_token(first):
         return True
-    return any(op in val for op in ("&&", "||", ";", "|", ">", '"', "'"))
+    if any(op in val for op in ("&&", "||", " | ", ">", "<", '"')):
+        return True
+    if ";" in val:
+        for seg in val.split(";")[1:]:
+            seg_s = seg.strip()
+            if seg_s and _is_interpreter_token(seg_s.split(None, 1)[0]):
+                return True
+    return False
 
 
-def _extract_command_candidates(raw: str, depth: int = 0) -> list[tuple[str, bool]]:
-    """Extract `(candidate, existing_only)` tuples from command strings, handling POSIX and Windows quoting."""
-    raw_stripped = raw.strip()
-    m_whole = _WHOLE_FLAG_ASSIGN_RE.match(raw_stripped)
-    if (
-        m_whole
-        and not any(op in raw_stripped for op in ("&&", "||", ";", "|", ">"))
-        and not re.search(r"\s-[A-Za-z0-9-]", m_whole.group(1))
-    ):
-        whole_rhs = m_whole.group(1).strip()
-        if len(whole_rhs) >= 2 and whole_rhs[0] == whole_rhs[-1] and whole_rhs[0] in {'"', "'"}:
-            whole_rhs = whole_rhs[1:-1].strip()
-        if whole_rhs:
-            if depth < 1 and _looks_like_subcommand(whole_rhs):
-                return [(whole_rhs, False), *_extract_command_candidates(whole_rhs, depth + 1)]
-            return [(whole_rhs, False)]
-    tokens = _tokenize_hybrid_argv(raw)
-    if not tokens:
+def _looks_like_shell_command_line(s: str, root: Path | None = None) -> bool:
+    """Return True when a string looks like a full command line rather than a single structured argv element."""
+    st = s.strip()
+    if not any(ch.isspace() for ch in st):
+        return False
+    if root is not None:
+        try:
+            if (root / st.replace("\\", "/")).exists():
+                return False
+        except OSError:
+            pass
+    if _looks_like_subcommand(st, root=root):
+        return True
+    first = st.split(None, 1)[0].strip("\"'").replace("\\", "/")
+    return Path(first).suffix.lower() in _SCRIPT_LAUNCH_SUFFIXES
+
+
+def _extract_single_argv_token(
+    tok: str,
+    *,
+    had_quotes: bool = False,
+    prev_tok: str = "",
+    depth: int = 0,
+    root: Path | None = None,
+    structured_item: bool = False,
+    after_double_dash: bool = False,
+) -> list[tuple[str, bool]]:
+    """Extract `(candidate, existing_only)` tuples from a single argv token."""
+    t = tok.strip()
+    if not t:
         return []
+    if not after_double_dash and depth < 1 and prev_tok.lower() in _SUBCMD_FLAGS:
+        return _extract_command_candidates(t, depth=depth + 1, root=root)
+    t_unwrapped = (
+        _strip_matching_quotes(t)
+        if (structured_item and len(t) >= 2 and t[0] == t[-1] and t[0] in {'"', "'"})
+        else t
+    )
+    if (not t_unwrapped.startswith("-") or after_double_dash) and root is not None:
+        try:
+            if (root / t_unwrapped.replace("\\", "/")).exists():
+                return [(t_unwrapped, False)]
+        except OSError:
+            pass
+    if "=" in t_unwrapped:
+        lhs, rhs = t_unwrapped.split("=", 1)
+        if _ASSIGN_LHS_RE.match(lhs):
+            rhs_clean = _strip_matching_quotes(rhs.strip()) if structured_item else rhs.strip()
+            out: list[tuple[str, bool]] = []
+            if rhs_clean:
+                out.append((rhs_clean, False))
+                if depth < 1 and (lhs.lower() in _SUBCMD_FLAGS or _looks_like_subcommand(rhs_clean, prev_tok, root=root)):
+                    out.extend(_extract_command_candidates(rhs_clean, depth=depth + 1, root=root))
+            return out
+    if t_unwrapped.startswith("-"):
+        if after_double_dash:
+            return [(t_unwrapped, False)]
+        if root is not None:
+            try:
+                if (root / t_unwrapped.replace("\\", "/")).exists():
+                    return [(t_unwrapped, False)]
+            except OSError:
+                pass
+        m_short = _SHORT_ATTACHED_FLAG_RE.match(t_unwrapped)
+        if m_short:
+            attached = _strip_matching_quotes(m_short.group(1).strip()) if structured_item else m_short.group(1).strip()
+            if attached:
+                has_sep = "/" in attached or "\\" in attached
+                return [(attached, not (structured_item and has_sep))]
+        return [(t_unwrapped, True)]
+    m_win = _WIN_SLASH_FLAG_RE.match(t_unwrapped)
+    if m_win:
+        win_rhs = _strip_matching_quotes(m_win.group(1).strip()) if structured_item else m_win.group(1).strip()
+        if win_rhs:
+            has_sep = "/" in win_rhs or "\\" in win_rhs
+            return [(win_rhs, not (structured_item and has_sep))]
+        return []
+    out = [(t_unwrapped, False)]
+    if (had_quotes or structured_item) and depth < 1 and (
+        _looks_like_subcommand(t_unwrapped, prev_tok, root=root)
+        or (structured_item and _looks_like_shell_command_line(t_unwrapped, root=root))
+    ):
+        out.extend(_extract_command_candidates(t_unwrapped, depth=depth + 1, root=root))
+    return out
+
+
+def _extract_structured_argv_candidates(seq: list[str], root: Path | None = None) -> list[tuple[str, bool]]:
+    """Extract candidates from a pre-tokenized `list[str]` argv array without resplitting elements."""
     cands: list[tuple[str, bool]] = []
-
-    def _add(cand: str, existing_only: bool = False) -> None:
-        cleaned = cand.strip()
-        if cleaned:
-            cands.append((cleaned, existing_only))
-
     prev_tok = ""
-    for tok, had_quotes in tokens:
-        t = tok.strip()
-        if not t:
-            prev_tok = tok
+    after_double_dash = False
+    for raw_item in seq:
+        item = raw_item.strip()
+        if not item:
             continue
-        if "=" in t:
-            lhs, rhs = t.split("=", 1)
-            if _ASSIGN_LHS_RE.match(lhs):
-                if rhs:
-                    _add(rhs, False)
-                    if depth < 1 and _looks_like_subcommand(rhs, prev_tok):
-                        cands.extend(_extract_command_candidates(rhs, depth + 1))
-                prev_tok = tok
-                continue
-        if t.startswith("-"):
-            m_short = _SHORT_ATTACHED_FLAG_RE.match(t)
-            if m_short:
-                _add(m_short.group(1), True)
-            prev_tok = tok
+        if item == "--" and not after_double_dash:
+            after_double_dash = True
+            prev_tok = item
             continue
-        m_win = _WIN_SLASH_FLAG_RE.match(t)
-        if m_win:
-            _add(m_win.group(1), True)
-            prev_tok = tok
-            continue
-        _add(t, False)
-        if had_quotes and depth < 1 and _looks_like_subcommand(t, prev_tok):
-            cands.extend(_extract_command_candidates(t, depth + 1))
-        prev_tok = tok
-
-    # Preserve first-seen path ordering while upgrading any duplicate to existing_only=False if any occurrence is unrestricted.
+        cands.extend(
+            _extract_single_argv_token(
+                item,
+                had_quotes=False,
+                prev_tok=prev_tok,
+                depth=0,
+                root=root,
+                structured_item=True,
+                after_double_dash=after_double_dash,
+            )
+        )
+        prev_tok = item
     merged: dict[str, bool] = {}
     for cand, existing_only in cands:
-        if cand not in merged:
-            merged[cand] = existing_only
+        cleaned = cand.strip()
+        if not cleaned:
+            continue
+        if cleaned not in merged:
+            merged[cleaned] = existing_only
         elif not existing_only:
-            merged[cand] = False
+            merged[cleaned] = False
+    return list(merged.items())
+
+
+def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = None) -> list[tuple[str, bool]]:
+    """Extract `(candidate, existing_only)` tuples via dual Windows CommandLineToArgvW and POSIX shell passes."""
+    raw_stripped = raw.strip()
+    if root is not None:
+        m_whole = _WHOLE_FLAG_ASSIGN_RE.match(raw_stripped)
+        if m_whole:
+            whole_rhs = _strip_matching_quotes(m_whole.group(1).strip())
+            try:
+                if whole_rhs and (root / whole_rhs.replace("\\", "/")).exists():
+                    return [(whole_rhs, False)]
+            except OSError:
+                pass
+
+    win_tokens = _tokenize_windows_argv(raw)
+    posix_tokens = _tokenize_posix_shell(raw)
+    if not win_tokens and not posix_tokens:
+        return []
+    cands: list[tuple[str, bool]] = []
+    suppressed_posix_substrings: set[str] = set()
+    multi_single_quotes = raw.count("'") >= 2
+
+    # Pass 1: Windows CreateProcess / CommandLineToArgvW tokens (preserves literal &, ;, (, ), ')
+    win_skip_until = -1
+    in_posix_single_span = False
+    prev_win = ""
+    win_after_dd = False
+    for idx, (wtok, wquoted) in enumerate(win_tokens):
+        if idx <= win_skip_until:
+            prev_win = wtok
+            continue
+        if wtok == "--" and not wquoted and not win_after_dd and not in_posix_single_span:
+            win_after_dd = True
+            prev_win = wtok
+            continue
+        if multi_single_quotes and not wquoted:
+            if in_posix_single_span:
+                if wtok.endswith("'"):
+                    in_posix_single_span = False
+                prev_win = wtok
+                continue
+            opens_posix_span = (
+                (wtok.startswith("'") or "='" in wtok or ":'" in wtok)
+                and not (wtok.endswith("'") and len(wtok) > 1 and not wtok.endswith("='") and not wtok.endswith(":'"))
+                and any(not fq and ft.endswith("'") for ft, fq in win_tokens[idx + 1 :])
+            )
+            if opens_posix_span:
+                in_posix_single_span = True
+                prev_win = wtok
+                continue
+            if wtok.startswith("'") or wtok.endswith("'") or "='" in wtok or ":'" in wtok:
+                prev_win = wtok
+                continue
+        if not wquoted and wtok.endswith("\\") and idx + 1 < len(win_tokens):
+            chain_parts = [wtok[:-1]]
+            j = idx + 1
+            while j + 1 < len(win_tokens) and not win_tokens[j][1] and win_tokens[j][0].endswith("\\"):
+                chain_parts.append(win_tokens[j][0][:-1])
+                j += 1
+            if not win_tokens[j][1]:
+                chain_parts.append(win_tokens[j][0])
+                merged_try = " ".join(chain_parts).replace("\\", "/")
+                is_posix_escape = "/" in wtok[:-1] and "\\" not in wtok[:-1]
+                if root is not None and not is_posix_escape:
+                    if "=" in merged_try:
+                        _l, _r = merged_try.split("=", 1)
+                        if _ASSIGN_LHS_RE.match(_l):
+                            merged_try = _r
+                    dir_try = wtok[:-1].replace("\\", "/")
+                    if "=" in dir_try:
+                        _l, _r = dir_try.split("=", 1)
+                        if _ASSIGN_LHS_RE.match(_l):
+                            dir_try = _r
+                    try:
+                        if (root / merged_try).exists() and not (root / dir_try).is_dir():
+                            is_posix_escape = True
+                    except OSError:
+                        pass
+                if is_posix_escape:
+                    win_skip_until = j
+                    prev_win = wtok
+                    continue
+
+        wcands = _extract_single_argv_token(
+            wtok, had_quotes=wquoted, prev_tok=prev_win, depth=depth, root=root, after_double_dash=win_after_dd
+        )
+        cands.extend(wcands)
+        if not wquoted and any(ch in wtok for ch in _WIN_LEGAL_SHELL_CHARS) and root is not None:
+            for wc, _eo in wcands:
+                try:
+                    if (root / wc.replace("\\", "/")).exists():
+                        for frag in re.split(r"[&;()]+", wc):
+                            fs = frag.strip()
+                            if fs and fs != wc:
+                                suppressed_posix_substrings.add(fs)
+                except OSError:
+                    pass
+        prev_win = wtok
+
+    # Pass 2: POSIX / hybrid shell tokens
+    prev_pos = ""
+    pos_after_dd = False
+    for ptok, pquoted in posix_tokens:
+        if ptok == "--" and not pquoted and not pos_after_dd:
+            pos_after_dd = True
+            prev_pos = ptok
+            continue
+        pcands = _extract_single_argv_token(
+            ptok, had_quotes=pquoted, prev_tok=prev_pos, depth=depth, root=root, after_double_dash=pos_after_dd
+        )
+        for pc, peo in pcands:
+            if not pquoted and pc in suppressed_posix_substrings:
+                continue
+            cands.append((pc, peo))
+        prev_pos = ptok
+
+    merged: dict[str, bool] = {}
+    for cand, existing_only in cands:
+        cleaned = cand.strip()
+        if not cleaned:
+            continue
+        if cleaned not in merged:
+            merged[cleaned] = existing_only
+        elif not existing_only:
+            merged[cleaned] = False
     return list(merged.items())
 
 
@@ -1387,6 +1673,36 @@ def _collect_protected_write_targets(
                 else:
                     _add_norm_file(safe_m)
 
+    def _register_command_candidate(cand: str, *, existing_only: bool = False) -> None:
+        cleaned = cand.strip().replace("\\", "/")
+        if not cleaned or cleaned.lower() in _COMMAND_INTERPRETERS or _REMOTE_URL_RE.match(cleaned):
+            return
+        if cleaned.startswith("-"):
+            tok_p, tok_err = _safe_under_root(cleaned, root)
+            if not tok_err and tok_p is not None and tok_p.is_file():
+                _add_norm_file(tok_p)
+            return
+        cmd_dir_hint = cleaned.endswith("/")
+        has_star_q = "*" in cleaned or "?" in cleaned
+        has_glob_meta = has_star_q or ("[" in cleaned and "]" in cleaned)
+        tok_p: Path | None = None
+        tok_err: str | None = "wildcard path"
+        if not has_star_q:
+            tok_p, tok_err = _safe_under_root(cleaned, root)
+            if not tok_err and tok_p is not None and tok_p not in reserved_roots:
+                if tok_p.is_dir() or (not existing_only and cmd_dir_hint):
+                    _add_protected_dir(tok_p)
+                    _walk_safe_dir(tok_p)
+                elif tok_p.is_file() or (not existing_only and tok_p.suffix.lower() in _PROTECTED_CMD_SUFFIXES):
+                    _add_norm_file(tok_p)
+        if not existing_only and has_glob_meta and not (not has_star_q and not tok_err and tok_p is not None and tok_p.exists()):
+            protected_glob_regexes.extend(_compile_workspace_glob_regexes(cleaned, root))
+            glob_pat = cleaned if Path(cleaned).is_absolute() else str(root / cleaned)
+            _register_glob_matches(glob_pat)
+            if "[" in cleaned and has_star_q:
+                escaped_pat = "".join("[[]" if ch == "[" else ch for ch in glob_pat)
+                _register_glob_matches(escaped_pat)
+
     def _register_path_str(raw: str, *, allow_command_tokens: bool = False) -> None:
         s = raw.strip().replace("\\", "/")
         if not s or s in _EMBEDDED_FIGURE_SENTINELS or _REMOTE_URL_RE.match(s):
@@ -1412,22 +1728,8 @@ def _collect_protected_write_targets(
                 escaped_pat = "".join("[[]" if ch == "[" else ch for ch in glob_pat)
                 _register_glob_matches(escaped_pat)
         if allow_command_tokens and (has_star_q or err or safe_p is None or not safe_p.exists()):
-            for cand, existing_only in _extract_command_candidates(raw):
-                cleaned = cand.strip().replace("\\", "/")
-                if (
-                    not cleaned
-                    or cleaned.startswith("-")
-                    or cleaned.lower() in _COMMAND_INTERPRETERS
-                    or _REMOTE_URL_RE.match(cleaned)
-                ):
-                    continue
-                tok_p, tok_err = _safe_under_root(cleaned, root)
-                if not tok_err and tok_p is not None:
-                    if tok_p.is_dir():
-                        _add_protected_dir(tok_p)
-                        _walk_safe_dir(tok_p)
-                    elif tok_p.is_file() or (not existing_only and tok_p.suffix.lower() in _PROTECTED_CMD_SUFFIXES):
-                        _add_norm_file(tok_p)
+            for cand, existing_only in _extract_command_candidates(raw, root=root):
+                _register_command_candidate(cand, existing_only=existing_only)
 
     def _register_any(
         val: Any,
@@ -1442,6 +1744,20 @@ def _collect_protected_write_targets(
         elif isinstance(val, str):
             _register_path_str(val, allow_command_tokens=allow_command_tokens)
         elif isinstance(val, (list, tuple, set)):
+            if allow_command_tokens and isinstance(val, (list, tuple)) and all(isinstance(x, (str, Path)) for x in val):
+                strs = [str(x).strip() for x in val if str(x).strip()]
+                if strs:
+                    first_s = strs[0]
+                    is_argv_vec = (
+                        _is_interpreter_token(first_s)
+                        and not all(_looks_like_shell_command_line(s, root=root) for s in strs)
+                    ) or (len(strs) >= 2 and not any(_looks_like_shell_command_line(s, root=root) for s in strs)) or (
+                        len(strs) == 1 and bool(_WHOLE_FLAG_ASSIGN_RE.match(first_s))
+                    )
+                    if is_argv_vec:
+                        for cand, existing_only in _extract_structured_argv_candidates(strs, root=root):
+                            _register_command_candidate(cand, existing_only=existing_only)
+                        return
             for item in val:
                 _register_any(
                     item,
@@ -1541,12 +1857,12 @@ def _collect_protected_write_targets(
                 _register_any(
                     exp,
                     dict_keys=em_keys,
-                    cmd_keys=("entrypoint", "command", "command_or_procedure"),
+                    cmd_keys=("entrypoint", "command", "command_or_procedure", "argv"),
                     nested_keys=("inputs", "outputs", "artifacts"),
                 )
 
     # 5. Declared project_manifest.yml datasets, data_sources, entrypoints, important_outputs, deliverable
-    pm_cmd_keys = ("entrypoint", "command", "command_or_procedure")
+    pm_cmd_keys = ("entrypoint", "command", "command_or_procedure", "argv")
     for pm in manifest_docs:
         for pm_key in ("datasets", "data_sources", "important_outputs", "paper_or_deliverable"):
             pm_val = pm.get(pm_key)

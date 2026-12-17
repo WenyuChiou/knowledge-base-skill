@@ -1263,8 +1263,7 @@ def test_write_report_whole_argument_windows_quoting_and_list2cmdline_equivalenc
                 "--results",
                 "results/other.json",
                 "--strict",
-                "--write-report",
-                str(rel),
+                f"--write-report={rel}",
                 "--json",
             ]
         )
@@ -1280,8 +1279,7 @@ def test_write_report_whole_argument_windows_quoting_and_list2cmdline_equivalenc
                 "--results",
                 "results/other.json",
                 "--strict",
-                "--write-report",
-                str(rel),
+                f"--write-report={rel}",
                 "--json",
             ]
         )
@@ -1290,6 +1288,260 @@ def test_write_report_whole_argument_windows_quoting_and_list2cmdline_equivalenc
 
     # Allowed destination and non-protected decoy still succeed without false positives
     for allowed_rel in (Path(".research/whole_arg_audit.json"), Path("42.py")):
+        assert (
+            cli_check_analysis(
+                [
+                    "--project",
+                    str(tmp_path),
+                    "--data",
+                    "data/other.csv",
+                    "--results",
+                    "results/other.json",
+                    "--strict",
+                    "--write-report",
+                    str(allowed_rel),
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        assert (tmp_path / allowed_rel).is_file()
+
+
+def test_write_report_structured_argv_hyphens_semicolons_and_windows_metachar_filenames(
+    tmp_path: Path,
+) -> None:
+    import research_hub.cli as cli_mod
+    from research_hub.analysis_verifier import cli_check_analysis
+
+    def _sha(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    # Minimal workspace with NO .paper/claims.yml to isolate command-derived protection
+    (tmp_path / "data").mkdir(parents=True)
+    (tmp_path / "results").mkdir(parents=True)
+    (tmp_path / "configs").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir(parents=True)
+    (tmp_path / ".research" / "runs").mkdir(parents=True)
+
+    (tmp_path / "data" / "splits.csv").write_text(
+        "id,split,val\nS1,train,1\nS2,train,2\nS3,test,3\n", encoding="utf-8"
+    )
+    (tmp_path / "data" / "other.csv").write_text(
+        "id,split,val\nO1,train,4\nO2,train,5\nO3,test,6\n", encoding="utf-8"
+    )
+    (tmp_path / "results" / "main.json").write_text(
+        json.dumps({"n": 3, "metrics": {"auc": 0.87}}), encoding="utf-8"
+    )
+    (tmp_path / "results" / "other.json").write_text(
+        json.dumps({"n": 3, "metrics": {"auc": 0.81}}), encoding="utf-8"
+    )
+
+    protected_files = {
+        Path("configs/run -v2.yml"): "mode: struct-hyphen\n",
+        Path("configs/run;final.yml"): "mode: struct-semicolon\n",
+        Path("configs/short -v2;final.yml"): "mode: short-attached\n",
+        Path("configs/win -v2;final.yml"): "mode: win-slash\n",
+        Path("configs/d'arcy;v2.yml"): "mode: apostrophe-semicolon\n",
+        Path("configs/train.yml"): "mode: mixed-list\n",
+        Path("configs/post_dd.yml"): "mode: post-dd\n",
+        Path("configs/run -v2.escaped.yml"): "mode: posix-hyphen\n",
+        Path("scripts/list driver.py"): "print('list-driver')\n",
+        Path("scripts/fit&eval.py"): "print('fit&eval')\n",
+        Path("scripts/o'neill_fit.py"): "print('oneill')\n",
+        Path("scripts/prep.sh"): "#!/bin/sh\n",
+        Path("scripts/train.py"): "print('train')\n",
+        Path("scripts/my cool script.py"): "print('cool')\n",
+        Path("scripts/my decoyfree step.py"): "print('span3')\n",
+        Path("EXP_1=baseline.py"): "print('exp1')\n",
+        Path("-weird.yml"): "mode: leading-dash\n",
+        Path("-pos-dd.yml"): "mode: pos-after-dd\n",
+    }
+    for rel, content in protected_files.items():
+        (tmp_path / rel).write_text(content, encoding="utf-8")
+
+    # Root decoys must NOT be blocked when referenced paths stay intact
+    decoys = [
+        Path("2.yml"),
+        Path("v2.yml"),
+        Path("final.yml"),
+        Path("eval.py"),
+        Path("baseline.py"),
+        Path("script.py"),
+        Path("weird.yml"),
+        Path("decoyfree.py"),
+    ]
+    for d in decoys:
+        (tmp_path / d).write_text(f"# decoy {d.name}\n", encoding="utf-8")
+
+    win_fit_eval = subprocess.list2cmdline(["python", "scripts/fit&eval.py", "--strict"])
+    win_apostrophe_dir = subprocess.list2cmdline(
+        ["python", "scripts/o'neill_fit.py", "--config=configs/d'arcy;v2.yml", "--out-dir", "outputs\\win_trail\\", "--strict"]
+    )
+
+    (tmp_path / ".research" / "data_dictionary.yml").write_text(
+        "datasets:\n  - path: data/splits.csv\n", encoding="utf-8"
+    )
+    (tmp_path / ".research" / "project_manifest.yml").write_text(
+        json.dumps(
+            {
+                "project_name": "structured-argv-and-win-metachars",
+                "research_area": "ML",
+                "research_question": "Are structured list[str] flags and Windows unquoted metachars protected?",
+                "current_stage": "experiments",
+                "entrypoints": {
+                    "win_fit_eval": win_fit_eval,
+                    "win_apostrophe": win_apostrophe_dir,
+                    "exp_assign_file": "python EXP_1=baseline.py --config=-weird.yml",
+                    "mixed_cmd_list": ["scripts/prep.sh", "scripts/train.py --config=configs/train.yml"],
+                    "posix_multispace": r"python scripts/my\ cool\ script.py configs/run\ -v2.escaped.yml -- -pos-dd.yml",
+                    "posix_three_word_sq": "python 'scripts/my decoyfree step.py'",
+                },
+                "last_updated": "2026-12-16",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "experiment_matrix.yml").write_text(
+        json.dumps(
+            {
+                "experiments": [
+                    {
+                        "id": "exp_struct_hyphen",
+                        "status": "completed",
+                        "seed": 11,
+                        "command": ["python", "scripts/list driver.py", "--config=configs/run -v2.yml"],
+                        "output_path": "results/main.json",
+                    },
+                    {
+                        "id": "exp_struct_semicolon",
+                        "status": "completed",
+                        "seed": 12,
+                        "argv": [
+                            "python",
+                            "scripts/list driver.py",
+                            "--config=configs/run;final.yml",
+                            "-cconfigs/short -v2;final.yml",
+                            "/config:configs/win -v2;final.yml",
+                            "--out-dir=outputs/struct_dir -v2;1/",
+                        ],
+                        "output_path": "results/main.json",
+                    },
+                    {
+                        "id": "exp_venv_dd",
+                        "status": "completed",
+                        "seed": 13,
+                        "command": ["./.venv/bin/python", "--", "--config=configs/post_dd.yml"],
+                        "output_path": "results/main.json",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "runs" / "exp_01.json").write_text(
+        json.dumps(
+            {
+                "run_id": "exp_01",
+                "execution": {
+                    "status": "completed",
+                    "command_or_procedure": win_fit_eval,
+                },
+                "outputs": [
+                    {"path": "results/main.json", "sha256": _sha(tmp_path / "results" / "main.json")},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (
+        cli_mod.main(["context", "check-analysis", "--project", str(tmp_path), "--strict", "--json"])
+        == 0
+    )
+
+    for rel in protected_files:
+        orig_bytes = (tmp_path / rel).read_bytes()
+
+        rep = verify_analysis(
+            tmp_path,
+            data_paths=[tmp_path / "data" / "other.csv"],
+            result_paths=[tmp_path / "results" / "other.json"],
+            strict=True,
+            write_report=rel,
+        )
+        assert rep["ok"] is False, f"verify_analysis did not block {rel}"
+        assert "Refused overwriting" in rep.get("write_error", "")
+        assert (tmp_path / rel).read_bytes() == orig_bytes
+
+        rc_cli = cli_mod.main(
+            [
+                "context",
+                "check-analysis",
+                "--project",
+                str(tmp_path),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={rel}",
+                "--json",
+            ]
+        )
+        assert rc_cli == 1, f"cli_mod did not block {rel}"
+        assert (tmp_path / rel).read_bytes() == orig_bytes
+
+        rc_sub = cli_check_analysis(
+            [
+                "--project",
+                str(tmp_path),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={rel}",
+                "--json",
+            ]
+        )
+        assert rc_sub == 1, f"cli_check_analysis did not block {rel}"
+        assert (tmp_path / rel).read_bytes() == orig_bytes
+
+    for future_dir_child in (
+        Path("outputs/struct_dir -v2;1/new.json"),
+        Path("outputs/win_trail/new.json"),
+    ):
+        rep_fut = verify_analysis(
+            tmp_path,
+            data_paths=[tmp_path / "data" / "other.csv"],
+            result_paths=[tmp_path / "results" / "other.json"],
+            strict=True,
+            write_report=future_dir_child,
+        )
+        assert rep_fut["ok"] is False, f"expected future dir refusal for {future_dir_child}"
+        assert not (tmp_path / future_dir_child).exists()
+
+        assert (
+            cli_check_analysis(
+                [
+                    "--project",
+                    str(tmp_path),
+                    "--data",
+                    "data/other.csv",
+                    "--results",
+                    "results/other.json",
+                    "--strict",
+                    "--write-report",
+                    str(future_dir_child),
+                    "--json",
+                ]
+            )
+            == 1
+        )
+        assert not (tmp_path / future_dir_child).exists()
+
+    for allowed_rel in (*decoys, Path(".research/analysis_audit.json"), Path("reports/audit.json")):
         assert (
             cli_check_analysis(
                 [
