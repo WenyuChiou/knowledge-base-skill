@@ -12,6 +12,11 @@
 
 ## [Unreleased]
 
+## [1.12.6] - 2026-12-17
+
+### Fixed
+- **Script `-c` option vs shell inline code & mixed-separator Windows trailing-backslash directories in `analysis_verifier.py` (`plugin 0.5.60`)**: Replaced blanket `_SUBCMD_FLAGS` matching with a stateful command-position tracker (`_SubcmdTracker`, `_classify_executable_token`, `_POSIX_SHELLS` / `_CMD_SHELLS` / `_PS_SHELLS` / `_PYTHON_BINS` / `_RSCRIPT_BINS` / `_TRANSPARENT_WRAPPERS`) and prioritized existing workspace file checks in `_extract_single_argv_token` so user-script `-c` arguments (`python scripts/train.py -c "configs/my cfg.yml"`, `["python", "scripts/train.py", "-c", "configs/run -v2.yml"]`, `bash scripts/run.sh -c ...`, `python -m pkg.train -c ...`) keep complete config paths (including uncreated configs) without triggering decoy splits, while genuine `bash -lc` / `uv run ... bash -lc` subcommands keep working; restricted Pass-1 POSIX `\`-escape merging to paths whose space-merged target actually exists on disk so mixed-separator Windows `os.path.join("outputs/win_trail", "")` + following `--config=configs/train.yml` protect both directory and config, and guarded multi-single-quote Pass-1 skipping around leading/trailing Windows apostrophe filenames (`scripts/'alpha.py ... scripts/beta'.py`).
+
 ## [1.12.5] - 2026-12-16
 
 ### Fixed

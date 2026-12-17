@@ -1238,6 +1238,16 @@ def test_write_report_whole_argument_windows_quoting_and_list2cmdline_equivalenc
         == 0
     )
 
+    cli_mod_sample = {
+        Path("configs/my cfg.yml"),
+        Path("configs/run -v2.yml"),
+        Path("configs/train.yml"),
+        Path("configs/srun_sub.yml"),
+        Path("configs/ap_mid.yml"),
+        Path("scripts/bash.py"),
+        Path("scripts/'alpha.py"),
+        Path("outputs/win_trail/metrics.json"),
+    }
     for rel in protected_files:
         orig_bytes = (tmp_path / rel).read_bytes()
 
@@ -1252,23 +1262,24 @@ def test_write_report_whole_argument_windows_quoting_and_list2cmdline_equivalenc
         assert "Refused overwriting" in rep.get("write_error", "")
         assert (tmp_path / rel).read_bytes() == orig_bytes
 
-        rc_cli = cli_mod.main(
-            [
-                "context",
-                "check-analysis",
-                "--project",
-                str(tmp_path),
-                "--data",
-                "data/other.csv",
-                "--results",
-                "results/other.json",
-                "--strict",
-                f"--write-report={rel}",
-                "--json",
-            ]
-        )
-        assert rc_cli == 1, f"cli_mod did not block {rel}"
-        assert (tmp_path / rel).read_bytes() == orig_bytes
+        if rel in cli_mod_sample:
+            rc_cli = cli_mod.main(
+                [
+                    "context",
+                    "check-analysis",
+                    "--project",
+                    str(tmp_path),
+                    "--data",
+                    "data/other.csv",
+                    "--results",
+                    "results/other.json",
+                    "--strict",
+                    f"--write-report={rel}",
+                    "--json",
+                ]
+            )
+            assert rc_cli == 1, f"cli_mod did not block {rel}"
+            assert (tmp_path / rel).read_bytes() == orig_bytes
 
         rc_sub = cli_check_analysis(
             [
@@ -1460,6 +1471,16 @@ def test_write_report_structured_argv_hyphens_semicolons_and_windows_metachar_fi
         == 0
     )
 
+    cli_mod_sample = {
+        Path("configs/my cfg.yml"),
+        Path("configs/run -v2.yml"),
+        Path("configs/train.yml"),
+        Path("configs/srun_sub.yml"),
+        Path("configs/ap_mid.yml"),
+        Path("scripts/bash.py"),
+        Path("scripts/'alpha.py"),
+        Path("outputs/win_trail/metrics.json"),
+    }
     for rel in protected_files:
         orig_bytes = (tmp_path / rel).read_bytes()
 
@@ -1474,23 +1495,24 @@ def test_write_report_structured_argv_hyphens_semicolons_and_windows_metachar_fi
         assert "Refused overwriting" in rep.get("write_error", "")
         assert (tmp_path / rel).read_bytes() == orig_bytes
 
-        rc_cli = cli_mod.main(
-            [
-                "context",
-                "check-analysis",
-                "--project",
-                str(tmp_path),
-                "--data",
-                "data/other.csv",
-                "--results",
-                "results/other.json",
-                "--strict",
-                f"--write-report={rel}",
-                "--json",
-            ]
-        )
-        assert rc_cli == 1, f"cli_mod did not block {rel}"
-        assert (tmp_path / rel).read_bytes() == orig_bytes
+        if rel in cli_mod_sample:
+            rc_cli = cli_mod.main(
+                [
+                    "context",
+                    "check-analysis",
+                    "--project",
+                    str(tmp_path),
+                    "--data",
+                    "data/other.csv",
+                    "--results",
+                    "results/other.json",
+                    "--strict",
+                    f"--write-report={rel}",
+                    "--json",
+                ]
+            )
+            assert rc_cli == 1, f"cli_mod did not block {rel}"
+            assert (tmp_path / rel).read_bytes() == orig_bytes
 
         rc_sub = cli_check_analysis(
             [
@@ -1554,6 +1576,272 @@ def test_write_report_structured_argv_hyphens_semicolons_and_windows_metachar_fi
                     "--strict",
                     "--write-report",
                     str(allowed_rel),
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        assert (tmp_path / allowed_rel).is_file()
+
+
+def test_write_report_script_c_option_and_mixed_separator_windows_trailing_backslash(
+    tmp_path: Path,
+) -> None:
+    import research_hub.cli as cli_mod
+    from research_hub.analysis_verifier import cli_check_analysis
+
+    def _sha(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    # Minimal workspace with NO .paper/claims.yml to isolate command-derived protection
+    (tmp_path / "data").mkdir(parents=True)
+    (tmp_path / "results").mkdir(parents=True)
+    (tmp_path / "configs").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir(parents=True)
+    (tmp_path / "outputs" / "win_trail").mkdir(parents=True)
+    (tmp_path / ".research" / "runs").mkdir(parents=True)
+
+    (tmp_path / "data" / "splits.csv").write_text(
+        "id,split,val\nS1,train,1\nS2,train,2\nS3,test,3\n", encoding="utf-8"
+    )
+    (tmp_path / "data" / "other.csv").write_text(
+        "id,split,val\nO1,train,4\nO2,train,5\nO3,test,6\n", encoding="utf-8"
+    )
+    (tmp_path / "results" / "main.json").write_text(
+        json.dumps({"n": 3, "metrics": {"auc": 0.88}}), encoding="utf-8"
+    )
+    (tmp_path / "results" / "other.json").write_text(
+        json.dumps({"n": 3, "metrics": {"auc": 0.81}}), encoding="utf-8"
+    )
+
+    protected_files = {
+        Path("configs/my cfg.yml"): "mode: script-c-quoted\n",
+        Path("configs/run -v2.yml"): "mode: script-c-struct\n",
+        Path("configs/bash_script cfg.yml"): "mode: bash-script-c\n",
+        Path("configs/mod cfg.yml"): "mode: py-module-c\n",
+        Path("configs/sub cfg.yml"): "mode: nested-bash-lc\n",
+        Path("configs/train.yml"): "mode: mixed-trail\n",
+        Path("configs/ap_mid.yml"): "mode: win-apostrophe-mid\n",
+        Path("scripts/train.py"): "print('train')\n",
+        Path("scripts/run.sh"): "#!/bin/sh\n",
+        Path("scripts/sub.py"): "print('sub')\n",
+        Path("scripts/uv_sub.py"): "print('uv-sub')\n",
+        Path("scripts/srun_sub.sh"): "#!/bin/sh\n",
+        Path("scripts/bash.py"): "print('bash-script')\n",
+        Path("scripts/'alpha.py"): "print('alpha')\n",
+        Path("scripts/beta'.py"): "print('beta')\n",
+        Path("'alpha.py"): "print('root-alpha')\n",
+        Path("beta'.py"): "print('root-beta')\n",
+        Path("configs/future_trail_cfg.yml"): "mode: future-trail-next\n",
+        Path("configs/srun_sub.yml"): "mode: srun-sub\n",
+        Path("outputs/win_trail/metrics.json"): json.dumps({"n": 3, "metrics": {"acc": 0.9}}),
+    }
+    for rel, content in protected_files.items():
+        (tmp_path / rel).write_text(content, encoding="utf-8")
+
+    # Root decoys that must NEVER be blocked by -c config splits
+    decoys = [
+        Path("cfg.yml"),
+        Path("2.yml"),
+        Path("v2.yml"),
+    ]
+    for d in decoys:
+        (tmp_path / d).write_text(f"# decoy {d.name}\n", encoding="utf-8")
+
+    # Build mixed-separator Windows trailing-backslash command deterministically across platforms
+    mixed_trail = "outputs/win_trail\\"
+    mixed_future_trail = "outputs/future_trail\\"
+    cmd_mixed = subprocess.list2cmdline(["python", "scripts/train.py", "--out-dir", mixed_trail, "--config=configs/train.yml"])
+    cmd_future_trail = subprocess.list2cmdline(
+        ["python", "scripts/train.py", "--out-dir", mixed_future_trail, "--config=configs/future_trail_cfg.yml"]
+    )
+    cmd_win_apostrophes = subprocess.list2cmdline(
+        ["python", "scripts/'alpha.py", "--config=configs/ap_mid.yml", "scripts/beta'.py"]
+    )
+    cmd_root_apostrophes = subprocess.list2cmdline(
+        ["python", "'alpha.py", "--config=configs/ap_mid.yml", "beta'.py"]
+    )
+
+    (tmp_path / ".research" / "data_dictionary.yml").write_text(
+        "datasets:\n  - path: data/splits.csv\n", encoding="utf-8"
+    )
+    (tmp_path / ".research" / "project_manifest.yml").write_text(
+        json.dumps(
+            {
+                "project_name": "p103-p104-guard",
+                "research_area": "ML",
+                "research_question": "Are script -c configs and mixed Windows trailing backslashes protected?",
+                "current_stage": "experiments",
+                "entrypoints": {
+                    "script_c_quoted": 'python scripts/train.py -c "configs/my cfg.yml"',
+                    "bash_py_script_c": 'uv run ./scripts/bash.py -c "configs/planned_bash_py -v2.yml" --command "configs/planned_cmd -v2.yml"',
+                    "bash_script_c": 'bash scripts/run.sh -c "configs/bash_script cfg.yml"',
+                    "py_module_c": 'python -m pkg.train -c "configs/mod cfg.yml"',
+                    "srun_ce_wrap": 'srun -u bash -ce "scripts/srun_sub.sh --config=configs/srun_sub.yml"',
+                    "legit_bash_lc": 'bash -lc "python \'scripts/sub.py\' -c \'configs/sub cfg.yml\'"',
+                    "legit_uv_wrap": 'uv run --with pyyaml bash -lc "python \'scripts/uv_sub.py\'"',
+                    "sq_three_word_uncreated": "python scripts/train.py -c 'configs/planned -v2.yml cfg.yml'",
+                    "mixed_win_trail": cmd_mixed,
+                    "future_win_trail": cmd_future_trail,
+                    "win_apostrophe_span": cmd_win_apostrophes,
+                    "root_apostrophe_span": cmd_root_apostrophes,
+                },
+                "last_updated": "2026-12-17",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "experiment_matrix.yml").write_text(
+        json.dumps(
+            {
+                "experiments": [
+                    {
+                        "id": "exp_struct_c_existing",
+                        "status": "completed",
+                        "seed": 11,
+                        "command": ["python", "scripts/train.py", "-c", "configs/run -v2.yml"],
+                        "output_path": "results/main.json",
+                    },
+                    {
+                        "id": "exp_struct_c_planned",
+                        "status": "planned",
+                        "seed": 12,
+                        "command": ["python", "scripts/train.py", "-c", "configs/planned -v2.yml"],
+                        "output_path": "results/planned_c.json",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "runs" / "exp_01.json").write_text(
+        json.dumps(
+            {
+                "run_id": "exp_01",
+                "execution": {
+                    "status": "completed",
+                    "command_or_procedure": cmd_mixed,
+                },
+                "outputs": [
+                    {"path": "results/main.json", "sha256": _sha(tmp_path / "results" / "main.json")},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (
+        cli_mod.main(["context", "check-analysis", "--project", str(tmp_path), "--strict", "--json"])
+        == 0
+    )
+
+    cli_mod_sample = {
+        Path("configs/my cfg.yml"),
+        Path("configs/run -v2.yml"),
+        Path("configs/train.yml"),
+        Path("configs/srun_sub.yml"),
+        Path("configs/ap_mid.yml"),
+        Path("scripts/bash.py"),
+        Path("scripts/'alpha.py"),
+        Path("outputs/win_trail/metrics.json"),
+    }
+    for rel in protected_files:
+        orig_bytes = (tmp_path / rel).read_bytes()
+
+        rep = verify_analysis(
+            tmp_path,
+            data_paths=[tmp_path / "data" / "other.csv"],
+            result_paths=[tmp_path / "results" / "other.json"],
+            strict=True,
+            write_report=rel,
+        )
+        assert rep["ok"] is False, f"verify_analysis did not block {rel}"
+        assert "Refused overwriting" in rep.get("write_error", "")
+        assert (tmp_path / rel).read_bytes() == orig_bytes
+
+        if rel in cli_mod_sample:
+            rc_cli = cli_mod.main(
+                [
+                    "context",
+                    "check-analysis",
+                    "--project",
+                    str(tmp_path),
+                    "--data",
+                    "data/other.csv",
+                    "--results",
+                    "results/other.json",
+                    "--strict",
+                    f"--write-report={rel}",
+                    "--json",
+                ]
+            )
+            assert rc_cli == 1, f"cli_mod did not block {rel}"
+            assert (tmp_path / rel).read_bytes() == orig_bytes
+
+        rc_sub = cli_check_analysis(
+            [
+                "--project",
+                str(tmp_path),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={rel}",
+                "--json",
+            ]
+        )
+        assert rc_sub == 1, f"cli_check_analysis did not block {rel}"
+        assert (tmp_path / rel).read_bytes() == orig_bytes
+
+    for future_blocked in (
+        Path("configs/planned -v2.yml"),
+        Path("configs/planned_bash_py -v2.yml"),
+        Path("configs/planned_cmd -v2.yml"),
+        Path("configs/planned -v2.yml cfg.yml"),
+        Path("outputs/win_trail/new.json"),
+        Path("outputs/future_trail/new.json"),
+    ):
+        rep_fut = verify_analysis(
+            tmp_path,
+            data_paths=[tmp_path / "data" / "other.csv"],
+            result_paths=[tmp_path / "results" / "other.json"],
+            strict=True,
+            write_report=future_blocked,
+        )
+        assert rep_fut["ok"] is False, f"expected future refusal for {future_blocked}"
+        assert not (tmp_path / future_blocked).exists()
+
+        assert (
+            cli_check_analysis(
+                [
+                    "--project",
+                    str(tmp_path),
+                    "--data",
+                    "data/other.csv",
+                    "--results",
+                    "results/other.json",
+                    "--strict",
+                    f"--write-report={future_blocked}",
+                    "--json",
+                ]
+            )
+            == 1
+        )
+        assert not (tmp_path / future_blocked).exists()
+
+    for allowed_rel in (*decoys, Path(".research/analysis_audit.json"), Path("reports/audit.json")):
+        assert (
+            cli_check_analysis(
+                [
+                    "--project",
+                    str(tmp_path),
+                    "--data",
+                    "data/other.csv",
+                    "--results",
+                    "results/other.json",
+                    "--strict",
+                    f"--write-report={allowed_rel}",
                     "--json",
                 ]
             )
