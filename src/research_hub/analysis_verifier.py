@@ -641,7 +641,7 @@ def _join_path_parts(parts: list[str]) -> str | None:
         if seg.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[/\\]", seg):
             acc = seg
         else:
-            acc = f"{acc.rstrip('/\\')}/{seg}"
+            acc = acc.rstrip("/\\") + "/" + seg
     return acc
 
 
@@ -886,10 +886,12 @@ def _extract_python_inline_candidates(
                     pat_n = node.args[0] if node.args else _kwarg_node(node, ("pattern", "pathname"))
                     pat = _resolve_ast_path_expr(pat_n, env, aliases=aliases) if pat_n is not None else None
                     if pat:
+                        pat_clean = pat.lstrip("/\\")
+                        base_clean = base.rstrip("/\\") if base else ""
                         if attr == "rglob":
-                            g = f"{base.rstrip('/\\')}/**/{pat.lstrip('/\\')}" if base else f"**/{pat.lstrip('/\\')}"
+                            g = f"{base_clean}/**/{pat_clean}" if base else f"**/{pat_clean}"
                         else:
-                            g = f"{base.rstrip('/\\')}/{pat.lstrip('/\\')}" if base else pat
+                            g = f"{base_clean}/{pat_clean}" if base else pat
                         _emit_path(g, explicit_path=True)
                 elif attr in _METHOD_ARG0_IO_ATTRS:
                     p_node = node.args[0] if node.args else _kwarg_node(
