@@ -76,7 +76,12 @@ _PROTECTED_RESEARCH_METADATA = frozenset({
     "project.json",
 })
 _COMMAND_INTERPRETERS = frozenset({"python", "python3", "py", "bash", "sh", "uv", "rscript"})
-_CMD_TOKEN_RE = re.compile(r"""(?:\\\s|[^\s"'\\]+|\\(?!\s)|"[^"]*"|'[^']*')+""")
+_SUBCOMMAND_WRAPPERS = _COMMAND_INTERPRETERS | frozenset({"env", "srun", "torchrun", "accelerate", "mpirun", "mpiexec"})
+_SHELL_DELIMS = frozenset({"|", "&", ";", "(", ")", "<", ">"})
+_ASSIGN_LHS_RE = re.compile(r"^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*|\+[A-Za-z0-9_.-]+|[A-Z_][A-Z0-9_]*)$")
+_WIN_SLASH_FLAG_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_.-]*:(.+)$")
+_WHOLE_FLAG_ASSIGN_RE = re.compile(r"^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*|\+[A-Za-z0-9_.-]+)=(.+)$")
+_SHORT_ATTACHED_FLAG_RE = re.compile(r"^-[A-Za-z](.+)$")
 _PROTECTED_CMD_SUFFIXES = frozenset({
     ".py", ".sh", ".ps1", ".r", ".jl", ".ipynb", ".mjs", ".js", ".ts",
     ".sql", ".json", ".csv", ".tsv", ".jsonl", ".yml", ".yaml",
@@ -84,40 +89,158 @@ _PROTECTED_CMD_SUFFIXES = frozenset({
 })
 
 
-def _extract_command_candidates(raw: str, depth: int = 0) -> list[str]:
-    """Extract file/path token candidates from command strings, preserving quoted spaces."""
-    tokens = _CMD_TOKEN_RE.findall(raw.strip())
+def _tokenize_hybrid_argv(raw: str) -> list[tuple[str, bool]]:
+    """Tokenize shell-like or Windows CreateProcess command text without losing quoted spaces or backslashes."""
+    text = raw.strip()
+    n = len(text)
+    i = 0
+    tokens: list[tuple[str, bool]] = []
+    while i < n:
+        while i < n and text[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        if text[i] in _SHELL_DELIMS:
+            delim = text[i]
+            i += 1
+            if i < n and text[i] == delim and delim in {"|", "&", ">", "<"}:
+                i += 1
+            continue
+        buf: list[str] = []
+        in_single = False
+        in_double = False
+        had_quotes = False
+        while i < n:
+            ch = text[i]
+            if in_single:
+                if ch == "'":
+                    in_single = False
+                else:
+                    buf.append(ch)
+                i += 1
+            elif in_double:
+                if ch == "\\":
+                    k = 0
+                    while i + k < n and text[i + k] == "\\":
+                        k += 1
+                    if i + k < n and text[i + k] == '"':
+                        buf.append("\\" * (k // 2))
+                        if k % 2 == 1:
+                            buf.append('"')
+                            i += k + 1
+                        else:
+                            in_double = False
+                            i += k + 1
+                    else:
+                        buf.append("\\" * k)
+                        i += k
+                elif ch == '"':
+                    in_double = False
+                    i += 1
+                else:
+                    buf.append(ch)
+                    i += 1
+            else:
+                if ch.isspace() or ch in _SHELL_DELIMS:
+                    break
+                if ch == '"':
+                    in_double = True
+                    had_quotes = True
+                    i += 1
+                elif ch == "'":
+                    in_single = True
+                    had_quotes = True
+                    i += 1
+                elif ch == "\\" and i + 1 < n and text[i + 1].isspace():
+                    buf.append(text[i + 1])
+                    i += 2
+                else:
+                    buf.append(ch)
+                    i += 1
+        tok = "".join(buf)
+        if tok or had_quotes:
+            tokens.append((tok, had_quotes))
+    return tokens
+
+
+def _looks_like_subcommand(val: str, prev_token: str = "") -> bool:
+    """Return True when a spaced quoted string represents a nested shell command rather than a single file path."""
+    if not any(ch.isspace() for ch in val):
+        return False
+    if prev_token.lower() in {"-c", "-lc", "-ec", "-xc", "/c"}:
+        return True
+    first = val.strip().split(None, 1)[0]
+    first_norm = Path(first.replace("\\", "/")).stem.lower()
+    if first.lower() in _SUBCOMMAND_WRAPPERS or first_norm in _SUBCOMMAND_WRAPPERS:
+        return True
+    return any(op in val for op in ("&&", "||", ";", "|", ">", '"', "'"))
+
+
+def _extract_command_candidates(raw: str, depth: int = 0) -> list[tuple[str, bool]]:
+    """Extract `(candidate, existing_only)` tuples from command strings, handling POSIX and Windows quoting."""
+    raw_stripped = raw.strip()
+    m_whole = _WHOLE_FLAG_ASSIGN_RE.match(raw_stripped)
+    if (
+        m_whole
+        and not any(op in raw_stripped for op in ("&&", "||", ";", "|", ">"))
+        and not re.search(r"\s-[A-Za-z0-9-]", m_whole.group(1))
+    ):
+        whole_rhs = m_whole.group(1).strip()
+        if len(whole_rhs) >= 2 and whole_rhs[0] == whole_rhs[-1] and whole_rhs[0] in {'"', "'"}:
+            whole_rhs = whole_rhs[1:-1].strip()
+        if whole_rhs:
+            if depth < 1 and _looks_like_subcommand(whole_rhs):
+                return [(whole_rhs, False), *_extract_command_candidates(whole_rhs, depth + 1)]
+            return [(whole_rhs, False)]
+    tokens = _tokenize_hybrid_argv(raw)
     if not tokens:
         return []
-    cands: list[str] = []
+    cands: list[tuple[str, bool]] = []
 
-    def _unquote(val: str) -> tuple[str, bool]:
-        s = val.strip()
-        if len(s) >= 2 and s[0] == s[-1] and s[0] in {'"', "'"}:
-            return s[1:-1], True
-        return re.sub(r"\\(\s)", r"\1", s), False
+    def _add(cand: str, existing_only: bool = False) -> None:
+        cleaned = cand.strip()
+        if cleaned:
+            cands.append((cleaned, existing_only))
 
-    for tok in tokens:
+    prev_tok = ""
+    for tok, had_quotes in tokens:
         t = tok.strip()
         if not t:
-            continue
-        val, was_quoted = _unquote(t)
-        if was_quoted:
-            cands.append(val)
-            if depth < 1 and any(ch.isspace() for ch in val):
-                cands.extend(_extract_command_candidates(val, depth + 1))
+            prev_tok = tok
             continue
         if "=" in t:
-            _lhs, rhs = t.split("=", 1)
-            rhs_val, rhs_quoted = _unquote(rhs)
-            if rhs_val:
-                cands.append(rhs_val)
-                if rhs_quoted and depth < 1 and any(ch.isspace() for ch in rhs_val):
-                    cands.extend(_extract_command_candidates(rhs_val, depth + 1))
+            lhs, rhs = t.split("=", 1)
+            if _ASSIGN_LHS_RE.match(lhs):
+                if rhs:
+                    _add(rhs, False)
+                    if depth < 1 and _looks_like_subcommand(rhs, prev_tok):
+                        cands.extend(_extract_command_candidates(rhs, depth + 1))
+                prev_tok = tok
+                continue
+        if t.startswith("-"):
+            m_short = _SHORT_ATTACHED_FLAG_RE.match(t)
+            if m_short:
+                _add(m_short.group(1), True)
+            prev_tok = tok
             continue
-        if not val.startswith("-"):
-            cands.append(val)
-    return list(dict.fromkeys(cands))
+        m_win = _WIN_SLASH_FLAG_RE.match(t)
+        if m_win:
+            _add(m_win.group(1), True)
+            prev_tok = tok
+            continue
+        _add(t, False)
+        if had_quotes and depth < 1 and _looks_like_subcommand(t, prev_tok):
+            cands.extend(_extract_command_candidates(t, depth + 1))
+        prev_tok = tok
+
+    # Preserve first-seen path ordering while upgrading any duplicate to existing_only=False if any occurrence is unrestricted.
+    merged: dict[str, bool] = {}
+    for cand, existing_only in cands:
+        if cand not in merged:
+            merged[cand] = existing_only
+        elif not existing_only:
+            merged[cand] = False
+    return list(merged.items())
 
 
 def _compile_workspace_glob_regexes(raw_pat: str, root: Path) -> list[re.Pattern[str]]:
@@ -1289,7 +1412,7 @@ def _collect_protected_write_targets(
                 escaped_pat = "".join("[[]" if ch == "[" else ch for ch in glob_pat)
                 _register_glob_matches(escaped_pat)
         if allow_command_tokens and (has_star_q or err or safe_p is None or not safe_p.exists()):
-            for cand in _extract_command_candidates(raw):
+            for cand, existing_only in _extract_command_candidates(raw):
                 cleaned = cand.strip().replace("\\", "/")
                 if (
                     not cleaned
@@ -1303,7 +1426,7 @@ def _collect_protected_write_targets(
                     if tok_p.is_dir():
                         _add_protected_dir(tok_p)
                         _walk_safe_dir(tok_p)
-                    elif tok_p.is_file() or tok_p.suffix.lower() in _PROTECTED_CMD_SUFFIXES:
+                    elif tok_p.is_file() or (not existing_only and tok_p.suffix.lower() in _PROTECTED_CMD_SUFFIXES):
                         _add_norm_file(tok_p)
 
     def _register_any(
