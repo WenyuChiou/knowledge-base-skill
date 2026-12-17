@@ -12,6 +12,11 @@
 
 ## [Unreleased]
 
+## [1.12.5] - 2026-12-16
+
+### Fixed
+- **Structured `list[str]` argv boundaries & Windows unquoted metacharacter filenames in `analysis_verifier.py` (`plugin 0.5.59`)**: Preserved pre-tokenized `list[str]` / `argv` element boundaries in `_collect_protected_write_targets` (`_extract_structured_argv_candidates` and `_extract_single_argv_token`) so flag values containing spaces, hyphens, or semicolons (`--config=configs/run -v2.yml`, `--config=configs/run;final.yml`, `-cconfigs/short -v2;final.yml`, `/config:configs/win -v2;final.yml`, `--out-dir=outputs/struct_dir -v2;1/`) stay intact; added dual Microsoft `CommandLineToArgvW` / `subprocess.list2cmdline` (`_tokenize_windows_argv`) + POSIX shell (`_tokenize_posix_shell`) passes in `_extract_command_candidates` so unquoted Windows filenames with `&`, `;`, `'`, or trailing backslashes (`scripts/fit&eval.py`, `scripts/o'neill_fit.py`, `outputs\\win_trail\\`), uppercase `EXP_1=baseline.py`, and `--config=-weird.yml` stay protected without blocking unrelated root decoys.
+
 ## [1.12.4] - 2026-12-16
 
 ### Fixed

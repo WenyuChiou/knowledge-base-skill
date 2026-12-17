@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.WenyuChiou/research-hub",
   "description": "Research workspace for Zotero + Obsidian + NotebookLM. Search, ingest, sync, verify briefs.",
-  "version": "1.12.4",
+  "version": "1.12.5",
   "repository": {
     "url": "https://github.com/WenyuChiou/research-hub",
     "source": "github"
@@ -12,7 +12,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "research-hub-pipeline",
-      "version": "1.12.4",
+      "version": "1.12.5",
       "transport": {
         "type": "stdio"
       }
