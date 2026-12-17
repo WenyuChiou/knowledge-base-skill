@@ -91,13 +91,16 @@ _CMD_RESET_DELIMS = frozenset({"|", "&", ";", "(", ")"})
 _WIN_LEGAL_SHELL_CHARS = frozenset({"&", ";", "(", ")"})
 _LONG_SUBCMD_FLAGS = frozenset({"--command", "--cmd"})
 _POSIX_SHELL_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
-_PYTHON_C_OPT_RE = re.compile(r"^-[uBdEiIOqsStv]*c(.*)$")
+_PYTHON_C_OPT_RE = re.compile(r"^-[uBdEiIOPqRsStvx]*c(.*)$")
+_POSIX_ATTACHED_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c(.+)$")
+_POSIX_ATTACHED_C_SQ_RE = re.compile(r"^-[A-Za-z]*c('.*)$")
 _ASSIGN_LHS_RE = re.compile(r"^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*|\+[A-Za-z0-9_.-]+|[A-Z_][A-Z0-9_]*)$")
 _ENV_VAR_LHS_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 _WIN_SLASH_FLAG_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_.-]*:(.+)$")
 _WHOLE_FLAG_ASSIGN_RE = re.compile(r"^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*|\+[A-Za-z0-9_.-]+)=(.+)$")
 _SHORT_ATTACHED_FLAG_RE = re.compile(r"^-[A-Za-z](.+)$")
-_SHORT_FLAG_PREFIX_RE = re.compile(r"^-[A-Za-z]$")
+_SHORT_FLAG_PREFIX_RE = re.compile(r"^(?:-[A-Za-z]|-[A-Za-z]+[ce])$")
+_SHORT_FLAGS_ONLY_RE = re.compile(r"^-[A-Za-z]+$")
 _QUOTED_STRING_RE = re.compile(r"""(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')""")
 _IO_MODE_STRINGS = frozenset({
     "r", "rb", "rt", "r+", "rb+", "r+b",
@@ -166,6 +169,14 @@ def _is_interpreter_token(tok: str) -> bool:
     return _classify_executable_token(tok) is not None
 
 
+def _tail_is_single_subcmd_arg(tail_tokens: list[tuple[str, bool]] | None) -> bool:
+    """Return True when a shell tail is a single quoted/structured command string rather than an unquoted multi-token tail."""
+    if not tail_tokens or len(tail_tokens) != 1:
+        return False
+    tok, is_quoted_or_struct = tail_tokens[0]
+    return bool(is_quoted_or_struct and tok.strip() and _classify_executable_token(tok) is None)
+
+
 class _SubcmdTracker:
     """Track command position to distinguish shell/interpreter -c from user-script flags."""
 
@@ -182,11 +193,27 @@ class _SubcmdTracker:
     def allows_subcmd_flags(self) -> bool:
         return self.mode != "user_args"
 
+    def handle_double_dash(self) -> bool:
+        """Handle `--`: end wrapper flags (resetting to `init`) or switch active command to `user_args`."""
+        if self.mode == "wrapper" and not self.expect_subcmd and not self.consume_next:
+            self.reset()
+            return False
+        self.mode = "user_args"
+        self.expect_subcmd = False
+        self.subcmd_kind = ""
+        self.consume_next = ""
+        return True
+
     def step(self, tok: str) -> bool:
         """Advance state for `tok` and return True iff `tok` itself is a subcommand payload."""
         return self.step_ex(tok)[0]
 
-    def step_ex(self, tok: str) -> tuple[bool, str, str | None]:
+    def step_ex(
+        self,
+        tok: str,
+        *,
+        tail_tokens: list[tuple[str, bool]] | None = None,
+    ) -> tuple[bool, str, str | None]:
         """Advance state for `tok` and return `(is_subcmd_arg, subcmd_kind, attached_payload)`."""
         t = tok.strip()
         low = t.lower()
@@ -194,7 +221,8 @@ class _SubcmdTracker:
             kind = self.subcmd_kind or "shell"
             self.expect_subcmd = False
             self.subcmd_kind = ""
-            self.mode = "user_args"
+            if kind != "rscript":
+                self.mode = "user_args"
             return (True, kind, None)
         if self.consume_next:
             kind = self.consume_next
@@ -204,6 +232,8 @@ class _SubcmdTracker:
             return (False, "", None)
 
         if self.mode == "init":
+            if t == "&":
+                return (False, "", None)
             if "=" in t and _ENV_VAR_LHS_RE.match(t.split("=", 1)[0]):
                 return (False, "", None)
             cls = _classify_executable_token(t)
@@ -268,6 +298,10 @@ class _SubcmdTracker:
                 self.expect_subcmd = True
                 self.subcmd_kind = "shell"
                 return (False, "", None)
+            m_sh_att = _POSIX_ATTACHED_C_FLAG_RE.match(t)
+            if m_sh_att and not m_sh_att.group(1).isalpha():
+                self.mode = "user_args"
+                return (False, "shell", m_sh_att.group(1).strip() or None)
             if "=" in t:
                 lhs, rhs = t.split("=", 1)
                 if lhs.lower() in _LONG_SUBCMD_FLAGS:
@@ -283,8 +317,11 @@ class _SubcmdTracker:
 
         if self.mode == "cmd_shell":
             if low in {"/c", "/k"}:
-                self.expect_subcmd = True
-                self.subcmd_kind = "shell"
+                if _tail_is_single_subcmd_arg(tail_tokens):
+                    self.expect_subcmd = True
+                    self.subcmd_kind = "shell"
+                else:
+                    self.reset()
                 return (False, "", None)
             if t.startswith("/"):
                 return (False, "", None)
@@ -293,8 +330,11 @@ class _SubcmdTracker:
 
         if self.mode == "ps_shell":
             if low in {"-c", "-command", "--command"}:
-                self.expect_subcmd = True
-                self.subcmd_kind = "shell"
+                if _tail_is_single_subcmd_arg(tail_tokens):
+                    self.expect_subcmd = True
+                    self.subcmd_kind = "shell"
+                else:
+                    self.reset()
                 return (False, "", None)
             if "=" in t:
                 lhs, rhs = t.split("=", 1)
@@ -343,12 +383,13 @@ class _SubcmdTracker:
                 return (False, "", None)
             if t.startswith("--expr="):
                 attached = t.split("=", 1)[1].strip()
-                self.mode = "user_args"
                 return (False, "rscript", attached or None)
             if t.startswith("-e") and len(t) > 2:
                 attached = t[2:].strip()
-                self.mode = "user_args"
                 return (False, "rscript", attached or None)
+            if t == "--args":
+                self.mode = "user_args"
+                return (False, "", None)
             if t.startswith("-"):
                 return (False, "", None)
             self.mode = "user_args"
@@ -645,11 +686,240 @@ def _join_path_parts(parts: list[str]) -> str | None:
     return acc
 
 
+_MAX_AST_LOOP_UNROLL = 16
+_MAX_FORMAT_WIDTH = 128
+_MAX_FORMATTED_LEN = 512
+
+
+def _eval_numeric_binop(
+    op: ast.operator, left: int | float, right: int | float
+) -> int | float | None:
+    """Safely evaluate bounded numeric binary operations without raising overflow/zero-div errors."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return None
+    try:
+        res_n: int | float | None = None
+        if isinstance(op, ast.Add):
+            res_n = left + right
+        elif isinstance(op, ast.Sub):
+            res_n = left - right
+        elif isinstance(op, ast.Mult):
+            res_n = left * right
+        elif isinstance(op, ast.FloorDiv) and right != 0:
+            res_n = left // right
+        elif isinstance(op, ast.Mod) and right != 0:
+            res_n = left % right
+    except (ValueError, TypeError, OverflowError, ZeroDivisionError):
+        return None
+    if res_n is None:
+        return None
+    if isinstance(res_n, float) and not math.isfinite(res_n):
+        return None
+    if isinstance(res_n, int) and res_n.bit_length() > 1024:
+        return None
+    return res_n
+
+
+def _resolve_ast_scalar(
+    node: ast.AST,
+    env: dict[str, str],
+    *,
+    aliases: dict[str, str] | None = None,
+    scalars: dict[str, Any] | None = None,
+    depth: int = 0,
+) -> str | int | float | bool | None:
+    """Statically resolve safe scalar AST expressions (str, int, float, bool, simple arithmetic/casts)."""
+    if depth > 16:
+        return None
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, (str, int, float, bool)):
+            if isinstance(node.value, float) and not math.isfinite(node.value):
+                return None
+            if isinstance(node.value, int) and not isinstance(node.value, bool) and node.value.bit_length() > 1024:
+                return None
+            return node.value
+        return None
+    if isinstance(node, ast.Name):
+        if scalars is not None and node.id in scalars:
+            return scalars[node.id]
+        return env.get(node.id)
+    if isinstance(node, ast.UnaryOp):
+        operand = _resolve_ast_scalar(node.operand, env, aliases=aliases, scalars=scalars, depth=depth + 1)
+        if isinstance(operand, (int, float)) and not isinstance(operand, bool):
+            try:
+                if isinstance(node.op, ast.USub):
+                    return -operand
+                if isinstance(node.op, ast.UAdd):
+                    return +operand
+            except (TypeError, OverflowError):
+                return None
+        return None
+    if isinstance(node, ast.JoinedStr):
+        return _resolve_ast_path_expr(node, env, aliases=aliases, scalars=scalars, depth=depth + 1)
+    if isinstance(node, ast.BinOp):
+        if isinstance(node.op, ast.Div):
+            return _resolve_ast_path_expr(node, env, aliases=aliases, scalars=scalars, depth=depth + 1)
+        if isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv, ast.Mod)):
+            left = _resolve_ast_scalar(node.left, env, aliases=aliases, scalars=scalars, depth=depth + 1)
+            right = _resolve_ast_scalar(node.right, env, aliases=aliases, scalars=scalars, depth=depth + 1)
+            if isinstance(node.op, ast.Add) and isinstance(left, str) and isinstance(right, str):
+                res_s = left + right
+                return res_s if len(res_s) <= _MAX_FORMATTED_LEN else None
+            if (
+                isinstance(node.op, ast.Mult)
+                and isinstance(left, str)
+                and isinstance(right, int)
+                and not isinstance(right, bool)
+                and 0 <= right <= 64
+            ):
+                res_s = left * right
+                return res_s if len(res_s) <= _MAX_FORMATTED_LEN else None
+            if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+                return _eval_numeric_binop(node.op, left, right)
+        return None
+    if isinstance(node, ast.Call):
+        call_name = _ast_call_name(node.func, aliases)
+        if call_name in _PATH_CTOR_NAMES or call_name in _PATH_JOIN_NAMES:
+            return _resolve_ast_path_expr(node, env, aliases=aliases, scalars=scalars, depth=depth + 1)
+        if isinstance(node.func, ast.Name) and len(node.args) == 1 and not node.keywords:
+            arg_val = _resolve_ast_scalar(node.args[0], env, aliases=aliases, scalars=scalars, depth=depth + 1)
+            if arg_val is not None:
+                if node.func.id == "str":
+                    try:
+                        s_val = str(arg_val)
+                    except (ValueError, TypeError, OverflowError):
+                        return None
+                    return s_val if len(s_val) <= _MAX_FORMATTED_LEN else None
+                if node.func.id == "int" and isinstance(arg_val, (int, float, str)) and not isinstance(arg_val, bool):
+                    try:
+                        iv = int(arg_val)
+                        return iv if iv.bit_length() <= 1024 else None
+                    except (ValueError, TypeError, OverflowError):
+                        return None
+                if node.func.id == "float" and isinstance(arg_val, (int, float, str)) and not isinstance(arg_val, bool):
+                    try:
+                        fv = float(arg_val)
+                        return fv if math.isfinite(fv) else None
+                    except (ValueError, TypeError, OverflowError):
+                        return None
+    return None
+
+
+def _resolve_formatted_value(
+    part: ast.FormattedValue,
+    env: dict[str, str],
+    *,
+    aliases: dict[str, str] | None = None,
+    scalars: dict[str, Any] | None = None,
+    depth: int = 0,
+) -> str | None:
+    """Resolve an `ast.FormattedValue` honoring `conversion` and `format_spec` safely."""
+    val = _resolve_ast_scalar(part.value, env, aliases=aliases, scalars=scalars, depth=depth + 1)
+    if val is None:
+        return None
+    spec_str = ""
+    if part.format_spec is not None:
+        if isinstance(val, str) and "*" in val:
+            return None
+        spec_resolved = _resolve_ast_path_expr(
+            part.format_spec, env, aliases=aliases, scalars=scalars, depth=depth + 1
+        )
+        if spec_resolved is None:
+            return None
+        spec_str = spec_resolved
+        if any(int(m) > _MAX_FORMAT_WIDTH for m in re.findall(r"\d+", spec_str)):
+            return None
+    if part.conversion == 115:
+        val = str(val)
+    elif part.conversion == 114:
+        val = repr(val)
+    elif part.conversion == 97:
+        val = ascii(val)
+    try:
+        formatted = format(val, spec_str) if spec_str else str(val)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    if len(formatted) > _MAX_FORMATTED_LEN or "\n" in formatted or "\r" in formatted:
+        return None
+    return formatted
+
+
+def _resolve_static_for_iter(
+    iter_node: ast.AST,
+    env: dict[str, str],
+    *,
+    aliases: dict[str, str] | None = None,
+    scalars: dict[str, Any] | None = None,
+) -> list[Any] | None:
+    """Return bounded unrolled items for small static `range(...)` or tuple/list literals."""
+    if isinstance(iter_node, (ast.Tuple, ast.List)):
+        if len(iter_node.elts) > _MAX_AST_LOOP_UNROLL:
+            return None
+        items: list[Any] = []
+        for elt in iter_node.elts:
+            val = _resolve_ast_scalar(elt, env, aliases=aliases, scalars=scalars)
+            if val is None:
+                return None
+            items.append(val)
+        return items
+    if isinstance(iter_node, ast.Call):
+        if _ast_call_name(iter_node.func, aliases) == "range" and not iter_node.keywords:
+            if not (1 <= len(iter_node.args) <= 3):
+                return None
+            r_args: list[int] = []
+            for arg in iter_node.args:
+                val = _resolve_ast_scalar(arg, env, aliases=aliases, scalars=scalars)
+                if not isinstance(val, int) or isinstance(val, bool):
+                    return None
+                r_args.append(val)
+            try:
+                r = range(*r_args)
+                if len(r) > _MAX_AST_LOOP_UNROLL:
+                    return None
+                return list(r)
+            except (ValueError, TypeError, OverflowError):
+                return None
+    return None
+
+
+def _collect_mutated_names(node: ast.AST) -> set[str]:
+    """Collect variable names assigned, bound, or deleted within an AST subtree."""
+    names: set[str] = set()
+
+    def _add_target(tgt: ast.AST | None) -> None:
+        if tgt is None:
+            return
+        if isinstance(tgt, ast.Name):
+            names.add(tgt.id)
+        elif isinstance(tgt, (ast.Tuple, ast.List)):
+            for elt in tgt.elts:
+                _add_target(elt)
+
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Assign):
+            for t in sub.targets:
+                _add_target(t)
+        elif isinstance(sub, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+            _add_target(sub.target)
+        elif isinstance(sub, ast.Delete):
+            for t in sub.targets:
+                _add_target(t)
+        elif isinstance(sub, (ast.For, ast.AsyncFor)):
+            _add_target(sub.target)
+        elif isinstance(sub, (ast.With, ast.AsyncWith)):
+            for item in sub.items:
+                _add_target(item.optional_vars)
+        elif isinstance(sub, ast.ExceptHandler) and isinstance(sub.name, str):
+            names.add(sub.name)
+    return names
+
+
 def _resolve_ast_path_expr(
     node: ast.AST,
     env: dict[str, str],
     *,
     aliases: dict[str, str] | None = None,
+    scalars: dict[str, Any] | None = None,
     depth: int = 0,
 ) -> str | None:
     """Statically resolve AST path expressions (constants, vars, f-strings, Path /, os.path.join, +)."""
@@ -665,8 +935,10 @@ def _resolve_ast_path_expr(
             if isinstance(part, ast.Constant) and isinstance(part.value, str):
                 parts.append(part.value)
             elif isinstance(part, ast.FormattedValue):
-                resolved = _resolve_ast_path_expr(part.value, env, aliases=aliases, depth=depth + 1)
-                parts.append(resolved if (resolved is not None and "\n" not in resolved and "\r" not in resolved) else "*")
+                formatted = _resolve_formatted_value(
+                    part, env, aliases=aliases, scalars=scalars, depth=depth + 1
+                )
+                parts.append(formatted if formatted is not None else "*")
             else:
                 parts.append("*")
         joined = "".join(parts)
@@ -682,14 +954,14 @@ def _resolve_ast_path_expr(
         return joined
     if isinstance(node, ast.BinOp):
         if isinstance(node.op, ast.Div):
-            left = _resolve_ast_path_expr(node.left, env, aliases=aliases, depth=depth + 1)
-            right = _resolve_ast_path_expr(node.right, env, aliases=aliases, depth=depth + 1)
+            left = _resolve_ast_path_expr(node.left, env, aliases=aliases, scalars=scalars, depth=depth + 1)
+            right = _resolve_ast_path_expr(node.right, env, aliases=aliases, scalars=scalars, depth=depth + 1)
             if left and right:
                 return _join_path_parts([left, right])
             return None
         if isinstance(node.op, ast.Add):
-            left = _resolve_ast_path_expr(node.left, env, aliases=aliases, depth=depth + 1)
-            right = _resolve_ast_path_expr(node.right, env, aliases=aliases, depth=depth + 1)
+            left = _resolve_ast_path_expr(node.left, env, aliases=aliases, scalars=scalars, depth=depth + 1)
+            right = _resolve_ast_path_expr(node.right, env, aliases=aliases, scalars=scalars, depth=depth + 1)
             if left is not None and right is not None:
                 return left + right
             return None
@@ -700,7 +972,7 @@ def _resolve_ast_path_expr(
                 return None
             seg_vals: list[str] = []
             for arg in node.args:
-                val = _resolve_ast_path_expr(arg, env, aliases=aliases, depth=depth + 1)
+                val = _resolve_ast_path_expr(arg, env, aliases=aliases, scalars=scalars, depth=depth + 1)
                 if val is None:
                     return None
                 seg_vals.append(val)
@@ -751,7 +1023,40 @@ def _extract_python_inline_candidates(
 
     out: list[tuple[str, bool, bool]] = []
     env: dict[str, str] = {}
+    scalars: dict[str, Any] = {}
     aliases: dict[str, str] = {}
+
+    def _res_path(n: ast.AST) -> str | None:
+        return _resolve_ast_path_expr(n, env, aliases=aliases, scalars=scalars)
+
+    def _res_scalar(n: ast.AST) -> str | int | float | bool | None:
+        return _resolve_ast_scalar(n, env, aliases=aliases, scalars=scalars)
+
+    def _purge_name(name: str) -> None:
+        env.pop(name, None)
+        scalars.pop(name, None)
+
+    def _purge_target(tgt: ast.AST | None) -> None:
+        if tgt is None:
+            return
+        if isinstance(tgt, ast.Name):
+            _purge_name(tgt.id)
+        elif isinstance(tgt, (ast.Tuple, ast.List)):
+            for elt in tgt.elts:
+                _purge_target(elt)
+
+    def _bind_target(tgt: ast.AST, sval: Any, pval: str | None) -> None:
+        if isinstance(tgt, ast.Name):
+            if pval is not None:
+                env[tgt.id] = pval
+            else:
+                env.pop(tgt.id, None)
+            if sval is not None:
+                scalars[tgt.id] = sval
+            else:
+                scalars.pop(tgt.id, None)
+        else:
+            _purge_target(tgt)
 
     def _emit_path(val: str | None, *, explicit_path: bool, is_dir: bool = False) -> None:
         if not val or "\n" in val or "\r" in val:
@@ -788,13 +1093,13 @@ def _extract_python_inline_candidates(
             return
 
         if isinstance(node, ast.JoinedStr):
-            resolved = _resolve_ast_path_expr(node, env, aliases=aliases)
+            resolved = _res_path(node)
             if resolved is not None:
                 _emit_path(resolved, explicit_path=False)
             return
 
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):
-            resolved = _resolve_ast_path_expr(node, env, aliases=aliases)
+            resolved = _res_path(node)
             if resolved is not None:
                 suf = Path(resolved.replace("\\", "/")).suffix.lower()
                 if "/" in resolved or "\\" in resolved or (suf in _PROTECTED_CMD_SUFFIXES and resolved != suf):
@@ -814,7 +1119,7 @@ def _extract_python_inline_candidates(
                         argv_items: list[str] = []
                         ok_all = True
                         for elt in cmd_node.elts:
-                            r = _resolve_ast_path_expr(elt, env, aliases=aliases)
+                            r = _res_path(elt)
                             if r is None:
                                 ok_all = False
                                 break
@@ -824,26 +1129,26 @@ def _extract_python_inline_candidates(
                                 _extract_structured_argv_candidates_ex(argv_items, root=root, depth=depth + 1)
                             )
                     else:
-                        cmd_str = _resolve_ast_path_expr(cmd_node, env, aliases=aliases)
+                        cmd_str = _res_path(cmd_node)
                         if cmd_str:
                             out.extend(_extract_command_candidates_ex(cmd_str, depth=depth + 1, root=root))
                 cwd_node = _kwarg_node(node, ("cwd",))
                 if cwd_node is not None:
-                    cwd_val = _resolve_ast_path_expr(cwd_node, env, aliases=aliases)
+                    cwd_val = _res_path(cwd_node)
                     if cwd_val and cwd_val not in {".", "..", "/"}:
                         _emit_path(cwd_val, explicit_path=True, is_dir=True)
             elif call_name in _DIR_ARG0_CALL_NAMES:
                 p_node = node.args[0] if node.args else _kwarg_node(node, ("path", "top", "name"))
                 if p_node is not None:
-                    _emit_path(_resolve_ast_path_expr(p_node, env, aliases=aliases), explicit_path=True, is_dir=True)
+                    _emit_path(_res_path(p_node), explicit_path=True, is_dir=True)
             elif call_name in _DIR_TWO_ARG_CALL_NAMES:
                 src_n = node.args[0] if len(node.args) >= 1 else _kwarg_node(node, ("src",))
                 dst_n = node.args[1] if len(node.args) >= 2 else _kwarg_node(node, ("dst",))
                 for n_dir in (src_n, dst_n):
                     if n_dir is not None:
-                        _emit_path(_resolve_ast_path_expr(n_dir, env, aliases=aliases), explicit_path=True, is_dir=True)
+                        _emit_path(_res_path(n_dir), explicit_path=True, is_dir=True)
             elif call_name in _PATH_CTOR_NAMES or call_name in _PATH_JOIN_NAMES:
-                resolved = _resolve_ast_path_expr(node, env, aliases=aliases)
+                resolved = _res_path(node)
                 if resolved is not None:
                     _emit_path(resolved, explicit_path=(call_name in _PATH_CTOR_NAMES))
                     return
@@ -857,34 +1162,34 @@ def _extract_python_inline_candidates(
                     ("file", "path", "fname", "filepath", "filepath_or_buffer", "path_or_buf", "filename", "database", "pathname"),
                 )
                 if p_node is not None:
-                    _emit_path(_resolve_ast_path_expr(p_node, env, aliases=aliases), explicit_path=True)
+                    _emit_path(_res_path(p_node), explicit_path=True)
             elif call_name in _ARG1_IO_CALL_NAMES:
                 p_node = node.args[1] if len(node.args) >= 2 else _kwarg_node(
                     node, ("f", "file", "filename", "fp", "stream")
                 )
                 if p_node is not None:
-                    _emit_path(_resolve_ast_path_expr(p_node, env, aliases=aliases), explicit_path=True)
+                    _emit_path(_res_path(p_node), explicit_path=True)
             elif call_name in _BOTH_ARG_FILE_CALL_NAMES:
                 src_n = node.args[0] if len(node.args) >= 1 else _kwarg_node(node, ("src",))
                 dst_n = node.args[1] if len(node.args) >= 2 else _kwarg_node(node, ("dst",))
                 for n_file in (src_n, dst_n):
                     if n_file is not None:
-                        _emit_path(_resolve_ast_path_expr(n_file, env, aliases=aliases), explicit_path=True)
+                        _emit_path(_res_path(n_file), explicit_path=True)
             elif isinstance(node.func, ast.Attribute):
                 attr = node.func.attr
                 if attr in {"mkdir", "makedirs", "rmdir"}:
-                    _emit_path(_resolve_ast_path_expr(node.func.value, env, aliases=aliases), explicit_path=True, is_dir=True)
+                    _emit_path(_res_path(node.func.value), explicit_path=True, is_dir=True)
                 elif attr in _PATH_RECEIVER_ATTRS:
-                    _emit_path(_resolve_ast_path_expr(node.func.value, env, aliases=aliases), explicit_path=True)
+                    _emit_path(_res_path(node.func.value), explicit_path=True)
                 elif attr in _PATH_RECEIVER_TARGET_ATTRS:
-                    _emit_path(_resolve_ast_path_expr(node.func.value, env, aliases=aliases), explicit_path=True)
+                    _emit_path(_res_path(node.func.value), explicit_path=True)
                     tgt_n = node.args[0] if node.args else _kwarg_node(node, ("target",))
                     if tgt_n is not None:
-                        _emit_path(_resolve_ast_path_expr(tgt_n, env, aliases=aliases), explicit_path=True)
+                        _emit_path(_res_path(tgt_n), explicit_path=True)
                 elif attr in {"glob", "rglob"}:
-                    base = _resolve_ast_path_expr(node.func.value, env, aliases=aliases)
+                    base = _res_path(node.func.value)
                     pat_n = node.args[0] if node.args else _kwarg_node(node, ("pattern", "pathname"))
-                    pat = _resolve_ast_path_expr(pat_n, env, aliases=aliases) if pat_n is not None else None
+                    pat = _res_path(pat_n) if pat_n is not None else None
                     if pat:
                         pat_clean = pat.lstrip("/\\")
                         base_clean = base.rstrip("/\\") if base else ""
@@ -898,7 +1203,7 @@ def _extract_python_inline_candidates(
                         node, ("fname", "path", "path_or_buf", "filepath_or_buffer", "file", "filename", "fp")
                     )
                     if p_node is not None:
-                        _emit_path(_resolve_ast_path_expr(p_node, env, aliases=aliases), explicit_path=True)
+                        _emit_path(_res_path(p_node), explicit_path=True)
 
             if isinstance(node.func, ast.Attribute):
                 _visit_expr(node.func.value)
@@ -909,6 +1214,11 @@ def _extract_python_inline_candidates(
             for kw in node.keywords:
                 if kw.arg in _PATH_KWARG_NAMES or not isinstance(kw.value, ast.Constant):
                     _visit_expr(kw.value)
+            return
+
+        if isinstance(node, ast.NamedExpr):
+            _visit_expr(node.value)
+            _purge_target(node.target)
             return
 
         for child in ast.iter_child_nodes(node):
@@ -928,58 +1238,141 @@ def _extract_python_inline_candidates(
             return
         if isinstance(stmt, ast.Assign):
             _visit_expr(stmt.value)
-            val = _resolve_ast_path_expr(stmt.value, env, aliases=aliases)
-            if val is not None:
-                for tgt in stmt.targets:
-                    if isinstance(tgt, ast.Name):
-                        env[tgt.id] = val
+            sval = _res_scalar(stmt.value)
+            pval = sval if isinstance(sval, str) else _res_path(stmt.value)
+            for tgt in stmt.targets:
+                _bind_target(tgt, sval, pval)
             return
         if isinstance(stmt, ast.AnnAssign):
             if stmt.value is not None:
                 _visit_expr(stmt.value)
-                if isinstance(stmt.target, ast.Name):
-                    val = _resolve_ast_path_expr(stmt.value, env, aliases=aliases)
-                    if val is not None:
-                        env[stmt.target.id] = val
+                sval = _res_scalar(stmt.value)
+                pval = sval if isinstance(sval, str) else _res_path(stmt.value)
+                _bind_target(stmt.target, sval, pval)
+            else:
+                _purge_target(stmt.target)
             return
         if isinstance(stmt, ast.AugAssign):
             _visit_expr(stmt.value)
-            if isinstance(stmt.target, ast.Name) and stmt.target.id in env:
-                rhs = _resolve_ast_path_expr(stmt.value, env, aliases=aliases)
-                if rhs is not None:
-                    if isinstance(stmt.op, ast.Add):
-                        env[stmt.target.id] = env[stmt.target.id] + rhs
-                    elif isinstance(stmt.op, ast.Div):
-                        joined = _join_path_parts([env[stmt.target.id], rhs])
+            if isinstance(stmt.target, ast.Name):
+                name = stmt.target.id
+                rhs_s = _res_scalar(stmt.value)
+                cur_s = scalars.get(name)
+                if (
+                    isinstance(cur_s, (int, float))
+                    and not isinstance(cur_s, bool)
+                    and isinstance(rhs_s, (int, float))
+                    and not isinstance(rhs_s, bool)
+                ):
+                    new_s = _eval_numeric_binop(stmt.op, cur_s, rhs_s)
+                    if new_s is not None:
+                        scalars[name] = new_s
+                        env.pop(name, None)
+                    else:
+                        _purge_name(name)
+                elif name in env:
+                    rhs = _res_path(stmt.value)
+                    if rhs is not None and isinstance(stmt.op, ast.Add):
+                        joined = env[name] + rhs
+                        env[name] = joined
+                        scalars[name] = joined
+                    elif rhs is not None and isinstance(stmt.op, ast.Div):
+                        joined = _join_path_parts([env[name], rhs])
                         if joined is not None:
-                            env[stmt.target.id] = joined
+                            env[name] = joined
+                            scalars[name] = joined
+                        else:
+                            _purge_name(name)
+                    else:
+                        _purge_name(name)
+                else:
+                    _purge_name(name)
+            return
+        if isinstance(stmt, ast.Delete):
+            for tgt in stmt.targets:
+                _purge_target(tgt)
             return
         if isinstance(stmt, (ast.With, ast.AsyncWith)):
             for item in stmt.items:
                 _visit_expr(item.context_expr)
+                _purge_target(item.optional_vars)
             for s in stmt.body:
                 _visit_stmt(s)
             return
         if isinstance(stmt, ast.If):
             _visit_expr(stmt.test)
+            pre_env = dict(env)
+            pre_scalars = dict(scalars)
             for s in stmt.body:
                 _visit_stmt(s)
+            body_env = dict(env)
+            body_scalars = dict(scalars)
+            env.clear()
+            env.update(pre_env)
+            scalars.clear()
+            scalars.update(pre_scalars)
             for s in stmt.orelse:
                 _visit_stmt(s)
+            else_env = dict(env)
+            else_scalars = dict(scalars)
+            all_names = set(pre_scalars) | set(body_scalars) | set(else_scalars) | set(pre_env) | set(body_env) | set(else_env)
+            for k in all_names:
+                in_b = k in body_scalars or k in body_env
+                in_e = k in else_scalars or k in else_env
+                if (
+                    in_b
+                    and in_e
+                    and type(body_scalars.get(k)) is type(else_scalars.get(k))
+                    and body_scalars.get(k) == else_scalars.get(k)
+                    and body_env.get(k) == else_env.get(k)
+                ):
+                    if k in body_env:
+                        env[k] = body_env[k]
+                    else:
+                        env.pop(k, None)
+                    if k in body_scalars:
+                        scalars[k] = body_scalars[k]
+                    else:
+                        scalars.pop(k, None)
+                else:
+                    _purge_name(k)
             return
-        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+        if isinstance(stmt, ast.For):
             _visit_expr(stmt.iter)
+            unrolled = (
+                _resolve_static_for_iter(stmt.iter, env, aliases=aliases, scalars=scalars)
+                if isinstance(stmt.target, ast.Name)
+                else None
+            )
+            if unrolled is not None and isinstance(stmt.target, ast.Name):
+                for item in unrolled:
+                    _bind_target(stmt.target, item, item if isinstance(item, str) else None)
+                    for s in stmt.body:
+                        _visit_stmt(s)
+                for s in stmt.orelse:
+                    _visit_stmt(s)
+                return
+            mutated = _collect_mutated_names(stmt)
+            for name in mutated:
+                _purge_name(name)
             for s in stmt.body:
                 _visit_stmt(s)
             for s in stmt.orelse:
                 _visit_stmt(s)
+            for name in mutated:
+                _purge_name(name)
             return
-        if isinstance(stmt, ast.While):
-            _visit_expr(stmt.test)
+        if isinstance(stmt, (ast.AsyncFor, ast.While)):
+            _visit_expr(stmt.iter if isinstance(stmt, ast.AsyncFor) else stmt.test)
+            mutated = _collect_mutated_names(stmt)
+            for name in mutated:
+                _purge_name(name)
             for s in stmt.body:
                 _visit_stmt(s)
             for s in stmt.orelse:
                 _visit_stmt(s)
+            for name in mutated:
+                _purge_name(name)
             return
         if isinstance(stmt, ast.Try) or (hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar)):
             for s in stmt.body:
@@ -1128,19 +1521,23 @@ def _extract_structured_argv_candidates_ex(
     cands: list[tuple[str, bool, bool]] = []
     tracker = _SubcmdTracker()
     after_double_dash = False
-    for raw_item in seq:
-        item = raw_item.strip()
-        if not item:
-            continue
+    items = [raw_item.strip() for raw_item in seq if raw_item.strip()]
+    for idx, item in enumerate(items):
         if item == "--" and not after_double_dash:
-            after_double_dash = True
-            tracker.mode = "user_args"
-            tracker.expect_subcmd = False
-            tracker.subcmd_kind = ""
+            after_double_dash = tracker.handle_double_dash()
             continue
+        tail_tokens: list[tuple[str, bool]] | None = None
+        if not after_double_dash and tracker.mode in {"cmd_shell", "ps_shell"}:
+            tail_tokens = []
+            for k in range(idx + 1, len(items)):
+                if items[k] in {"&&", "||", "|", ";"}:
+                    break
+                tail_tokens.append((items[k], True))
         allow_subcmd_flags = False if after_double_dash else tracker.allows_subcmd_flags()
         is_subcmd, subcmd_kind, attached_payload = (
-            (False, "", None) if after_double_dash else tracker.step_ex(item)
+            (False, "", None)
+            if after_double_dash
+            else tracker.step_ex(item, tail_tokens=tail_tokens)
         )
         skip_attached_short = False if after_double_dash else tracker.expect_subcmd
         cands.extend(
@@ -1201,20 +1598,24 @@ def _extract_command_candidates_ex(
             win_after_dd = False
             continue
         if wtok == "--" and not wquoted and not win_after_dd:
-            win_after_dd = True
-            win_tracker.mode = "user_args"
-            win_tracker.expect_subcmd = False
-            win_tracker.subcmd_kind = ""
+            win_after_dd = win_tracker.handle_double_dash()
             continue
         m_py_sq = _PYTHON_C_OPT_RE.match(wtok) if win_tracker.mode == "python" else None
-        if multi_single_quotes and not win_after_dd and (
-            (win_tracker.expect_subcmd and wtok.startswith("'"))
-            or (m_py_sq is not None and m_py_sq.group(1).startswith("'"))
-            or (win_tracker.mode == "rscript" and (wtok.startswith("-e'") or wtok.startswith("--expr='")))
-        ):
-            if len(wtok) > 1 and wtok.endswith("'") and not (
-                wtok.startswith("'") and len(wtok) == 1
-            ) and not wtok.endswith("='"):
+        m_sh_sq = _POSIX_ATTACHED_C_SQ_RE.match(wtok) if win_tracker.mode == "posix_shell" else None
+        sq_part: str | None = None
+        if multi_single_quotes and not win_after_dd:
+            if win_tracker.expect_subcmd and wtok.startswith("'"):
+                sq_part = wtok
+            elif m_py_sq is not None and m_py_sq.group(1).startswith("'"):
+                sq_part = m_py_sq.group(1)
+            elif m_sh_sq is not None:
+                sq_part = m_sh_sq.group(1)
+            elif win_tracker.mode == "rscript" and wtok.startswith("-e'"):
+                sq_part = wtok[2:]
+            elif win_tracker.mode == "rscript" and wtok.startswith("--expr='"):
+                sq_part = wtok[7:]
+        if sq_part is not None:
+            if len(sq_part) > 1 and sq_part.endswith("'"):
                 win_tracker.step_ex(wtok)
                 continue
             close_j = next(
@@ -1251,7 +1652,7 @@ def _extract_command_candidates_ex(
                     has_flag_inside = any(
                         ("=" in t and _ASSIGN_LHS_RE.match(t.split("=", 1)[0]))
                         or bool(re.match(r"^--[A-Za-z]", t))
-                        or bool(_SHORT_FLAG_PREFIX_RE.match(t))
+                        or bool(_SHORT_FLAGS_ONLY_RE.match(t))
                         or bool(_WIN_SLASH_FLAG_RE.match(t))
                         for t in span_toks[1:]
                     )
@@ -1328,9 +1729,19 @@ def _extract_command_candidates_ex(
                         win_skip_until = j - 1
                         continue
 
+        win_tail: list[tuple[str, bool]] | None = None
+        if not win_after_dd and win_tracker.mode in {"cmd_shell", "ps_shell"}:
+            win_tail = []
+            for k in range(idx + 1, len(win_tokens)):
+                nt, nq = win_tokens[k]
+                if not nq and nt in {"&&", "||", "|", ";", "&"}:
+                    break
+                win_tail.append((nt, nq))
         allow_subcmd_flags = False if win_after_dd else win_tracker.allows_subcmd_flags()
         is_subcmd, subcmd_kind, attached_payload = (
-            (False, "", None) if win_after_dd else win_tracker.step_ex(wtok)
+            (False, "", None)
+            if win_after_dd
+            else win_tracker.step_ex(wtok, tail_tokens=win_tail)
         )
         skip_attached_short = False if win_after_dd else win_tracker.expect_subcmd
         wcands = _extract_single_argv_token(
@@ -1360,19 +1771,26 @@ def _extract_command_candidates_ex(
     # Pass 2: POSIX / hybrid shell tokens
     pos_tracker = _SubcmdTracker()
     pos_after_dd = False
-    for ptok, pquoted, cmd_reset in posix_tokens:
+    for pidx, (ptok, pquoted, cmd_reset) in enumerate(posix_tokens):
         if cmd_reset:
             pos_tracker.reset()
             pos_after_dd = False
         if ptok == "--" and not pquoted and not pos_after_dd:
-            pos_after_dd = True
-            pos_tracker.mode = "user_args"
-            pos_tracker.expect_subcmd = False
-            pos_tracker.subcmd_kind = ""
+            pos_after_dd = pos_tracker.handle_double_dash()
             continue
+        pos_tail: list[tuple[str, bool]] | None = None
+        if not pos_after_dd and pos_tracker.mode in {"cmd_shell", "ps_shell"}:
+            pos_tail = []
+            for k in range(pidx + 1, len(posix_tokens)):
+                nt, nq, ncr = posix_tokens[k]
+                if ncr:
+                    break
+                pos_tail.append((nt, nq))
         allow_subcmd_flags = False if pos_after_dd else pos_tracker.allows_subcmd_flags()
         is_subcmd, subcmd_kind, attached_payload = (
-            (False, "", None) if pos_after_dd else pos_tracker.step_ex(ptok)
+            (False, "", None)
+            if pos_after_dd
+            else pos_tracker.step_ex(ptok, tail_tokens=pos_tail)
         )
         skip_attached_short = False if pos_after_dd else pos_tracker.expect_subcmd
         pcands = _extract_single_argv_token(
