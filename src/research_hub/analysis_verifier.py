@@ -76,13 +76,22 @@ _PROTECTED_RESEARCH_METADATA = frozenset({
     "project.json",
 })
 _COMMAND_INTERPRETERS = frozenset({"python", "python3", "py", "bash", "sh", "uv", "rscript"})
-_SUBCOMMAND_WRAPPERS = _COMMAND_INTERPRETERS | frozenset({
-    "env", "srun", "torchrun", "accelerate", "mpirun", "mpiexec", "cmd", "powershell", "pwsh"
+_POSIX_SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
+_CMD_SHELLS = frozenset({"cmd", "cmd.exe"})
+_PS_SHELLS = frozenset({"powershell", "powershell.exe", "pwsh", "pwsh.exe"})
+_PYTHON_BINS = frozenset({"python", "python3", "py", "python.exe", "python3.exe", "py.exe"})
+_RSCRIPT_BINS = frozenset({"rscript", "rscript.exe"})
+_TRANSPARENT_WRAPPERS = frozenset({
+    "env", "timeout", "srun", "torchrun", "accelerate", "mpirun", "mpiexec",
+    "nohup", "nice", "stdbuf", "uv", "conda", "poetry", "pdm", "pixi",
 })
 _SHELL_DELIMS = frozenset({"|", "&", ";", "(", ")", "<", ">"})
+_CMD_RESET_DELIMS = frozenset({"|", "&", ";", "(", ")"})
 _WIN_LEGAL_SHELL_CHARS = frozenset({"&", ";", "(", ")"})
-_SUBCMD_FLAGS = frozenset({"-c", "-lc", "-ec", "-xc", "/c", "--command", "--cmd"})
+_LONG_SUBCMD_FLAGS = frozenset({"--command", "--cmd"})
+_POSIX_SHELL_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 _ASSIGN_LHS_RE = re.compile(r"^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*|\+[A-Za-z0-9_.-]+|[A-Z_][A-Z0-9_]*)$")
+_ENV_VAR_LHS_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 _WIN_SLASH_FLAG_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_.-]*:(.+)$")
 _WHOLE_FLAG_ASSIGN_RE = re.compile(r"^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*|\+[A-Za-z0-9_.-]+)=(.+)$")
 _SHORT_ATTACHED_FLAG_RE = re.compile(r"^-[A-Za-z](.+)$")
@@ -103,24 +112,181 @@ def _strip_matching_quotes(s: str) -> str:
     return t
 
 
-def _is_interpreter_token(tok: str) -> bool:
-    """Return True when a token names an interpreter/wrapper without matching relative path dirs."""
+def _classify_executable_token(tok: str) -> str | None:
+    """Classify an executable token into interpreter/shell/wrapper role without matching relative script dirs."""
     t = tok.strip().strip("\"'")
     if not t:
-        return False
-    low = t.lower()
-    if low in _SUBCOMMAND_WRAPPERS:
-        return True
+        return None
     norm = t.replace("\\", "/")
-    base = Path(norm).name.lower()
-    if base in {f"{w}.exe" for w in _SUBCOMMAND_WRAPPERS}:
-        return True
-    if (
+    path_obj = Path(norm)
+    suf = path_obj.suffix.lower()
+    if suf in (_SCRIPT_LAUNCH_SUFFIXES - {".exe"}):
+        return None
+    if "/" in norm and not (
         norm.startswith(("/", "./", "../"))
         or re.match(r"^[A-Za-z]:/", norm)
-    ) and Path(norm).stem.lower() in _SUBCOMMAND_WRAPPERS:
-        return True
-    return False
+        or norm.lower().endswith(".exe")
+        or any(seg.lower() in {"bin", "scripts", ".venv", "venv", "conda"} for seg in path_obj.parts[:-1])
+    ):
+        return None
+    base = path_obj.name.lower()
+    stem = path_obj.stem.lower()
+    if base in _POSIX_SHELLS or stem in _POSIX_SHELLS:
+        return "posix_shell"
+    if base in _CMD_SHELLS or stem == "cmd":
+        return "cmd_shell"
+    if base in _PS_SHELLS or stem in {"powershell", "pwsh"}:
+        return "ps_shell"
+    if base in _PYTHON_BINS or stem in {"python", "python3", "py"}:
+        return "python"
+    if base in _RSCRIPT_BINS or stem == "rscript":
+        return "rscript"
+    if base in _TRANSPARENT_WRAPPERS or stem in _TRANSPARENT_WRAPPERS:
+        return "wrapper"
+    return None
+
+
+def _is_interpreter_token(tok: str) -> bool:
+    """Return True when a token names an interpreter/wrapper without matching relative path dirs."""
+    return _classify_executable_token(tok) is not None
+
+
+class _SubcmdTracker:
+    """Track command position to distinguish shell/interpreter -c from user-script flags."""
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.mode = "init"
+        self.wrapper_bin = ""
+        self.expect_subcmd = False
+        self.consume_next = ""
+
+    def step(self, tok: str) -> bool:
+        """Advance state for `tok` and return True iff `tok` itself is a subcommand payload."""
+        t = tok.strip()
+        low = t.lower()
+        if self.expect_subcmd:
+            self.expect_subcmd = False
+            self.mode = "user_args"
+            return True
+        if self.consume_next:
+            kind = self.consume_next
+            self.consume_next = ""
+            if kind == "end_pre_script":
+                self.mode = "user_args"
+            return False
+
+        if self.mode == "init":
+            if "=" in t and _ENV_VAR_LHS_RE.match(t.split("=", 1)[0]):
+                return False
+            cls = _classify_executable_token(t)
+            if cls == "wrapper":
+                self.mode = "wrapper"
+                self.wrapper_bin = Path(t.strip().strip("\"'").replace("\\", "/")).stem.lower()
+                return False
+            if cls is not None:
+                self.mode = cls
+                return False
+            if t.startswith("-"):
+                if low in _LONG_SUBCMD_FLAGS:
+                    self.expect_subcmd = True
+                return False
+            self.mode = "user_args"
+            return False
+
+        if self.mode == "wrapper":
+            if "=" in t and _ENV_VAR_LHS_RE.match(t.split("=", 1)[0]):
+                return False
+            if t in {"run", "exec"}:
+                return False
+            if t.startswith("-"):
+                wrapper_arg_flags = {
+                    "--project", "--directory", "-c", "--unset", "-p", "-n",
+                    "--with", "-w", "--from", "--python", "-k", "--kill-after", "-s", "--signal",
+                }
+                if self.wrapper_bin == "env":
+                    wrapper_arg_flags.add("-u")
+                if low in wrapper_arg_flags:
+                    self.consume_next = "stay"
+                elif low in _LONG_SUBCMD_FLAGS:
+                    self.expect_subcmd = True
+                return False
+            cls = _classify_executable_token(t)
+            if cls == "wrapper":
+                self.wrapper_bin = Path(t.strip().strip("\"'").replace("\\", "/")).stem.lower()
+                return False
+            if cls is not None:
+                self.mode = cls
+                return False
+            norm = t.strip("\"'").replace("\\", "/")
+            if Path(norm).suffix.lower() in _SCRIPT_LAUNCH_SUFFIXES or "/" in norm:
+                self.mode = "user_args"
+            return False
+
+        if self.mode == "posix_shell":
+            if bool(_POSIX_SHELL_C_FLAG_RE.match(t)) or low in _LONG_SUBCMD_FLAGS:
+                self.expect_subcmd = True
+                return False
+            if t in {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}:
+                self.consume_next = "stay"
+                return False
+            if t.startswith("-") or t.startswith("+"):
+                return False
+            self.mode = "user_args"
+            return False
+
+        if self.mode == "cmd_shell":
+            if low in {"/c", "/k"}:
+                self.expect_subcmd = True
+                return False
+            if t.startswith("/"):
+                return False
+            self.mode = "user_args"
+            return False
+
+        if self.mode == "ps_shell":
+            if low in {"-c", "-command", "--command"}:
+                self.expect_subcmd = True
+                return False
+            if low in {"-f", "-file"}:
+                self.consume_next = "end_pre_script"
+                return False
+            if low in {"-executionpolicy", "-ep", "-windowstyle", "-inputformat", "-outputformat"}:
+                self.consume_next = "stay"
+                return False
+            if t.startswith("-"):
+                return False
+            self.mode = "user_args"
+            return False
+
+        if self.mode == "python":
+            if t == "-c":
+                self.expect_subcmd = True
+                return False
+            if t == "-m":
+                self.consume_next = "end_pre_script"
+                return False
+            if t in {"-W", "-X", "--check-hash-based-pycs"}:
+                self.consume_next = "stay"
+                return False
+            if t.startswith("-"):
+                return False
+            self.mode = "user_args"
+            return False
+
+        if self.mode == "rscript":
+            if t == "-e":
+                self.expect_subcmd = True
+                return False
+            if t.startswith("-"):
+                return False
+            self.mode = "user_args"
+            return False
+
+        # user_args: script flags belong to the user script, not shell subcommands
+        return False
 
 
 def _tokenize_windows_argv(raw: str) -> list[tuple[str, bool]]:
@@ -169,12 +335,13 @@ def _tokenize_windows_argv(raw: str) -> list[tuple[str, bool]]:
     return tokens
 
 
-def _tokenize_posix_shell(raw: str) -> list[tuple[str, bool]]:
-    """Tokenize POSIX shell strings with balanced quotes, backslash-escaped spaces, and shell delimiters."""
+def _tokenize_posix_shell(raw: str) -> list[tuple[str, bool, bool]]:
+    """Tokenize POSIX shell strings with balanced quotes, backslash-escaped spaces, and command-reset markers."""
     text = raw.strip()
     n = len(text)
     i = 0
-    tokens: list[tuple[str, bool]] = []
+    tokens: list[tuple[str, bool, bool]] = []
+    cmd_reset = True
     while i < n:
         while i < n and text[i].isspace():
             i += 1
@@ -182,6 +349,8 @@ def _tokenize_posix_shell(raw: str) -> list[tuple[str, bool]]:
             break
         if text[i] in _SHELL_DELIMS:
             delim = text[i]
+            if delim in _CMD_RESET_DELIMS:
+                cmd_reset = True
             i += 1
             if i < n and text[i] == delim and delim in {"|", "&", ">", "<"}:
                 i += 1
@@ -250,11 +419,12 @@ def _tokenize_posix_shell(raw: str) -> list[tuple[str, bool]]:
                     i += 1
         tok = "".join(buf)
         if tok or had_quotes:
-            tokens.append((tok, had_quotes))
+            tokens.append((tok, had_quotes, cmd_reset))
+            cmd_reset = False
     return tokens
 
 
-def _looks_like_subcommand(val: str, prev_token: str = "", root: Path | None = None) -> bool:
+def _looks_like_subcommand(val: str, root: Path | None = None) -> bool:
     """Return True when a spaced string represents a nested shell command rather than a file path."""
     if not any(ch.isspace() for ch in val):
         return False
@@ -264,8 +434,6 @@ def _looks_like_subcommand(val: str, prev_token: str = "", root: Path | None = N
                 return False
         except OSError:
             pass
-    if prev_token.lower() in _SUBCMD_FLAGS:
-        return True
     first = val.strip().split(None, 1)[0]
     if _is_interpreter_token(first):
         return True
@@ -296,11 +464,31 @@ def _looks_like_shell_command_line(s: str, root: Path | None = None) -> bool:
     return Path(first).suffix.lower() in _SCRIPT_LAUNCH_SUFFIXES
 
 
+def _token_resolves_existing(tok: str, root: Path | None) -> bool:
+    """Return True when `tok` (or its flag value) resolves to an existing path under `root`."""
+    if root is None:
+        return False
+    cand = tok.strip()
+    if "=" in cand:
+        lhs, rhs = cand.split("=", 1)
+        if _ASSIGN_LHS_RE.match(lhs):
+            cand = _strip_matching_quotes(rhs.strip())
+    elif _WIN_SLASH_FLAG_RE.match(cand):
+        m_win = _WIN_SLASH_FLAG_RE.match(cand)
+        cand = _strip_matching_quotes(m_win.group(1).strip()) if m_win else ""
+    if not cand:
+        return False
+    try:
+        return (root / cand.replace("\\", "/")).exists()
+    except OSError:
+        return False
+
+
 def _extract_single_argv_token(
     tok: str,
     *,
     had_quotes: bool = False,
-    prev_tok: str = "",
+    is_subcmd_arg: bool = False,
     depth: int = 0,
     root: Path | None = None,
     structured_item: bool = False,
@@ -310,8 +498,6 @@ def _extract_single_argv_token(
     t = tok.strip()
     if not t:
         return []
-    if not after_double_dash and depth < 1 and prev_tok.lower() in _SUBCMD_FLAGS:
-        return _extract_command_candidates(t, depth=depth + 1, root=root)
     t_unwrapped = (
         _strip_matching_quotes(t)
         if (structured_item and len(t) >= 2 and t[0] == t[-1] and t[0] in {'"', "'"})
@@ -323,6 +509,8 @@ def _extract_single_argv_token(
                 return [(t_unwrapped, False)]
         except OSError:
             pass
+    if not after_double_dash and depth < 2 and is_subcmd_arg:
+        return _extract_command_candidates(t_unwrapped, depth=depth + 1, root=root)
     if "=" in t_unwrapped:
         lhs, rhs = t_unwrapped.split("=", 1)
         if _ASSIGN_LHS_RE.match(lhs):
@@ -330,7 +518,10 @@ def _extract_single_argv_token(
             out: list[tuple[str, bool]] = []
             if rhs_clean:
                 out.append((rhs_clean, False))
-                if depth < 1 and (lhs.lower() in _SUBCMD_FLAGS or _looks_like_subcommand(rhs_clean, prev_tok, root=root)):
+                if depth < 2 and (
+                    (lhs.lower() in _LONG_SUBCMD_FLAGS and not _token_resolves_existing(rhs_clean, root))
+                    or _looks_like_subcommand(rhs_clean, root=root)
+                ):
                     out.extend(_extract_command_candidates(rhs_clean, depth=depth + 1, root=root))
             return out
     if t_unwrapped.startswith("-"):
@@ -357,8 +548,8 @@ def _extract_single_argv_token(
             return [(win_rhs, not (structured_item and has_sep))]
         return []
     out = [(t_unwrapped, False)]
-    if (had_quotes or structured_item) and depth < 1 and (
-        _looks_like_subcommand(t_unwrapped, prev_tok, root=root)
+    if (had_quotes or structured_item) and depth < 2 and (
+        _looks_like_subcommand(t_unwrapped, root=root)
         or (structured_item and _looks_like_shell_command_line(t_unwrapped, root=root))
     ):
         out.extend(_extract_command_candidates(t_unwrapped, depth=depth + 1, root=root))
@@ -368,7 +559,7 @@ def _extract_single_argv_token(
 def _extract_structured_argv_candidates(seq: list[str], root: Path | None = None) -> list[tuple[str, bool]]:
     """Extract candidates from a pre-tokenized `list[str]` argv array without resplitting elements."""
     cands: list[tuple[str, bool]] = []
-    prev_tok = ""
+    tracker = _SubcmdTracker()
     after_double_dash = False
     for raw_item in seq:
         item = raw_item.strip()
@@ -376,20 +567,21 @@ def _extract_structured_argv_candidates(seq: list[str], root: Path | None = None
             continue
         if item == "--" and not after_double_dash:
             after_double_dash = True
-            prev_tok = item
+            tracker.mode = "user_args"
+            tracker.expect_subcmd = False
             continue
+        is_subcmd = False if after_double_dash else tracker.step(item)
         cands.extend(
             _extract_single_argv_token(
                 item,
                 had_quotes=False,
-                prev_tok=prev_tok,
+                is_subcmd_arg=is_subcmd,
                 depth=0,
                 root=root,
                 structured_item=True,
                 after_double_dash=after_double_dash,
             )
         )
-        prev_tok = item
     merged: dict[str, bool] = {}
     for cand, existing_only in cands:
         cleaned = cand.strip()
@@ -425,36 +617,54 @@ def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = No
 
     # Pass 1: Windows CreateProcess / CommandLineToArgvW tokens (preserves literal &, ;, (, ), ')
     win_skip_until = -1
-    in_posix_single_span = False
-    prev_win = ""
+    win_tracker = _SubcmdTracker()
     win_after_dd = False
     for idx, (wtok, wquoted) in enumerate(win_tokens):
         if idx <= win_skip_until:
-            prev_win = wtok
             continue
-        if wtok == "--" and not wquoted and not win_after_dd and not in_posix_single_span:
+        if wtok in {"&&", "||", "|", ";", "&"} and not wquoted:
+            win_tracker.reset()
+            win_after_dd = False
+            continue
+        if wtok == "--" and not wquoted and not win_after_dd:
             win_after_dd = True
-            prev_win = wtok
+            win_tracker.mode = "user_args"
+            win_tracker.expect_subcmd = False
             continue
-        if multi_single_quotes and not wquoted:
-            if in_posix_single_span:
-                if wtok.endswith("'"):
-                    in_posix_single_span = False
-                prev_win = wtok
-                continue
-            opens_posix_span = (
-                (wtok.startswith("'") or "='" in wtok or ":'" in wtok)
-                and not (wtok.endswith("'") and len(wtok) > 1 and not wtok.endswith("='") and not wtok.endswith(":'"))
-                and any(not fq and ft.endswith("'") for ft, fq in win_tokens[idx + 1 :])
-            )
-            if opens_posix_span:
-                in_posix_single_span = True
-                prev_win = wtok
-                continue
-            if wtok.startswith("'") or wtok.endswith("'") or "='" in wtok or ":'" in wtok:
-                prev_win = wtok
-                continue
-        if not wquoted and wtok.endswith("\\") and idx + 1 < len(win_tokens):
+        if multi_single_quotes and not wquoted and not _token_resolves_existing(wtok, root):
+            if wtok.startswith("'") or "='" in wtok or ":'" in wtok:
+                if wtok.endswith("'") and len(wtok) > 1 and not wtok.endswith("='") and not wtok.endswith(":'"):
+                    win_tracker.step(wtok.strip("'"))
+                    continue
+                close_j = next(
+                    (
+                        j
+                        for j in range(idx + 1, len(win_tokens))
+                        if not win_tokens[j][1] and win_tokens[j][0].endswith("'")
+                    ),
+                    -1,
+                )
+                if close_j != -1:
+                    span_toks = [win_tokens[k][0] for k in range(idx, close_j + 1)]
+                    span_joined = " ".join(span_toks)
+                    q_pos = span_joined.find("'")
+                    inner = span_joined[q_pos + 1 : -1] if q_pos != -1 and span_joined.endswith("'") else ""
+                    inner_exists = _token_resolves_existing(inner, root) or (
+                        "=" in span_joined[: q_pos + 1]
+                        and _token_resolves_existing(span_joined.replace("'", ""), root)
+                    )
+                    has_flag_inside = any(
+                        ("=" in t and _ASSIGN_LHS_RE.match(t.split("=", 1)[0]))
+                        or bool(re.match(r"^--[A-Za-z]", t))
+                        or bool(_SHORT_FLAG_PREFIX_RE.match(t))
+                        or bool(_WIN_SLASH_FLAG_RE.match(t))
+                        for t in span_toks[1:]
+                    )
+                    if inner_exists or win_tracker.expect_subcmd or not has_flag_inside:
+                        win_tracker.step(span_joined.replace("'", "") if "=" in span_joined[: q_pos + 1] else (inner or wtok))
+                        win_skip_until = close_j
+                        continue
+        if not wquoted and wtok.endswith("\\") and idx + 1 < len(win_tokens) and root is not None:
             chain_parts = [wtok[:-1]]
             j = idx + 1
             while j + 1 < len(win_tokens) and not win_tokens[j][1] and win_tokens[j][0].endswith("\\"):
@@ -463,29 +673,31 @@ def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = No
             if not win_tokens[j][1]:
                 chain_parts.append(win_tokens[j][0])
                 merged_try = " ".join(chain_parts).replace("\\", "/")
-                is_posix_escape = "/" in wtok[:-1] and "\\" not in wtok[:-1]
-                if root is not None and not is_posix_escape:
-                    if "=" in merged_try:
-                        _l, _r = merged_try.split("=", 1)
-                        if _ASSIGN_LHS_RE.match(_l):
-                            merged_try = _r
-                    dir_try = wtok[:-1].replace("\\", "/")
-                    if "=" in dir_try:
-                        _l, _r = dir_try.split("=", 1)
-                        if _ASSIGN_LHS_RE.match(_l):
-                            dir_try = _r
-                    try:
-                        if (root / merged_try).exists() and not (root / dir_try).is_dir():
-                            is_posix_escape = True
-                    except OSError:
-                        pass
-                if is_posix_escape:
-                    win_skip_until = j
-                    prev_win = wtok
-                    continue
+                if "=" in merged_try:
+                    _l, _r = merged_try.split("=", 1)
+                    if _ASSIGN_LHS_RE.match(_l):
+                        merged_try = _r
+                dir_try = wtok[:-1].replace("\\", "/")
+                if "=" in dir_try:
+                    _l, _r = dir_try.split("=", 1)
+                    if _ASSIGN_LHS_RE.match(_l):
+                        dir_try = _r
+                try:
+                    if (root / merged_try).exists() and not (root / dir_try).is_dir():
+                        win_tracker.step(" ".join(chain_parts))
+                        win_skip_until = j
+                        continue
+                except OSError:
+                    pass
 
+        is_subcmd = False if win_after_dd else win_tracker.step(wtok)
         wcands = _extract_single_argv_token(
-            wtok, had_quotes=wquoted, prev_tok=prev_win, depth=depth, root=root, after_double_dash=win_after_dd
+            wtok,
+            had_quotes=wquoted,
+            is_subcmd_arg=is_subcmd,
+            depth=depth,
+            root=root,
+            after_double_dash=win_after_dd,
         )
         cands.extend(wcands)
         if not wquoted and any(ch in wtok for ch in _WIN_LEGAL_SHELL_CHARS) and root is not None:
@@ -498,24 +710,32 @@ def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = No
                                 suppressed_posix_substrings.add(fs)
                 except OSError:
                     pass
-        prev_win = wtok
 
     # Pass 2: POSIX / hybrid shell tokens
-    prev_pos = ""
+    pos_tracker = _SubcmdTracker()
     pos_after_dd = False
-    for ptok, pquoted in posix_tokens:
+    for ptok, pquoted, cmd_reset in posix_tokens:
+        if cmd_reset:
+            pos_tracker.reset()
+            pos_after_dd = False
         if ptok == "--" and not pquoted and not pos_after_dd:
             pos_after_dd = True
-            prev_pos = ptok
+            pos_tracker.mode = "user_args"
+            pos_tracker.expect_subcmd = False
             continue
+        is_subcmd = False if pos_after_dd else pos_tracker.step(ptok)
         pcands = _extract_single_argv_token(
-            ptok, had_quotes=pquoted, prev_tok=prev_pos, depth=depth, root=root, after_double_dash=pos_after_dd
+            ptok,
+            had_quotes=pquoted,
+            is_subcmd_arg=is_subcmd,
+            depth=depth,
+            root=root,
+            after_double_dash=pos_after_dd,
         )
         for pc, peo in pcands:
             if not pquoted and pc in suppressed_posix_substrings:
                 continue
             cands.append((pc, peo))
-        prev_pos = ptok
 
     merged: dict[str, bool] = {}
     for cand, existing_only in cands:
