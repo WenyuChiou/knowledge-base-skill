@@ -12,6 +12,11 @@
 
 ## [Unreleased]
 
+## [1.12.4] - 2026-12-16
+
+### Fixed
+- **Whole-argument quoting & Windows backslash parsing in `analysis_verifier.py`**: Replaced regex-only tokenization in `_extract_command_candidates()` with a stateful hybrid POSIX/Windows argv tokenizer (`_tokenize_hybrid_argv`) that supports whole-argument quoting (`"--config=configs/my cfg.yml"`, `'--config=configs/single quoted.yml'`, `subprocess.list2cmdline(...)`), Windows backslash rules inside quotes (`"configs\\my cfg.yml"`), attached short/Windows flags (`-ffoo`, `/config:foo` restricted to existing files), and nested `bash -lc` subcommands while keeping `=` inside unflagged filenames (e.g. `scripts/run seed=42.py`) intact and avoiding false recursion on non-command spaced paths.
+
 ## [1.12.3] - 2026-12-16
 
 ### Fixed

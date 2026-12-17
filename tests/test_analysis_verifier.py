@@ -1129,3 +1129,182 @@ def test_write_report_literal_brackets_quoted_space_commands_globs_and_single_so
         )
         assert rc_ok == 0, f"expected allowed write for {allowed}"
         assert (tmp_path / allowed).is_file()
+
+
+def test_write_report_whole_argument_windows_quoting_and_list2cmdline_equivalence(
+    tmp_path: Path,
+) -> None:
+    import research_hub.cli as cli_mod
+    from research_hub.analysis_verifier import cli_check_analysis
+
+    def _sha(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    # Minimal workspace with NO .paper/claims.yml to isolate command-derived protection
+    (tmp_path / "data").mkdir(parents=True)
+    (tmp_path / "results").mkdir(parents=True)
+    (tmp_path / "configs").mkdir(parents=True)
+    (tmp_path / "scripts").mkdir(parents=True)
+    (tmp_path / ".research" / "runs").mkdir(parents=True)
+
+    (tmp_path / "data" / "splits.csv").write_text(
+        "id,split,val\nS1,train,1\nS2,train,2\nS3,test,3\n", encoding="utf-8"
+    )
+    (tmp_path / "data" / "other.csv").write_text(
+        "id,split,val\nO1,train,4\nO2,train,5\nO3,test,6\n", encoding="utf-8"
+    )
+    (tmp_path / "results" / "main.json").write_text(
+        json.dumps({"n": 3, "metrics": {"auc": 0.85}}), encoding="utf-8"
+    )
+    (tmp_path / "results" / "other.json").write_text(
+        json.dumps({"n": 3, "metrics": {"auc": 0.81}}), encoding="utf-8"
+    )
+
+    protected_files = {
+        Path("configs/my cfg.yml"): "mode: whole-double\n",
+        Path("configs/win list2cmd.yml"): "mode: win-list2cmdline\n",
+        Path("configs/single quoted.yml"): "mode: whole-single\n",
+        Path("configs/sub whole.yml"): "mode: sub-whole\n",
+        Path("configs/list argv cfg.yml"): "mode: list-argv\n",
+        Path("scripts/train win.py"): "print('win')\n",
+        Path("scripts/sub cmd.py"): "print('sub')\n",
+        Path("scripts/run seed=42.py"): "print('seed=42')\n",
+        Path("scripts/list driver.py"): "print('list')\n",
+    }
+    for rel, content in protected_files.items():
+        (tmp_path / rel).write_text(content, encoding="utf-8")
+
+    # Root decoy file with trailing word "42.py" must NOT be protected merely because "run seed=42.py" contains '='
+    decoy_file = tmp_path / "42.py"
+    decoy_file.write_text("# decoy root file\n", encoding="utf-8")
+
+    list2cmd_str = subprocess.list2cmdline(
+        ["python", "scripts/train win.py", "--config=configs\\win list2cmd.yml"]
+    )
+    (tmp_path / ".research" / "data_dictionary.yml").write_text(
+        "datasets:\n  - path: data/splits.csv\n", encoding="utf-8"
+    )
+    (tmp_path / ".research" / "project_manifest.yml").write_text(
+        json.dumps(
+            {
+                "project_name": "win-whole-arg-guard",
+                "research_area": "ML",
+                "research_question": "Does whole-arg Windows quoting protect referenced paths?",
+                "current_stage": "experiments",
+                "entrypoints": {
+                    "win_list2cmd": list2cmd_str,
+                    "single_whole": "python \"scripts/run seed=42.py\" '--config=configs/single quoted.yml'",
+                    "nested_bash": 'bash -lc "python \'scripts/sub cmd.py\' \\"--config=configs/sub whole.yml\\""',
+                },
+                "last_updated": "2026-12-16",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "experiment_matrix.yml").write_text(
+        json.dumps(
+            {
+                "experiments": [
+                    {
+                        "id": "exp_whole",
+                        "status": "completed",
+                        "seed": 42,
+                        "command": ["python", "scripts/list driver.py", "--config=configs/list argv cfg.yml"],
+                        "output_path": "results/main.json",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / ".research" / "runs" / "exp_whole.json").write_text(
+        json.dumps(
+            {
+                "run_id": "exp_whole",
+                "execution": {
+                    "status": "completed",
+                    "command_or_procedure": 'python "--config=configs/my cfg.yml" --strict',
+                },
+                "outputs": [
+                    {"path": "results/main.json", "sha256": _sha(tmp_path / "results" / "main.json")},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (
+        cli_mod.main(["context", "check-analysis", "--project", str(tmp_path), "--strict", "--json"])
+        == 0
+    )
+
+    for rel in protected_files:
+        orig_bytes = (tmp_path / rel).read_bytes()
+
+        rep = verify_analysis(
+            tmp_path,
+            data_paths=[tmp_path / "data" / "other.csv"],
+            result_paths=[tmp_path / "results" / "other.json"],
+            strict=True,
+            write_report=rel,
+        )
+        assert rep["ok"] is False, f"verify_analysis did not block {rel}"
+        assert "Refused overwriting" in rep.get("write_error", "")
+        assert (tmp_path / rel).read_bytes() == orig_bytes
+
+        rc_cli = cli_mod.main(
+            [
+                "context",
+                "check-analysis",
+                "--project",
+                str(tmp_path),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                "--write-report",
+                str(rel),
+                "--json",
+            ]
+        )
+        assert rc_cli == 1, f"cli_mod did not block {rel}"
+        assert (tmp_path / rel).read_bytes() == orig_bytes
+
+        rc_sub = cli_check_analysis(
+            [
+                "--project",
+                str(tmp_path),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                "--write-report",
+                str(rel),
+                "--json",
+            ]
+        )
+        assert rc_sub == 1, f"cli_check_analysis did not block {rel}"
+        assert (tmp_path / rel).read_bytes() == orig_bytes
+
+    # Allowed destination and non-protected decoy still succeed without false positives
+    for allowed_rel in (Path(".research/whole_arg_audit.json"), Path("42.py")):
+        assert (
+            cli_check_analysis(
+                [
+                    "--project",
+                    str(tmp_path),
+                    "--data",
+                    "data/other.csv",
+                    "--results",
+                    "results/other.json",
+                    "--strict",
+                    "--write-report",
+                    str(allowed_rel),
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        assert (tmp_path / allowed_rel).is_file()
