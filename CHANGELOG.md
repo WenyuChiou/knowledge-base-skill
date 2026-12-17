@@ -12,6 +12,16 @@
 
 ## [Unreleased]
 
+## [1.12.8] - 2026-12-17
+
+### Fixed
+- **AST f-string/loop boundaries, repeated `Rscript -e`, attached combined short flags, wrapper `--` delimiters, and unquoted `cmd`/`powershell` tails in `analysis_verifier.py` (`plugin 0.5.62`)**:
+  - Preserved `rscript` tracker mode across repeated `-e` / `--expr` / `-e...` / `--expr=...` expressions until `--args`, a positional script path, or `--`.
+  - Extended static AST resolution (`_resolve_ast_scalar`, `_resolve_formatted_value`, `_resolve_static_for_iter`, `_collect_mutated_names`) to evaluate `FormattedValue.format_spec` and `conversion`, scalar bindings, and bounded static `for` loops (`range(...)` and small tuples/lists), while purging mutated/unresolvable targets across reassignments, branches, and un-unrolled loops.
+  - Generalized `_SHORT_FLAG_PREFIX_RE`, `_PYTHON_C_OPT_RE`, `_POSIX_ATTACHED_C_FLAG_RE`, and Pass-1 single-quote span skipping so attached combined short flags ending in script flags (`-uc'...'`, `-lc'...'`, etc.) parse cleanly without misclassifying apostrophe filenames or decoys.
+  - Scoped `--` handling via `_SubcmdTracker.handle_double_dash()` across structured argv, Pass 1, and Pass 2 so wrapper `--` delimiters (`uv run --`, `env --`, `timeout 5 --`) reset to `init` for child interpreters while post-interpreter/post-script `--` still enters `user_args`.
+  - Updated `cmd /c`, `cmd /k`, `powershell -Command`, and `pwsh -c` tail handling (`_tail_is_single_subcmd_arg`) so unquoted multi-token command tails (and quoted executable + arguments) inspect the full downstream command instead of truncating after the first word.
+
 ## [1.12.7] - 2026-12-17
 
 ### Fixed

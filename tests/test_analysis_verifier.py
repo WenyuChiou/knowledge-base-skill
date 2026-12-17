@@ -2051,7 +2051,8 @@ def test_write_report_python_inline_c_attached_subcmd_and_future_posix_escapes(
                     "py_path_div": "python -c \"from pathlib import Path; (Path('outputs') / 'path_div.csv').write_text('ok')\"",
                     "py_os_path_join": "python -c \"import os; open(os.path.join('outputs', 'join_inline.csv'), 'w')\"",
                     "py_var_plus": "python -c \"base = 'outputs/'; p = base + 'var_inline.csv'; open(p, 'w')\"",
-                    "py_fstring_glob": "python -c \"k = 3; open(f'outputs/fold_{k}.csv', 'w')\"",
+                    "py_fstring_glob": "python -c \"open(f'outputs/fold_{fold_id}.csv', 'w')\"",
+                    "py_fstring_scalar": "python -c \"k = 3; open(f'outputs/scalar_{k}.csv', 'w')\"",
                     "py_subprocess_sub": "python -c \"import subprocess; subprocess.run(['python', 'scripts/sub_inline.py', '--out=outputs/sub_inline.csv'])\"",
                     "py_makedirs": "python -c \"import os; os.makedirs('outputs/inline_dir', exist_ok=True)\"",
                     "py_path_mkdir": "python -c \"from pathlib import Path; Path('outputs/mk_dir').mkdir(parents=True, exist_ok=True)\"",
@@ -2101,6 +2102,7 @@ def test_write_report_python_inline_c_attached_subcmd_and_future_posix_escapes(
         Path("outputs/join_inline.csv"),
         Path("outputs/var_inline.csv"),
         Path("outputs/fold_9.csv"),
+        Path("outputs/scalar_3.csv"),
         Path("scripts/sub_inline.py"),
         Path("outputs/sub_inline.csv"),
         Path("outputs/inline_dir/new.json"),
@@ -2177,3 +2179,382 @@ def test_write_report_python_inline_c_attached_subcmd_and_future_posix_escapes(
         )
         assert rc == 0, f"expected writable path {allowed_rel} to succeed"
         assert (ws_v / allowed_rel).is_file()
+
+
+def test_write_report_v1128_astra_boundary_closures(tmp_path: Path) -> None:
+    """Verify v1.12.8 boundary fixes P1-05..P1-09 plus negative/decoy writable paths."""
+    import research_hub.cli as cli_mod
+    from research_hub.analysis_verifier import cli_check_analysis
+
+    def _sha(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    def _setup_ws(ws: Path) -> None:
+        (ws / "data").mkdir(parents=True)
+        (ws / "results").mkdir(parents=True)
+        (ws / "configs").mkdir(parents=True)
+        (ws / "scripts").mkdir(parents=True)
+        (ws / "outputs").mkdir(parents=True)
+        (ws / ".research" / "runs").mkdir(parents=True)
+        (ws / "data" / "splits.csv").write_text(
+            "id,split,val\nS1,train,1\nS2,train,2\nS3,test,3\n", encoding="utf-8"
+        )
+        (ws / "data" / "other.csv").write_text(
+            "id,split,val\nO1,train,4\nO2,train,5\nO3,test,6\n", encoding="utf-8"
+        )
+        (ws / "results" / "main.json").write_text(
+            json.dumps({"n": 3, "metrics": {"auc": 0.88}}), encoding="utf-8"
+        )
+        (ws / "results" / "other.json").write_text(
+            json.dumps({"n": 3, "metrics": {"auc": 0.81}}), encoding="utf-8"
+        )
+        (ws / ".research" / "data_dictionary.yml").write_text(
+            "datasets:\n  - path: data/splits.csv\n", encoding="utf-8"
+        )
+
+    def _assert_blocked_all(ws: Path, rel: Path, *, existing: bool, orig_bytes: bytes | None = None) -> None:
+        target = ws / rel
+        rep = verify_analysis(
+            ws,
+            data_paths=[ws / "data" / "other.csv"],
+            result_paths=[ws / "results" / "other.json"],
+            strict=True,
+            write_report=rel,
+        )
+        assert rep["ok"] is False, f"verify_analysis did not block {rel}"
+        assert "Refused overwriting" in rep.get("write_error", "")
+        if existing:
+            assert target.read_bytes() == orig_bytes
+        else:
+            assert not target.exists()
+
+        rc_cli = cli_mod.main(
+            [
+                "context",
+                "check-analysis",
+                "--project",
+                str(ws),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={rel}",
+                "--json",
+            ]
+        )
+        assert rc_cli == 1, f"cli_mod did not block {rel}"
+        if existing:
+            assert target.read_bytes() == orig_bytes
+        else:
+            assert not target.exists()
+
+        rc_sub = cli_check_analysis(
+            [
+                "--project",
+                str(ws),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={rel}",
+                "--json",
+            ]
+        )
+        assert rc_sub == 1, f"cli_check_analysis did not block {rel}"
+        if existing:
+            assert target.read_bytes() == orig_bytes
+        else:
+            assert not target.exists()
+
+    # Part A: Representative P1-05..P1-09 matrix across metadata sources x existing/future x string/list
+    repro_matrix: list[tuple[str, str | list[str], Path, Path | None]] = [
+        (
+            "p105_rscript_str",
+            'Rscript -e "df <- data.frame(x=1)" -e "write.csv(df, \'outputs/r_out.csv\')"',
+            Path("outputs/r_out.csv"),
+            None,
+        ),
+        (
+            "p105_rscript_list",
+            ["Rscript", "-e", "df <- data.frame(x=1)", "-e", "write.csv(df, 'outputs/r_out_list.csv')"],
+            Path("outputs/r_out_list.csv"),
+            None,
+        ),
+        (
+            "p106_fstring_fmt_str",
+            "python -c \"k = '3'; open(f'outputs/fold_{k:0>2}.csv', 'w')\"",
+            Path("outputs/fold_03.csv"),
+            Path("outputs/fold_3.csv"),
+        ),
+        (
+            "p106_fstring_fmt_list",
+            ["python", "-c", "k = '3'; open(f'outputs/fold_{k:0>2}.csv', 'w')"],
+            Path("outputs/fold_03.csv"),
+            Path("outputs/fold_3.csv"),
+        ),
+        (
+            "p107_uc_sq",
+            'python -uc\'open("outputs/att.csv", "w")\'',
+            Path("outputs/att.csv"),
+            Path("w"),
+        ),
+        (
+            "p108_uv_dd_str",
+            "uv run -- python -c \"open('outputs/uv_sub.csv', 'w')\"",
+            Path("outputs/uv_sub.csv"),
+            None,
+        ),
+        (
+            "p108_uv_dd_list",
+            ["uv", "run", "--", "python", "-c", "open('outputs/uv_sub_list.csv', 'w')"],
+            Path("outputs/uv_sub_list.csv"),
+            None,
+        ),
+        (
+            "p108_env_dd_str",
+            "env -- python -c \"open('outputs/env.csv', 'w')\"",
+            Path("outputs/env.csv"),
+            None,
+        ),
+        (
+            "p109_cmd_tail_str",
+            "cmd /c python -c \"open('outputs/cmd_sub.csv', 'w')\"",
+            Path("outputs/cmd_sub.csv"),
+            None,
+        ),
+        (
+            "p109_cmd_tail_list",
+            ["cmd", "/c", "python", "-c", "open('outputs/cmd_sub_list.csv', 'w')"],
+            Path("outputs/cmd_sub_list.csv"),
+            None,
+        ),
+    ]
+
+    for case_name, cmd_val, target_rel, decoy_rel in repro_matrix:
+        for existing in (True, False):
+            for source_kind in ("manifest", "experiment_matrix", "run_receipt"):
+                ws = tmp_path / f"{case_name}_{'ex' if existing else 'fut'}_{source_kind}"
+                _setup_ws(ws)
+                orig_bytes: bytes | None = None
+                if existing:
+                    orig_bytes = b"col,val\nsentinel,1128\n"
+                    (ws / target_rel).write_bytes(orig_bytes)
+                if decoy_rel is not None:
+                    (ws / decoy_rel).write_text("# decoy\n", encoding="utf-8")
+
+                if source_kind == "manifest":
+                    (ws / ".research" / "project_manifest.yml").write_text(
+                        json.dumps(
+                            {
+                                "project_name": case_name,
+                                "research_area": "ML",
+                                "research_question": "Boundary closure?",
+                                "current_stage": "experiments",
+                                "entrypoints": {"job": cmd_val},
+                                "last_updated": "2026-12-17",
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                elif source_kind == "experiment_matrix":
+                    (ws / ".research" / "experiment_matrix.yml").write_text(
+                        json.dumps(
+                            {
+                                "experiments": [
+                                    {
+                                        "id": "exp_boundary",
+                                        "status": "completed" if existing else "planned",
+                                        "seed": 1,
+                                        "command": cmd_val,
+                                        "output_path": "results/main.json" if existing else "results/planned.json",
+                                    }
+                                ]
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                else:
+                    (ws / ".research" / "runs" / "exp_01.json").write_text(
+                        json.dumps(
+                            {
+                                "run_id": "exp_01",
+                                "execution": {
+                                    "status": "completed" if existing else "planned",
+                                    "command_or_procedure": cmd_val,
+                                },
+                                "outputs": [
+                                    {"path": "results/main.json", "sha256": _sha(ws / "results" / "main.json")},
+                                ],
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+
+                _assert_blocked_all(ws, target_rel, existing=existing, orig_bytes=orig_bytes)
+                if decoy_rel is not None:
+                    if existing or source_kind != "run_receipt":
+                        rc_decoy = cli_check_analysis(
+                            [
+                                "--project",
+                                str(ws),
+                                "--data",
+                                "data/other.csv",
+                                "--results",
+                                "results/other.json",
+                                "--strict",
+                                f"--write-report={decoy_rel}",
+                                "--json",
+                            ]
+                        )
+                        assert rc_decoy == 0, f"{case_name} cli wrongly failed decoy {decoy_rel}"
+                    else:
+                        rep_decoy = verify_analysis(
+                            ws,
+                            data_paths=[ws / "data" / "other.csv"],
+                            result_paths=[ws / "results" / "other.json"],
+                            strict=True,
+                            write_report=decoy_rel,
+                        )
+                        assert "write_error" not in rep_decoy, f"{case_name} wrongly blocked decoy {decoy_rel}"
+                        assert rep_decoy.get("report_path"), f"{case_name} did not write decoy {decoy_rel}"
+                    assert (ws / decoy_rel).is_file()
+
+    # Part B: Extended P1-05..P1-09 edge cases and negative/decoy controls
+    ws_ext = tmp_path / "ext_boundaries"
+    _setup_ws(ws_ext)
+    (ws_ext / "scripts" / "train.py").write_text("print('train')\n", encoding="utf-8")
+    (ws_ext / "scripts" / "r_script.R").write_text("cat('r')\n", encoding="utf-8")
+    (ws_ext / "scripts" / "o'neill_fit.py").write_text("print('oneill')\n", encoding="utf-8")
+    (ws_ext / "configs" / "d'arcy;v2.yml").write_text("mode: ap\n", encoding="utf-8")
+
+    decoys = [
+        Path("outputs/r_decoy_args.csv"),
+        Path("outputs/r_decoy_pos.csv"),
+        Path("outputs/r_decoy_dd.csv"),
+        Path("outputs/fold_i_3.csv"),
+        Path("outputs/fold_c_3.csv"),
+        Path("outputs/lr_0.50.csv"),
+        Path("outputs/loop_03.csv"),
+        Path("outputs/sp_te.csv"),
+        Path("outputs/att.csv,"),
+        Path("outputs/decoy_post_interp_dd.csv"),
+        Path("outputs/decoy_py_dd.csv"),
+        Path("configs/cmd"),
+    ]
+    for d in decoys:
+        (ws_ext / d).write_text(f"# decoy {d}\n", encoding="utf-8")
+
+    (ws_ext / ".research" / "project_manifest.yml").write_text(
+        json.dumps(
+            {
+                "project_name": "p105-p109-extended",
+                "research_area": "ML",
+                "research_question": "Extended boundary closures and decoys?",
+                "current_stage": "experiments",
+                "entrypoints": {
+                    "r_mixed": 'Rscript --vanilla -e"a <- 1" --expr="write.csv(a, \'outputs/r_expr2.csv\')" -e "write.csv(a, \'outputs/r_e3.csv\')"',
+                    "r_sq_rep": 'Rscript -e\'a <- 1\' -e\'write.csv(a, "outputs/r_sq_rep.csv")\'',
+                    "r_args_decoy": 'Rscript -e "a <- 1" --args -e "write.csv(a, \'outputs/r_decoy_args.csv\')"',
+                    "r_pos_decoy": 'Rscript -e "a <- 1" scripts/r_script.R -e "write.csv(a, \'outputs/r_decoy_pos.csv\')"',
+                    "r_dd_decoy": 'Rscript -e "a <- 1" -- -e "write.csv(a, \'outputs/r_decoy_dd.csv\')"',
+                    "fstr_int": "python -c \"k = 3; open(f'outputs/fold_i_{k:02d}.csv', 'w')\"",
+                    "fstr_conv": "python -c \"k = 3; open(f'outputs/fold_c_{k!s:0>2}.csv', 'w')\"",
+                    "fstr_float": "python -c \"lr = 0.05; open(f'outputs/lr_{lr:.2f}.csv', 'w')\"",
+                    "for_range": "python -c \"for i in range(3): open(f'outputs/loop_{i:02d}.csv', 'w')\"",
+                    "for_tuple": "python -c \"for sp in ('tr', 'va'): open(f'outputs/sp_{sp}.csv', 'w')\"",
+                    "purged_reassign": "python -c \"k = 3; k = unknown(); open(f'outputs/purged_{k:02d}.csv', 'w')\"",
+                    "purged_loop": "python -c \"k = 3\nfor k in unknown_seq:\n    open(f'outputs/loop_p_{k:02d}.csv', 'w')\"",
+                    "huge_range_no_crash": "python -c \"for i in range(100000000000000000000): open(f'outputs/huge_rng_{i}.csv', 'w')\"",
+                    "huge_arith_no_crash": f"python -c \"n = {'9' * 400}; x = n * 1.0; s = str(n); open(f'outputs/huge_arith_{{s}}.csv', 'w')\"",
+                    "aug_overflow_no_crash": f"python -c \"n = 1; n += {'9' * 400}; open(f'outputs/huge_aug_{{n}}.csv', 'w')\"",
+                    "partial_glob_fmt": "python -c \"tag = f'{unk}.tmp'; open(f'outputs/pglob_{tag:>8}.csv', 'w')\"",
+                    "del_purge": "python -c \"k = 3; del k; open(f'outputs/del_{k:02d}.csv', 'w')\"",
+                    "if_bool_int": "python -c \"k = True\nif cond:\n    k = 1\nopen(f'outputs/ifbi_{k}.csv', 'w')\"",
+                    "py_bc_sq": 'python -Bc\'open("outputs/att_bc.csv", "w")\'',
+                    "py_uc_nospace": 'python -uc\'open("outputs/att_nospace.csv","w")\'',
+                    "bash_lc_sq": 'bash -lc\'python -c "open(\\"outputs/bash_lc_sq.csv\\", \\"w\\")"\'',
+                    "ap_safe": "python scripts/o'neill_fit.py --config=configs/d'arcy;v2.yml",
+                    "timeout_dd_r": "timeout 5 -- Rscript -e \"write.csv(df, 'outputs/timeout_dd.csv')\"",
+                    "nested_dd": "env -- uv run -p 3.11 -- python -c \"open('outputs/nested_dd.csv', 'w')\"",
+                    "uv_dd_script": 'uv run -- python scripts/train.py -c "configs/uv cfg.yml"',
+                    "post_interp_dd": "python -c \"print('ok')\" -- -c \"open('outputs/decoy_post_interp_dd.csv', 'w')\"",
+                    "post_py_dd": "uv run -- python -- -c \"open('outputs/decoy_py_dd.csv', 'w')\"",
+                    "cmd_k_r": 'cmd /k Rscript -e "a <- 1" -e "write.csv(a, \'outputs/cmd_k_r.csv\')"',
+                    "ps_tail_str": 'powershell -NoProfile -Command python -c "open(\'outputs/ps_tail.csv\', \'w\')"',
+                    "pwsh_tail_list": ["pwsh", "-c", "python", "-c", "open('outputs/pwsh_tail_list.csv', 'w')"],
+                    "ps_amp_list": ["powershell", "-Command", "&", "python", "-c", "open('outputs/ps_amp_list.csv', 'w')"],
+                    "cmd_q_exe": 'cmd /c "C:\\\\Program Files\\\\Python\\\\python.exe" -c "open(\'outputs/cmd_qexe.csv\', \'w\')"',
+                    "cmd_q_single": 'cmd /c "python -c \\"open(\'outputs/cmd_quoted.csv\', \'w\')\\""',
+                    "cmd_script_c": 'cmd /c scripts/train.py -c "configs/cmd cfg2.yml"',
+                },
+                "last_updated": "2026-12-17",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    for blocked_rel in (
+        Path("outputs/r_expr2.csv"),
+        Path("outputs/r_e3.csv"),
+        Path("outputs/r_sq_rep.csv"),
+        Path("outputs/fold_i_03.csv"),
+        Path("outputs/fold_c_03.csv"),
+        Path("outputs/lr_0.05.csv"),
+        Path("outputs/loop_00.csv"),
+        Path("outputs/loop_01.csv"),
+        Path("outputs/loop_02.csv"),
+        Path("outputs/sp_tr.csv"),
+        Path("outputs/sp_va.csv"),
+        Path("outputs/purged_07.csv"),
+        Path("outputs/loop_p_09.csv"),
+        Path("outputs/huge_rng_5.csv"),
+        Path("outputs/huge_arith_99.csv"),
+        Path("outputs/huge_aug_99.csv"),
+        Path("outputs/pglob_x.csv"),
+        Path("outputs/del_09.csv"),
+        Path("outputs/ifbi_1.csv"),
+        Path("outputs/ifbi_True.csv"),
+        Path("outputs/att_bc.csv"),
+        Path("outputs/att_nospace.csv"),
+        Path("outputs/bash_lc_sq.csv"),
+        Path("scripts/o'neill_fit.py"),
+        Path("configs/d'arcy;v2.yml"),
+        Path("outputs/timeout_dd.csv"),
+        Path("outputs/nested_dd.csv"),
+        Path("configs/uv cfg.yml"),
+        Path("outputs/cmd_k_r.csv"),
+        Path("outputs/ps_tail.csv"),
+        Path("outputs/pwsh_tail_list.csv"),
+        Path("outputs/ps_amp_list.csv"),
+        Path("outputs/cmd_qexe.csv"),
+        Path("outputs/cmd_quoted.csv"),
+        Path("configs/cmd cfg2.yml"),
+    ):
+        rep_b = verify_analysis(
+            ws_ext,
+            data_paths=[ws_ext / "data" / "other.csv"],
+            result_paths=[ws_ext / "results" / "other.json"],
+            strict=True,
+            write_report=blocked_rel,
+        )
+        assert rep_b["ok"] is False, f"expected refusal for {blocked_rel}"
+        assert "Refused overwriting" in rep_b.get("write_error", "")
+
+    for allowed_rel in (*decoys, Path(".research/analysis_audit.json")):
+        rc_a = cli_check_analysis(
+            [
+                "--project",
+                str(ws_ext),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={allowed_rel}",
+                "--json",
+            ]
+        )
+        assert rc_a == 0, f"expected writable path {allowed_rel} to succeed"
+        assert (ws_ext / allowed_rel).is_file()
