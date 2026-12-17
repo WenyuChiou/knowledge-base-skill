@@ -12,6 +12,14 @@
 
 ## [Unreleased]
 
+## [1.12.7] - 2026-12-17
+
+### Fixed
+- **Inline `python -c` / `Rscript -e` artifact extraction, attached `--command=`/`--cmd=` guard, and uncreated POSIX `\`-escaped space paths in `analysis_verifier.py` (`plugin 0.5.61`)**:
+  - Added pure static `ast`-based `_extract_python_inline_candidates` + `_resolve_ast_path_expr` (never executing payloads) and regex quoted-string fallback `_extract_quoted_string_candidates` / `_extract_rscript_inline_candidates`, extracting `open`, `Path`, `Path /`, `os.path.join`, variable-bound/`+`/f-string globs, directory calls (`makedirs`, `mkdir`, `copytree`, `rmtree`, `listdir`, `scandir`, `walk`), data/figure/model I/O calls (`write_text`, `to_csv`, `savefig`, `torch.save`, `json.dump`, `glob`, etc., skipping mode strings unless existing), and `subprocess.*` recursion (`depth < 3`), while propagating `explicit_path` through `_extract_command_candidates_ex` / `_extract_structured_argv_candidates_ex` and expanding `_PROTECTED_CMD_SUFFIXES` with scientific/plot/config extensions (keeping `.md` out).
+  - Enhanced `_SubcmdTracker` with `subcmd_kind`, `allows_subcmd_flags()`, and `step_ex()` supporting `-c` / `-uc` / `-c"..."` / `-m<mod>` for Python, `-e` / `--expr` / `-e...` / `--expr=...` for Rscript, `--command=` / `--cmd=` in `init`/`wrapper`/`posix_shell`, and `-c=` / `-command=` / `--command=` in PowerShell; guarded `_LONG_SUBCMD_FLAGS` in `_extract_single_argv_token` with `allow_subcmd_flags` and short-circuited existing paths only when `not is_subcmd_arg` so user-script `--command=`/`--cmd=` with uncreated spaced configs do not split into decoys.
+  - Updated Pass 1 in `_extract_command_candidates_ex` to skip single-quoted subcommand spans (even when inner double quotes set `wquoted=True`) cleanly for Pass 2, and to chain/merge uncreated POSIX `\`-escaped space paths (`my\ cool\ script.py`, `run\ -v2.yml`) while preserving mixed-separator Windows trailing-backslash directories + following flags (`outputs/win_trail\ --config=configs/train.yml`).
+
 ## [1.12.6] - 2026-12-17
 
 ### Fixed

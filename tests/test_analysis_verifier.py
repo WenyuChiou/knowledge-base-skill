@@ -1848,3 +1848,332 @@ def test_write_report_script_c_option_and_mixed_separator_windows_trailing_backs
             == 0
         )
         assert (tmp_path / allowed_rel).is_file()
+
+
+def test_write_report_python_inline_c_attached_subcmd_and_future_posix_escapes(
+    tmp_path: Path,
+) -> None:
+    import research_hub.cli as cli_mod
+    from research_hub.analysis_verifier import cli_check_analysis
+
+    def _sha(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    def _setup_base(ws: Path) -> None:
+        (ws / "data").mkdir(parents=True)
+        (ws / "results").mkdir(parents=True)
+        (ws / "configs").mkdir(parents=True)
+        (ws / "scripts").mkdir(parents=True)
+        (ws / "outputs").mkdir(parents=True)
+        (ws / ".research" / "runs").mkdir(parents=True)
+        (ws / "data" / "splits.csv").write_text(
+            "id,split,val\nS1,train,1\nS2,train,2\nS3,test,3\n", encoding="utf-8"
+        )
+        (ws / "data" / "other.csv").write_text(
+            "id,split,val\nO1,train,4\nO2,train,5\nO3,test,6\n", encoding="utf-8"
+        )
+        (ws / "results" / "main.json").write_text(
+            json.dumps({"n": 3, "metrics": {"auc": 0.88}}), encoding="utf-8"
+        )
+        (ws / "results" / "other.json").write_text(
+            json.dumps({"n": 3, "metrics": {"auc": 0.81}}), encoding="utf-8"
+        )
+        (ws / ".research" / "data_dictionary.yml").write_text(
+            "datasets:\n  - path: data/splits.csv\n", encoding="utf-8"
+        )
+
+    def _assert_blocked_all_entrypoints(ws: Path, rel: Path, *, existing: bool, orig_bytes: bytes | None = None) -> None:
+        target = ws / rel
+        rep = verify_analysis(
+            ws,
+            data_paths=[ws / "data" / "other.csv"],
+            result_paths=[ws / "results" / "other.json"],
+            strict=True,
+            write_report=rel,
+        )
+        assert rep["ok"] is False, f"verify_analysis did not block {rel}"
+        assert "Refused overwriting" in rep.get("write_error", "")
+        if existing:
+            assert target.read_bytes() == orig_bytes
+        else:
+            assert not target.exists()
+
+        rc_cli = cli_mod.main(
+            [
+                "context",
+                "check-analysis",
+                "--project",
+                str(ws),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={rel}",
+                "--json",
+            ]
+        )
+        assert rc_cli == 1, f"cli_mod did not block {rel}"
+        if existing:
+            assert target.read_bytes() == orig_bytes
+        else:
+            assert not target.exists()
+
+        rc_sub = cli_check_analysis(
+            [
+                "--project",
+                str(ws),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={rel}",
+                "--json",
+            ]
+        )
+        assert rc_sub == 1, f"cli_check_analysis did not block {rel}"
+        if existing:
+            assert target.read_bytes() == orig_bytes
+        else:
+            assert not target.exists()
+
+    # Part A: All combinations of python -c "open('outputs/inline_out.csv', 'w')"
+    # (existing byte-preservation & future non-creation) x (3 metadata sources) x (string & list argv) x (all entrypoints)
+    cmd_str = 'python -c "open(\'outputs/inline_out.csv\', \'w\')"'
+    cmd_list = ["python", "-c", "open('outputs/inline_out.csv', 'w')"]
+    inline_rel = Path("outputs/inline_out.csv")
+
+    for existing in (True, False):
+        for source_kind in ("manifest", "experiment_matrix", "run_receipt"):
+            for argv_form, cmd_val in (("str", cmd_str), ("list", cmd_list)):
+                ws = tmp_path / f"combo_{'ex' if existing else 'fut'}_{source_kind}_{argv_form}"
+                _setup_base(ws)
+                orig_bytes: bytes | None = None
+                if existing:
+                    orig_bytes = b"col,val\nsentinel,42\n"
+                    (ws / inline_rel).write_bytes(orig_bytes)
+
+                if source_kind == "manifest":
+                    (ws / ".research" / "project_manifest.yml").write_text(
+                        json.dumps(
+                            {
+                                "project_name": "p103-combo",
+                                "research_area": "ML",
+                                "research_question": "Inline python -c protected?",
+                                "current_stage": "experiments",
+                                "entrypoints": {"inline_job": cmd_val},
+                                "last_updated": "2026-12-17",
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                elif source_kind == "experiment_matrix":
+                    (ws / ".research" / "experiment_matrix.yml").write_text(
+                        json.dumps(
+                            {
+                                "experiments": [
+                                    {
+                                        "id": "exp_inline",
+                                        "status": "completed" if existing else "planned",
+                                        "seed": 7,
+                                        "command": cmd_val,
+                                        "output_path": "results/main.json" if existing else "results/planned.json",
+                                    }
+                                ]
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                else:
+                    (ws / ".research" / "runs" / "exp_01.json").write_text(
+                        json.dumps(
+                            {
+                                "run_id": "exp_01",
+                                "execution": {
+                                    "status": "completed" if existing else "planned",
+                                    "command_or_procedure": cmd_val,
+                                },
+                                "outputs": [
+                                    {"path": "results/main.json", "sha256": _sha(ws / "results" / "main.json")},
+                                ],
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+
+                _assert_blocked_all_entrypoints(ws, inline_rel, existing=existing, orig_bytes=orig_bytes)
+
+    # Part B: Inline AST/Rscript variants, P2-A (--command=/--cmd=), P2-B (uncreated POSIX \-escapes)
+    ws_v = tmp_path / "variants"
+    _setup_base(ws_v)
+    (ws_v / "outputs" / "win_trail").mkdir(parents=True)
+    (ws_v / "scripts" / "train.py").write_text("print('train')\n", encoding="utf-8")
+    (ws_v / "configs" / "train.yml").write_text("mode: win-trail\n", encoding="utf-8")
+    (ws_v / "outputs" / "win_trail" / "metrics.json").write_text(
+        json.dumps({"n": 3, "metrics": {"acc": 0.91}}), encoding="utf-8"
+    )
+
+    # Existing files & decoys that must remain WRITABLE
+    writable_decoys = [
+        Path("cfg.yml"),
+        Path("configs/my"),
+        Path("configs/cmd"),
+        Path("configs/struct"),
+        Path("script.py"),
+        Path("2.yml"),
+        Path("v2.yml"),
+        Path("w"),
+        Path("c"),
+    ]
+    for d in writable_decoys:
+        (ws_v / d).write_text(f"# decoy {d}\n", encoding="utf-8")
+
+    # Pre-existing inline target for byte preservation check
+    existing_path_inline = Path("outputs/path_inline.csv")
+    existing_path_bytes = b"k,v\n1,99\n"
+    (ws_v / existing_path_inline).write_bytes(existing_path_bytes)
+
+    # Mixed-separator Windows trailing-backslash dir + config
+    cmd_mixed = subprocess.list2cmdline(
+        ["python", "scripts/train.py", "--out-dir", "outputs/win_trail\\", "--config=configs/train.yml"]
+    )
+
+    (ws_v / ".research" / "project_manifest.yml").write_text(
+        json.dumps(
+            {
+                "project_name": "p103-p2ab-variants",
+                "research_area": "ML",
+                "research_question": "Inline AST/Rscript, attached --command/--cmd, and future POSIX escapes?",
+                "current_stage": "experiments",
+                "entrypoints": {
+                    "py_path_write_text": "python -c \"from pathlib import Path; Path('outputs/path_inline.csv').write_text('ok')\"",
+                    "py_path_div": "python -c \"from pathlib import Path; (Path('outputs') / 'path_div.csv').write_text('ok')\"",
+                    "py_os_path_join": "python -c \"import os; open(os.path.join('outputs', 'join_inline.csv'), 'w')\"",
+                    "py_var_plus": "python -c \"base = 'outputs/'; p = base + 'var_inline.csv'; open(p, 'w')\"",
+                    "py_fstring_glob": "python -c \"k = 3; open(f'outputs/fold_{k}.csv', 'w')\"",
+                    "py_subprocess_sub": "python -c \"import subprocess; subprocess.run(['python', 'scripts/sub_inline.py', '--out=outputs/sub_inline.csv'])\"",
+                    "py_makedirs": "python -c \"import os; os.makedirs('outputs/inline_dir', exist_ok=True)\"",
+                    "py_path_mkdir": "python -c \"from pathlib import Path; Path('outputs/mk_dir').mkdir(parents=True, exist_ok=True)\"",
+                    "py_path_div_mkdir": "python -c \"from pathlib import Path; (Path('outputs') / 'mk_dir2').mkdir()\"",
+                    "py_path_div_open": "python -c \"from pathlib import Path; (Path('outputs') / 'noext').open('w')\"",
+                    "py_sq_spaced": 'python -c \'open("outputs/spaced inline.csv", "w")\'',
+                    "py_attached_c": 'python -c"open(\'outputs/attached_c.csv\', \'w\')"',
+                    "py_uc_flag": 'python -uc "open(\'outputs/uc_inline.csv\', \'w\')"',
+                    "py_syntax_err_fallback": "python -c \"open('outputs/syntax_err.csv', 'w'\"",
+                    "py_comma_join_no_crash": "python -c \"s = ','.join(['a', 'b'])\"",
+                    "rscript_e": 'Rscript -e "write.csv(df, \'outputs/r_inline.csv\')"',
+                    "rscript_expr": 'Rscript --expr="write.csv(df, \'outputs/r_expr.csv\')"',
+                    "rscript_e_attached": 'Rscript -e"write.csv(df, \'outputs/r_attached.csv\')"',
+                    "p2a_command_eq": 'python scripts/train.py --command="configs/my cfg.yml"',
+                    "p2a_cmd_eq": 'python scripts/train.py --cmd="configs/cmd cfg.yml"',
+                    "p2a_struct_cmd": ["python", "scripts/train.py", "--command=configs/struct cmd.yml"],
+                    "p2b_future_script": r"python my\ cool\ script.py",
+                    "p2b_future_dash_v2": r"python scripts/train.py --config=run\ -v2.yml",
+                    "win_trail_and_cfg": cmd_mixed,
+                    "md_flag_stays_writable": "python scripts/train.py --notes=docs/uncreated_notes.md",
+                },
+                "last_updated": "2026-12-17",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Verify existing protected targets preserve bytes
+    for rel, orig in (
+        (existing_path_inline, existing_path_bytes),
+        (Path("configs/train.yml"), (ws_v / "configs" / "train.yml").read_bytes()),
+        (Path("outputs/win_trail/metrics.json"), (ws_v / "outputs" / "win_trail" / "metrics.json").read_bytes()),
+    ):
+        rep = verify_analysis(
+            ws_v,
+            data_paths=[ws_v / "data" / "other.csv"],
+            result_paths=[ws_v / "results" / "other.json"],
+            strict=True,
+            write_report=rel,
+        )
+        assert rep["ok"] is False, f"expected refusal for existing {rel}"
+        assert (ws_v / rel).read_bytes() == orig
+
+    # Verify future protected targets are refused without creating files
+    for future_rel in (
+        Path("outputs/path_div.csv"),
+        Path("outputs/join_inline.csv"),
+        Path("outputs/var_inline.csv"),
+        Path("outputs/fold_9.csv"),
+        Path("scripts/sub_inline.py"),
+        Path("outputs/sub_inline.csv"),
+        Path("outputs/inline_dir/new.json"),
+        Path("outputs/mk_dir/new.json"),
+        Path("outputs/mk_dir2/new.json"),
+        Path("outputs/noext"),
+        Path("outputs/spaced inline.csv"),
+        Path("outputs/attached_c.csv"),
+        Path("outputs/uc_inline.csv"),
+        Path("outputs/syntax_err.csv"),
+        Path("outputs/r_inline.csv"),
+        Path("outputs/r_expr.csv"),
+        Path("outputs/r_attached.csv"),
+        Path("configs/my cfg.yml"),
+        Path("configs/cmd cfg.yml"),
+        Path("configs/struct cmd.yml"),
+        Path("my cool script.py"),
+        Path("run -v2.yml"),
+        Path("outputs/win_trail/new.json"),
+    ):
+        rep_fut = verify_analysis(
+            ws_v,
+            data_paths=[ws_v / "data" / "other.csv"],
+            result_paths=[ws_v / "results" / "other.json"],
+            strict=True,
+            write_report=future_rel,
+        )
+        assert rep_fut["ok"] is False, f"expected future refusal for {future_rel}"
+        assert "Refused overwriting" in rep_fut.get("write_error", "")
+        assert not (ws_v / future_rel).exists()
+
+    for future_cli_rel in (
+        Path("outputs/mk_dir/new.json"),
+        Path("outputs/mk_dir2/new.json"),
+        Path("outputs/noext"),
+    ):
+        assert (
+            cli_check_analysis(
+                [
+                    "--project",
+                    str(ws_v),
+                    "--data",
+                    "data/other.csv",
+                    "--results",
+                    "results/other.json",
+                    "--strict",
+                    f"--write-report={future_cli_rel}",
+                    "--json",
+                ]
+            )
+            == 1
+        )
+        assert not (ws_v / future_cli_rel).exists()
+
+    # Verify all decoys + .md flag target + report paths remain writable
+    for allowed_rel in (
+        *writable_decoys,
+        Path("outputs/syntax_err.csv,"),
+        Path("docs/uncreated_notes.md"),
+        Path(".research/analysis_audit.json"),
+    ):
+        rc = cli_check_analysis(
+            [
+                "--project",
+                str(ws_v),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={allowed_rel}",
+                "--json",
+            ]
+        )
+        assert rc == 0, f"expected writable path {allowed_rel} to succeed"
+        assert (ws_v / allowed_rel).is_file()

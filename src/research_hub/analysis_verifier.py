@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import csv
 import glob
 import hashlib
@@ -90,17 +91,31 @@ _CMD_RESET_DELIMS = frozenset({"|", "&", ";", "(", ")"})
 _WIN_LEGAL_SHELL_CHARS = frozenset({"&", ";", "(", ")"})
 _LONG_SUBCMD_FLAGS = frozenset({"--command", "--cmd"})
 _POSIX_SHELL_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
+_PYTHON_C_OPT_RE = re.compile(r"^-[uBdEiIOqsStv]*c(.*)$")
 _ASSIGN_LHS_RE = re.compile(r"^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*|\+[A-Za-z0-9_.-]+|[A-Z_][A-Z0-9_]*)$")
 _ENV_VAR_LHS_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 _WIN_SLASH_FLAG_RE = re.compile(r"^/[A-Za-z][A-Za-z0-9_.-]*:(.+)$")
 _WHOLE_FLAG_ASSIGN_RE = re.compile(r"^(?:--?[A-Za-z0-9][A-Za-z0-9_.-]*|\+[A-Za-z0-9_.-]+)=(.+)$")
 _SHORT_ATTACHED_FLAG_RE = re.compile(r"^-[A-Za-z](.+)$")
 _SHORT_FLAG_PREFIX_RE = re.compile(r"^-[A-Za-z]$")
+_QUOTED_STRING_RE = re.compile(r"""(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')""")
+_IO_MODE_STRINGS = frozenset({
+    "r", "rb", "rt", "r+", "rb+", "r+b",
+    "w", "wb", "wt", "w+", "wb+", "w+b",
+    "a", "ab", "at", "a+", "ab+", "a+b",
+    "x", "xb", "xt", "x+", "xb+", "x+b",
+    "u", "ru", "utf-8", "utf8", "utf-16", "latin-1", "latin1", "ascii", "cp1252",
+    "ignore", "strict", "replace",
+})
 _SCRIPT_LAUNCH_SUFFIXES = frozenset({".py", ".sh", ".ps1", ".r", ".bat", ".cmd", ".exe", ".jl"})
 _PROTECTED_CMD_SUFFIXES = frozenset({
     ".py", ".sh", ".ps1", ".r", ".jl", ".ipynb", ".mjs", ".js", ".ts",
     ".sql", ".json", ".csv", ".tsv", ".jsonl", ".yml", ".yaml",
     ".parquet", ".bin", ".pt", ".pth", ".ckpt", ".onnx", ".tex",
+    ".txt", ".log", ".out", ".dat", ".pkl", ".pickle", ".npy", ".npz",
+    ".h5", ".hdf5", ".feather", ".arrow", ".rds", ".rda", ".sav", ".dta",
+    ".mat", ".nc", ".db", ".sqlite", ".png", ".pdf", ".svg", ".jpg",
+    ".jpeg", ".webp", ".tif", ".tiff", ".toml", ".ini", ".cfg", ".conf",
 })
 
 
@@ -161,46 +176,63 @@ class _SubcmdTracker:
         self.mode = "init"
         self.wrapper_bin = ""
         self.expect_subcmd = False
+        self.subcmd_kind: str = ""
         self.consume_next = ""
+
+    def allows_subcmd_flags(self) -> bool:
+        return self.mode != "user_args"
 
     def step(self, tok: str) -> bool:
         """Advance state for `tok` and return True iff `tok` itself is a subcommand payload."""
+        return self.step_ex(tok)[0]
+
+    def step_ex(self, tok: str) -> tuple[bool, str, str | None]:
+        """Advance state for `tok` and return `(is_subcmd_arg, subcmd_kind, attached_payload)`."""
         t = tok.strip()
         low = t.lower()
         if self.expect_subcmd:
+            kind = self.subcmd_kind or "shell"
             self.expect_subcmd = False
+            self.subcmd_kind = ""
             self.mode = "user_args"
-            return True
+            return (True, kind, None)
         if self.consume_next:
             kind = self.consume_next
             self.consume_next = ""
             if kind == "end_pre_script":
                 self.mode = "user_args"
-            return False
+            return (False, "", None)
 
         if self.mode == "init":
             if "=" in t and _ENV_VAR_LHS_RE.match(t.split("=", 1)[0]):
-                return False
+                return (False, "", None)
             cls = _classify_executable_token(t)
             if cls == "wrapper":
                 self.mode = "wrapper"
                 self.wrapper_bin = Path(t.strip().strip("\"'").replace("\\", "/")).stem.lower()
-                return False
+                return (False, "", None)
             if cls is not None:
                 self.mode = cls
-                return False
+                return (False, "", None)
             if t.startswith("-"):
                 if low in _LONG_SUBCMD_FLAGS:
                     self.expect_subcmd = True
-                return False
+                    self.subcmd_kind = "shell"
+                    return (False, "", None)
+                if "=" in t:
+                    lhs, rhs = t.split("=", 1)
+                    if lhs.lower() in _LONG_SUBCMD_FLAGS:
+                        self.mode = "user_args"
+                        return (False, "shell", rhs.strip() or None)
+                return (False, "", None)
             self.mode = "user_args"
-            return False
+            return (False, "", None)
 
         if self.mode == "wrapper":
             if "=" in t and _ENV_VAR_LHS_RE.match(t.split("=", 1)[0]):
-                return False
+                return (False, "", None)
             if t in {"run", "exec"}:
-                return False
+                return (False, "", None)
             if t.startswith("-"):
                 wrapper_arg_flags = {
                     "--project", "--directory", "-c", "--unset", "-p", "-n",
@@ -212,81 +244,118 @@ class _SubcmdTracker:
                     self.consume_next = "stay"
                 elif low in _LONG_SUBCMD_FLAGS:
                     self.expect_subcmd = True
-                return False
+                    self.subcmd_kind = "shell"
+                elif "=" in t:
+                    lhs, rhs = t.split("=", 1)
+                    if lhs.lower() in _LONG_SUBCMD_FLAGS:
+                        self.mode = "user_args"
+                        return (False, "shell", rhs.strip() or None)
+                return (False, "", None)
             cls = _classify_executable_token(t)
             if cls == "wrapper":
                 self.wrapper_bin = Path(t.strip().strip("\"'").replace("\\", "/")).stem.lower()
-                return False
+                return (False, "", None)
             if cls is not None:
                 self.mode = cls
-                return False
+                return (False, "", None)
             norm = t.strip("\"'").replace("\\", "/")
             if Path(norm).suffix.lower() in _SCRIPT_LAUNCH_SUFFIXES or "/" in norm:
                 self.mode = "user_args"
-            return False
+            return (False, "", None)
 
         if self.mode == "posix_shell":
             if bool(_POSIX_SHELL_C_FLAG_RE.match(t)) or low in _LONG_SUBCMD_FLAGS:
                 self.expect_subcmd = True
-                return False
+                self.subcmd_kind = "shell"
+                return (False, "", None)
+            if "=" in t:
+                lhs, rhs = t.split("=", 1)
+                if lhs.lower() in _LONG_SUBCMD_FLAGS:
+                    self.mode = "user_args"
+                    return (False, "shell", rhs.strip() or None)
             if t in {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}:
                 self.consume_next = "stay"
-                return False
+                return (False, "", None)
             if t.startswith("-") or t.startswith("+"):
-                return False
+                return (False, "", None)
             self.mode = "user_args"
-            return False
+            return (False, "", None)
 
         if self.mode == "cmd_shell":
             if low in {"/c", "/k"}:
                 self.expect_subcmd = True
-                return False
+                self.subcmd_kind = "shell"
+                return (False, "", None)
             if t.startswith("/"):
-                return False
+                return (False, "", None)
             self.mode = "user_args"
-            return False
+            return (False, "", None)
 
         if self.mode == "ps_shell":
             if low in {"-c", "-command", "--command"}:
                 self.expect_subcmd = True
-                return False
+                self.subcmd_kind = "shell"
+                return (False, "", None)
+            if "=" in t:
+                lhs, rhs = t.split("=", 1)
+                if lhs.lower() in {"-c", "-command", "--command"}:
+                    self.mode = "user_args"
+                    return (False, "shell", rhs.strip() or None)
             if low in {"-f", "-file"}:
                 self.consume_next = "end_pre_script"
-                return False
+                return (False, "", None)
             if low in {"-executionpolicy", "-ep", "-windowstyle", "-inputformat", "-outputformat"}:
                 self.consume_next = "stay"
-                return False
+                return (False, "", None)
             if t.startswith("-"):
-                return False
+                return (False, "", None)
             self.mode = "user_args"
-            return False
+            return (False, "", None)
 
         if self.mode == "python":
-            if t == "-c":
+            m_py_c = _PYTHON_C_OPT_RE.match(t)
+            if m_py_c:
+                attached = m_py_c.group(1)
+                if attached:
+                    self.mode = "user_args"
+                    return (False, "python", attached)
                 self.expect_subcmd = True
-                return False
+                self.subcmd_kind = "python"
+                return (False, "", None)
             if t == "-m":
                 self.consume_next = "end_pre_script"
-                return False
+                return (False, "", None)
+            if t.startswith("-m") and len(t) > 2:
+                self.mode = "user_args"
+                return (False, "", None)
             if t in {"-W", "-X", "--check-hash-based-pycs"}:
                 self.consume_next = "stay"
-                return False
+                return (False, "", None)
             if t.startswith("-"):
-                return False
+                return (False, "", None)
             self.mode = "user_args"
-            return False
+            return (False, "", None)
 
         if self.mode == "rscript":
-            if t == "-e":
+            if t in {"-e", "--expr"}:
                 self.expect_subcmd = True
-                return False
+                self.subcmd_kind = "rscript"
+                return (False, "", None)
+            if t.startswith("--expr="):
+                attached = t.split("=", 1)[1].strip()
+                self.mode = "user_args"
+                return (False, "rscript", attached or None)
+            if t.startswith("-e") and len(t) > 2:
+                attached = t[2:].strip()
+                self.mode = "user_args"
+                return (False, "rscript", attached or None)
             if t.startswith("-"):
-                return False
+                return (False, "", None)
             self.mode = "user_args"
-            return False
+            return (False, "", None)
 
         # user_args: script flags belong to the user script, not shell subcommands
-        return False
+        return (False, "", None)
 
 
 def _tokenize_windows_argv(raw: str) -> list[tuple[str, bool]]:
@@ -484,81 +553,579 @@ def _token_resolves_existing(tok: str, root: Path | None) -> bool:
         return False
 
 
+def _merge_candidate_tuples(cands: list[tuple[str, bool, bool]]) -> list[tuple[str, bool, bool]]:
+    """Deduplicate `(cand, existing_only, explicit_path)` tuples, preferring non-existing_only and explicit_path."""
+    merged: dict[str, tuple[bool, bool]] = {}
+    for cand, existing_only, explicit_path in cands:
+        cleaned = cand.strip()
+        if not cleaned:
+            continue
+        if cleaned not in merged:
+            merged[cleaned] = (existing_only, explicit_path)
+        else:
+            prev_eo, prev_ep = merged[cleaned]
+            merged[cleaned] = (prev_eo and existing_only, prev_ep or explicit_path)
+    return [(cand, eo, ep) for cand, (eo, ep) in merged.items()]
+
+
+_SUBPROCESS_CALL_NAMES = frozenset({
+    "subprocess.run", "subprocess.Popen", "subprocess.call",
+    "subprocess.check_call", "subprocess.check_output",
+    "subprocess.getoutput", "subprocess.getstatusoutput",
+    "os.system", "os.popen",
+})
+_DIR_ARG0_CALL_NAMES = frozenset({
+    "os.makedirs", "os.mkdir", "os.rmdir", "os.removedirs",
+    "os.listdir", "os.scandir", "os.walk", "os.chdir",
+    "shutil.rmtree", "makedirs", "mkdir", "rmtree", "listdir", "scandir", "walk",
+})
+_DIR_TWO_ARG_CALL_NAMES = frozenset({"shutil.copytree", "copytree"})
+_PATH_CTOR_NAMES = frozenset({
+    "Path", "pathlib.Path", "PurePath", "pathlib.PurePath",
+    "PurePosixPath", "pathlib.PurePosixPath", "PureWindowsPath", "pathlib.PureWindowsPath",
+    "PosixPath", "pathlib.PosixPath", "WindowsPath", "pathlib.WindowsPath",
+})
+_PATH_JOIN_NAMES = frozenset({"os.path.join", "posixpath.join", "ntpath.join"})
+_ARG0_IO_CALL_NAMES = frozenset({
+    "open", "io.open", "codecs.open", "gzip.open", "bz2.open", "lzma.open",
+    "sqlite3.connect", "h5py.File", "glob.glob", "glob.iglob",
+    "os.remove", "os.unlink", "torch.load", "joblib.load", "pickle.load",
+    "np.load", "numpy.load", "np.loadtxt", "numpy.loadtxt",
+    "np.save", "numpy.save", "np.savez", "numpy.savez",
+    "np.savez_compressed", "numpy.savez_compressed", "np.savetxt", "numpy.savetxt",
+    "plt.savefig", "pyplot.savefig", "matplotlib.pyplot.savefig", "plt.imsave", "cv2.imwrite",
+    "pd.read_csv", "pandas.read_csv", "pd.read_json", "pandas.read_json",
+    "pd.read_parquet", "pandas.read_parquet", "pd.read_excel", "pandas.read_excel",
+    "pd.read_pickle", "pandas.read_pickle", "pd.read_feather", "pandas.read_feather",
+    "pd.read_hdf", "pandas.read_hdf", "json.load", "yaml.safe_load", "yaml.load",
+    "toml.load", "tomllib.load",
+})
+_ARG1_IO_CALL_NAMES = frozenset({
+    "torch.save", "pickle.dump", "cPickle.dump", "joblib.dump",
+    "json.dump", "yaml.safe_dump", "yaml.dump", "toml.dump",
+})
+_BOTH_ARG_FILE_CALL_NAMES = frozenset({
+    "shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.move",
+    "os.rename", "os.replace",
+})
+_METHOD_ARG0_IO_ATTRS = frozenset({
+    "to_csv", "to_json", "to_parquet", "to_excel", "to_pickle",
+    "to_feather", "to_hdf", "savefig", "imsave", "imwrite", "save", "write_to_file",
+})
+_PATH_RECEIVER_ATTRS = frozenset({
+    "write_text", "write_bytes", "read_text", "read_bytes", "open", "touch", "unlink",
+})
+_PATH_RECEIVER_TARGET_ATTRS = frozenset({"rename", "replace", "symlink_to", "hardlink_to"})
+_PATH_KWARG_NAMES = frozenset({
+    "file", "path", "fname", "filepath", "filepath_or_buffer", "path_or_buf",
+    "f", "filename", "fp", "stream", "src", "dst", "target", "database", "pathname", "top",
+})
+
+
+def _ast_call_name(node: ast.AST, aliases: dict[str, str] | None = None) -> str:
+    """Return dotted attribute/name string for an AST call target (e.g. 'os.path.join'), resolving import aliases."""
+    if isinstance(node, ast.Name):
+        return aliases.get(node.id, node.id) if aliases else node.id
+    if isinstance(node, ast.Attribute):
+        base = _ast_call_name(node.value, aliases)
+        return f"{base}.{node.attr}" if base else ""
+    return ""
+
+
+def _join_path_parts(parts: list[str]) -> str | None:
+    cleaned = [p for p in parts if p]
+    if not cleaned:
+        return None
+    acc = cleaned[0]
+    for seg in cleaned[1:]:
+        if seg.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[/\\]", seg):
+            acc = seg
+        else:
+            acc = acc.rstrip("/\\") + "/" + seg
+    return acc
+
+
+def _resolve_ast_path_expr(
+    node: ast.AST,
+    env: dict[str, str],
+    *,
+    aliases: dict[str, str] | None = None,
+    depth: int = 0,
+) -> str | None:
+    """Statically resolve AST path expressions (constants, vars, f-strings, Path /, os.path.join, +)."""
+    if depth > 16:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return env.get(node.id)
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for part in node.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                parts.append(part.value)
+            elif isinstance(part, ast.FormattedValue):
+                resolved = _resolve_ast_path_expr(part.value, env, aliases=aliases, depth=depth + 1)
+                parts.append(resolved if (resolved is not None and "\n" not in resolved and "\r" not in resolved) else "*")
+            else:
+                parts.append("*")
+        joined = "".join(parts)
+        if not joined or "\n" in joined or "\r" in joined:
+            return None
+        if "*" in joined:
+            norm_j = joined.replace("\\", "/")
+            has_sep = "/" in norm_j
+            suf = Path(norm_j.replace("*", "x")).suffix.lower()
+            has_suf = (suf in _PROTECTED_CMD_SUFFIXES) or bool(re.search(r"\.[A-Za-z0-9]{1,8}$", norm_j))
+            if not (has_sep or has_suf):
+                return None
+        return joined
+    if isinstance(node, ast.BinOp):
+        if isinstance(node.op, ast.Div):
+            left = _resolve_ast_path_expr(node.left, env, aliases=aliases, depth=depth + 1)
+            right = _resolve_ast_path_expr(node.right, env, aliases=aliases, depth=depth + 1)
+            if left and right:
+                return _join_path_parts([left, right])
+            return None
+        if isinstance(node.op, ast.Add):
+            left = _resolve_ast_path_expr(node.left, env, aliases=aliases, depth=depth + 1)
+            right = _resolve_ast_path_expr(node.right, env, aliases=aliases, depth=depth + 1)
+            if left is not None and right is not None:
+                return left + right
+            return None
+    if isinstance(node, ast.Call):
+        call_name = _ast_call_name(node.func, aliases)
+        if call_name in _PATH_CTOR_NAMES or call_name in _PATH_JOIN_NAMES:
+            if not node.args:
+                return None
+            seg_vals: list[str] = []
+            for arg in node.args:
+                val = _resolve_ast_path_expr(arg, env, aliases=aliases, depth=depth + 1)
+                if val is None:
+                    return None
+                seg_vals.append(val)
+            return _join_path_parts(seg_vals)
+    return None
+
+
+def _extract_quoted_string_candidates(code: str, *, root: Path | None = None) -> list[tuple[str, bool, bool]]:
+    """Extract single-line path/suffix literals from quoted strings without trailing delimiters."""
+    out: list[tuple[str, bool, bool]] = []
+    for m in _QUOTED_STRING_RE.finditer(code):
+        raw_s = m.group(1) if m.group(1) is not None else (m.group(2) or "")
+        if not raw_s or "\n" in raw_s or "\r" in raw_s:
+            continue
+        s = raw_s.strip()
+        if not s or _REMOTE_URL_RE.match(s) or s.startswith("-"):
+            continue
+        s_norm = s.replace("\\\\", "/") if "\\\\" in s else s
+        if s_norm.lower() in _IO_MODE_STRINGS:
+            continue
+        suf = Path(s_norm.replace("\\", "/")).suffix.lower()
+        has_sep = "/" in s_norm or "\\" in s_norm
+        if (suf in _PROTECTED_CMD_SUFFIXES and s_norm != suf) or has_sep:
+            out.append((s_norm, False, False))
+    return _merge_candidate_tuples(out)
+
+
+def _extract_rscript_inline_candidates(
+    code: str, *, depth: int = 0, root: Path | None = None
+) -> list[tuple[str, bool, bool]]:
+    """Extract quoted path/suffix literals from Rscript `-e` / `--expr` code without executing it."""
+    if not code.strip():
+        return []
+    return _extract_quoted_string_candidates(code, root=root)
+
+
+def _extract_python_inline_candidates(
+    code: str, *, depth: int = 0, root: Path | None = None
+) -> list[tuple[str, bool, bool]]:
+    """Statically parse `python -c` inline code via `ast` (never executing it) to extract artifact paths."""
+    src = code.strip()
+    if not src:
+        return []
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return _extract_quoted_string_candidates(src, root=root)
+
+    out: list[tuple[str, bool, bool]] = []
+    env: dict[str, str] = {}
+    aliases: dict[str, str] = {}
+
+    def _emit_path(val: str | None, *, explicit_path: bool, is_dir: bool = False) -> None:
+        if not val or "\n" in val or "\r" in val:
+            return
+        s = val.strip()
+        if not s or s in {".", ".."} or _REMOTE_URL_RE.match(s) or s.startswith("-"):
+            return
+        if s.lower() in _IO_MODE_STRINGS:
+            if explicit_path and root is not None:
+                try:
+                    if (root / s.replace("\\", "/")).is_file():
+                        out.append((s, True, False))
+                except OSError:
+                    pass
+            return
+        if is_dir and "*" not in s and "?" not in s and not s.endswith(("/", "\\")):
+            s = f"{s}/"
+        out.append((s, False, explicit_path))
+
+    def _kwarg_node(call: ast.Call, names: tuple[str, ...]) -> ast.AST | None:
+        for kw in call.keywords:
+            if kw.arg in names:
+                return kw.value
+        return None
+
+    def _visit_expr(node: ast.AST) -> None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            s = node.value.strip()
+            if s and "\n" not in s and "\r" not in s and not _REMOTE_URL_RE.match(s) and not s.startswith("-"):
+                if s.lower() not in _IO_MODE_STRINGS:
+                    suf = Path(s.replace("\\", "/")).suffix.lower()
+                    if (suf in _PROTECTED_CMD_SUFFIXES and s != suf) or (("/" in s or "\\" in s) and not s.endswith(("/", "\\"))):
+                        _emit_path(s, explicit_path=False)
+            return
+
+        if isinstance(node, ast.JoinedStr):
+            resolved = _resolve_ast_path_expr(node, env, aliases=aliases)
+            if resolved is not None:
+                _emit_path(resolved, explicit_path=False)
+            return
+
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Add)):
+            resolved = _resolve_ast_path_expr(node, env, aliases=aliases)
+            if resolved is not None:
+                suf = Path(resolved.replace("\\", "/")).suffix.lower()
+                if "/" in resolved or "\\" in resolved or (suf in _PROTECTED_CMD_SUFFIXES and resolved != suf):
+                    _emit_path(resolved, explicit_path=False)
+                return
+            for child in (node.left, node.right):
+                if not isinstance(child, ast.Constant):
+                    _visit_expr(child)
+            return
+
+        if isinstance(node, ast.Call):
+            call_name = _ast_call_name(node.func, aliases)
+            if call_name in _SUBPROCESS_CALL_NAMES:
+                cmd_node = node.args[0] if node.args else _kwarg_node(node, ("args", "cmd"))
+                if cmd_node is not None and depth < 3:
+                    if isinstance(cmd_node, (ast.List, ast.Tuple)):
+                        argv_items: list[str] = []
+                        ok_all = True
+                        for elt in cmd_node.elts:
+                            r = _resolve_ast_path_expr(elt, env, aliases=aliases)
+                            if r is None:
+                                ok_all = False
+                                break
+                            argv_items.append(r)
+                        if ok_all and argv_items:
+                            out.extend(
+                                _extract_structured_argv_candidates_ex(argv_items, root=root, depth=depth + 1)
+                            )
+                    else:
+                        cmd_str = _resolve_ast_path_expr(cmd_node, env, aliases=aliases)
+                        if cmd_str:
+                            out.extend(_extract_command_candidates_ex(cmd_str, depth=depth + 1, root=root))
+                cwd_node = _kwarg_node(node, ("cwd",))
+                if cwd_node is not None:
+                    cwd_val = _resolve_ast_path_expr(cwd_node, env, aliases=aliases)
+                    if cwd_val and cwd_val not in {".", "..", "/"}:
+                        _emit_path(cwd_val, explicit_path=True, is_dir=True)
+            elif call_name in _DIR_ARG0_CALL_NAMES:
+                p_node = node.args[0] if node.args else _kwarg_node(node, ("path", "top", "name"))
+                if p_node is not None:
+                    _emit_path(_resolve_ast_path_expr(p_node, env, aliases=aliases), explicit_path=True, is_dir=True)
+            elif call_name in _DIR_TWO_ARG_CALL_NAMES:
+                src_n = node.args[0] if len(node.args) >= 1 else _kwarg_node(node, ("src",))
+                dst_n = node.args[1] if len(node.args) >= 2 else _kwarg_node(node, ("dst",))
+                for n_dir in (src_n, dst_n):
+                    if n_dir is not None:
+                        _emit_path(_resolve_ast_path_expr(n_dir, env, aliases=aliases), explicit_path=True, is_dir=True)
+            elif call_name in _PATH_CTOR_NAMES or call_name in _PATH_JOIN_NAMES:
+                resolved = _resolve_ast_path_expr(node, env, aliases=aliases)
+                if resolved is not None:
+                    _emit_path(resolved, explicit_path=(call_name in _PATH_CTOR_NAMES))
+                    return
+                for arg in node.args:
+                    if not isinstance(arg, ast.Constant):
+                        _visit_expr(arg)
+                return
+            elif call_name in _ARG0_IO_CALL_NAMES:
+                p_node = node.args[0] if node.args else _kwarg_node(
+                    node,
+                    ("file", "path", "fname", "filepath", "filepath_or_buffer", "path_or_buf", "filename", "database", "pathname"),
+                )
+                if p_node is not None:
+                    _emit_path(_resolve_ast_path_expr(p_node, env, aliases=aliases), explicit_path=True)
+            elif call_name in _ARG1_IO_CALL_NAMES:
+                p_node = node.args[1] if len(node.args) >= 2 else _kwarg_node(
+                    node, ("f", "file", "filename", "fp", "stream")
+                )
+                if p_node is not None:
+                    _emit_path(_resolve_ast_path_expr(p_node, env, aliases=aliases), explicit_path=True)
+            elif call_name in _BOTH_ARG_FILE_CALL_NAMES:
+                src_n = node.args[0] if len(node.args) >= 1 else _kwarg_node(node, ("src",))
+                dst_n = node.args[1] if len(node.args) >= 2 else _kwarg_node(node, ("dst",))
+                for n_file in (src_n, dst_n):
+                    if n_file is not None:
+                        _emit_path(_resolve_ast_path_expr(n_file, env, aliases=aliases), explicit_path=True)
+            elif isinstance(node.func, ast.Attribute):
+                attr = node.func.attr
+                if attr in {"mkdir", "makedirs", "rmdir"}:
+                    _emit_path(_resolve_ast_path_expr(node.func.value, env, aliases=aliases), explicit_path=True, is_dir=True)
+                elif attr in _PATH_RECEIVER_ATTRS:
+                    _emit_path(_resolve_ast_path_expr(node.func.value, env, aliases=aliases), explicit_path=True)
+                elif attr in _PATH_RECEIVER_TARGET_ATTRS:
+                    _emit_path(_resolve_ast_path_expr(node.func.value, env, aliases=aliases), explicit_path=True)
+                    tgt_n = node.args[0] if node.args else _kwarg_node(node, ("target",))
+                    if tgt_n is not None:
+                        _emit_path(_resolve_ast_path_expr(tgt_n, env, aliases=aliases), explicit_path=True)
+                elif attr in {"glob", "rglob"}:
+                    base = _resolve_ast_path_expr(node.func.value, env, aliases=aliases)
+                    pat_n = node.args[0] if node.args else _kwarg_node(node, ("pattern", "pathname"))
+                    pat = _resolve_ast_path_expr(pat_n, env, aliases=aliases) if pat_n is not None else None
+                    if pat:
+                        pat_clean = pat.lstrip("/\\")
+                        base_clean = base.rstrip("/\\") if base else ""
+                        if attr == "rglob":
+                            g = f"{base_clean}/**/{pat_clean}" if base else f"**/{pat_clean}"
+                        else:
+                            g = f"{base_clean}/{pat_clean}" if base else pat
+                        _emit_path(g, explicit_path=True)
+                elif attr in _METHOD_ARG0_IO_ATTRS:
+                    p_node = node.args[0] if node.args else _kwarg_node(
+                        node, ("fname", "path", "path_or_buf", "filepath_or_buffer", "file", "filename", "fp")
+                    )
+                    if p_node is not None:
+                        _emit_path(_resolve_ast_path_expr(p_node, env, aliases=aliases), explicit_path=True)
+
+            if isinstance(node.func, ast.Attribute):
+                _visit_expr(node.func.value)
+            else:
+                _visit_expr(node.func)
+            for arg in node.args:
+                _visit_expr(arg)
+            for kw in node.keywords:
+                if kw.arg in _PATH_KWARG_NAMES or not isinstance(kw.value, ast.Constant):
+                    _visit_expr(kw.value)
+            return
+
+        for child in ast.iter_child_nodes(node):
+            _visit_expr(child)
+
+    def _visit_stmt(stmt: ast.stmt) -> None:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                if alias.asname:
+                    aliases[alias.asname] = alias.name
+            return
+        if isinstance(stmt, ast.ImportFrom):
+            mod = stmt.module or ""
+            for alias in stmt.names:
+                local_name = alias.asname or alias.name
+                aliases[local_name] = f"{mod}.{alias.name}" if mod else alias.name
+            return
+        if isinstance(stmt, ast.Assign):
+            _visit_expr(stmt.value)
+            val = _resolve_ast_path_expr(stmt.value, env, aliases=aliases)
+            if val is not None:
+                for tgt in stmt.targets:
+                    if isinstance(tgt, ast.Name):
+                        env[tgt.id] = val
+            return
+        if isinstance(stmt, ast.AnnAssign):
+            if stmt.value is not None:
+                _visit_expr(stmt.value)
+                if isinstance(stmt.target, ast.Name):
+                    val = _resolve_ast_path_expr(stmt.value, env, aliases=aliases)
+                    if val is not None:
+                        env[stmt.target.id] = val
+            return
+        if isinstance(stmt, ast.AugAssign):
+            _visit_expr(stmt.value)
+            if isinstance(stmt.target, ast.Name) and stmt.target.id in env:
+                rhs = _resolve_ast_path_expr(stmt.value, env, aliases=aliases)
+                if rhs is not None:
+                    if isinstance(stmt.op, ast.Add):
+                        env[stmt.target.id] = env[stmt.target.id] + rhs
+                    elif isinstance(stmt.op, ast.Div):
+                        joined = _join_path_parts([env[stmt.target.id], rhs])
+                        if joined is not None:
+                            env[stmt.target.id] = joined
+            return
+        if isinstance(stmt, (ast.With, ast.AsyncWith)):
+            for item in stmt.items:
+                _visit_expr(item.context_expr)
+            for s in stmt.body:
+                _visit_stmt(s)
+            return
+        if isinstance(stmt, ast.If):
+            _visit_expr(stmt.test)
+            for s in stmt.body:
+                _visit_stmt(s)
+            for s in stmt.orelse:
+                _visit_stmt(s)
+            return
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            _visit_expr(stmt.iter)
+            for s in stmt.body:
+                _visit_stmt(s)
+            for s in stmt.orelse:
+                _visit_stmt(s)
+            return
+        if isinstance(stmt, ast.While):
+            _visit_expr(stmt.test)
+            for s in stmt.body:
+                _visit_stmt(s)
+            for s in stmt.orelse:
+                _visit_stmt(s)
+            return
+        if isinstance(stmt, ast.Try) or (hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar)):
+            for s in stmt.body:
+                _visit_stmt(s)
+            for h in stmt.handlers:
+                for s in h.body:
+                    _visit_stmt(s)
+            for s in stmt.orelse:
+                _visit_stmt(s)
+            for s in stmt.finalbody:
+                _visit_stmt(s)
+            return
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for s in stmt.body:
+                _visit_stmt(s)
+            return
+        for child in ast.iter_child_nodes(stmt):
+            _visit_expr(child)
+
+    for top_stmt in tree.body:
+        _visit_stmt(top_stmt)
+    return _merge_candidate_tuples(out)
+
+
 def _extract_single_argv_token(
     tok: str,
     *,
     had_quotes: bool = False,
     is_subcmd_arg: bool = False,
+    subcmd_kind: str = "shell",
+    attached_subcmd_payload: str | None = None,
+    allow_subcmd_flags: bool = True,
+    skip_attached_short: bool = False,
     depth: int = 0,
     root: Path | None = None,
     structured_item: bool = False,
     after_double_dash: bool = False,
-) -> list[tuple[str, bool]]:
-    """Extract `(candidate, existing_only)` tuples from a single argv token."""
+) -> list[tuple[str, bool, bool]]:
+    """Extract `(candidate, existing_only, explicit_path)` tuples from a single argv token."""
     t = tok.strip()
     if not t:
         return []
     t_unwrapped = (
         _strip_matching_quotes(t)
-        if (structured_item and len(t) >= 2 and t[0] == t[-1] and t[0] in {'"', "'"})
+        if (
+            structured_item
+            and not (is_subcmd_arg and subcmd_kind in {"python", "rscript"})
+            and len(t) >= 2
+            and t[0] == t[-1]
+            and t[0] in {'"', "'"}
+        )
         else t
     )
-    if (not t_unwrapped.startswith("-") or after_double_dash) and root is not None:
+    if not is_subcmd_arg and (not t_unwrapped.startswith("-") or after_double_dash) and root is not None:
         try:
             if (root / t_unwrapped.replace("\\", "/")).exists():
-                return [(t_unwrapped, False)]
+                return [(t_unwrapped, False, False)]
         except OSError:
             pass
-    if not after_double_dash and depth < 2 and is_subcmd_arg:
-        return _extract_command_candidates(t_unwrapped, depth=depth + 1, root=root)
+    if not after_double_dash and depth < 3 and is_subcmd_arg:
+        if subcmd_kind == "python":
+            return _extract_python_inline_candidates(t_unwrapped, depth=depth + 1, root=root)
+        if subcmd_kind == "rscript":
+            return _extract_rscript_inline_candidates(t_unwrapped, depth=depth + 1, root=root)
+        return _extract_command_candidates_ex(t_unwrapped, depth=depth + 1, root=root)
+    if not after_double_dash and depth < 3 and attached_subcmd_payload is not None:
+        payload = (
+            _strip_matching_quotes(attached_subcmd_payload.strip())
+            if (structured_item and subcmd_kind == "shell")
+            else attached_subcmd_payload.strip()
+        )
+        if not payload:
+            return []
+        if subcmd_kind == "python":
+            if structured_item and len(payload) >= 2 and payload[0] == payload[-1] and payload[0] in {'"', "'"}:
+                try:
+                    mod = ast.parse(payload)
+                    if (
+                        len(mod.body) == 1
+                        and isinstance(mod.body[0], ast.Expr)
+                        and isinstance(mod.body[0].value, ast.Constant)
+                        and isinstance(mod.body[0].value.value, str)
+                    ):
+                        payload = mod.body[0].value.value
+                except SyntaxError:
+                    payload = _strip_matching_quotes(payload)
+            return _extract_python_inline_candidates(payload, depth=depth + 1, root=root)
+        if subcmd_kind == "rscript":
+            if structured_item:
+                payload = _strip_matching_quotes(payload)
+            return _extract_rscript_inline_candidates(payload, depth=depth + 1, root=root)
+        if _token_resolves_existing(payload, root):
+            return [(payload, False, False)]
+        out_att = [(payload, False, False)]
+        out_att.extend(_extract_command_candidates_ex(payload, depth=depth + 1, root=root))
+        return out_att
     if "=" in t_unwrapped:
         lhs, rhs = t_unwrapped.split("=", 1)
         if _ASSIGN_LHS_RE.match(lhs):
             rhs_clean = _strip_matching_quotes(rhs.strip()) if structured_item else rhs.strip()
-            out: list[tuple[str, bool]] = []
+            out: list[tuple[str, bool, bool]] = []
             if rhs_clean:
-                out.append((rhs_clean, False))
-                if depth < 2 and (
-                    (lhs.lower() in _LONG_SUBCMD_FLAGS and not _token_resolves_existing(rhs_clean, root))
+                out.append((rhs_clean, False, False))
+                if depth < 3 and (
+                    (allow_subcmd_flags and lhs.lower() in _LONG_SUBCMD_FLAGS and not _token_resolves_existing(rhs_clean, root))
                     or _looks_like_subcommand(rhs_clean, root=root)
                 ):
-                    out.extend(_extract_command_candidates(rhs_clean, depth=depth + 1, root=root))
+                    out.extend(_extract_command_candidates_ex(rhs_clean, depth=depth + 1, root=root))
             return out
     if t_unwrapped.startswith("-"):
         if after_double_dash:
-            return [(t_unwrapped, False)]
+            return [(t_unwrapped, False, False)]
         if root is not None:
             try:
                 if (root / t_unwrapped.replace("\\", "/")).exists():
-                    return [(t_unwrapped, False)]
+                    return [(t_unwrapped, False, False)]
             except OSError:
                 pass
-        m_short = _SHORT_ATTACHED_FLAG_RE.match(t_unwrapped)
+        m_short = None if skip_attached_short else _SHORT_ATTACHED_FLAG_RE.match(t_unwrapped)
         if m_short:
             attached = _strip_matching_quotes(m_short.group(1).strip()) if structured_item else m_short.group(1).strip()
             if attached:
                 has_sep = "/" in attached or "\\" in attached
-                return [(attached, not (structured_item and has_sep))]
-        return [(t_unwrapped, True)]
+                return [(attached, not (structured_item and has_sep), False)]
+        return [(t_unwrapped, True, False)]
     m_win = _WIN_SLASH_FLAG_RE.match(t_unwrapped)
     if m_win:
         win_rhs = _strip_matching_quotes(m_win.group(1).strip()) if structured_item else m_win.group(1).strip()
         if win_rhs:
             has_sep = "/" in win_rhs or "\\" in win_rhs
-            return [(win_rhs, not (structured_item and has_sep))]
+            return [(win_rhs, not (structured_item and has_sep), False)]
         return []
-    out = [(t_unwrapped, False)]
-    if (had_quotes or structured_item) and depth < 2 and (
+    out = [(t_unwrapped, False, False)]
+    if (had_quotes or structured_item) and depth < 3 and (
         _looks_like_subcommand(t_unwrapped, root=root)
         or (structured_item and _looks_like_shell_command_line(t_unwrapped, root=root))
     ):
-        out.extend(_extract_command_candidates(t_unwrapped, depth=depth + 1, root=root))
+        out.extend(_extract_command_candidates_ex(t_unwrapped, depth=depth + 1, root=root))
     return out
 
 
-def _extract_structured_argv_candidates(seq: list[str], root: Path | None = None) -> list[tuple[str, bool]]:
-    """Extract candidates from a pre-tokenized `list[str]` argv array without resplitting elements."""
-    cands: list[tuple[str, bool]] = []
+def _extract_structured_argv_candidates_ex(
+    seq: list[str], root: Path | None = None, *, depth: int = 0
+) -> list[tuple[str, bool, bool]]:
+    """Extract `(candidate, existing_only, explicit_path)` tuples from a pre-tokenized `list[str]` argv array."""
+    cands: list[tuple[str, bool, bool]] = []
     tracker = _SubcmdTracker()
     after_double_dash = False
     for raw_item in seq:
@@ -569,33 +1136,40 @@ def _extract_structured_argv_candidates(seq: list[str], root: Path | None = None
             after_double_dash = True
             tracker.mode = "user_args"
             tracker.expect_subcmd = False
+            tracker.subcmd_kind = ""
             continue
-        is_subcmd = False if after_double_dash else tracker.step(item)
+        allow_subcmd_flags = False if after_double_dash else tracker.allows_subcmd_flags()
+        is_subcmd, subcmd_kind, attached_payload = (
+            (False, "", None) if after_double_dash else tracker.step_ex(item)
+        )
+        skip_attached_short = False if after_double_dash else tracker.expect_subcmd
         cands.extend(
             _extract_single_argv_token(
                 item,
                 had_quotes=False,
                 is_subcmd_arg=is_subcmd,
-                depth=0,
+                subcmd_kind=subcmd_kind,
+                attached_subcmd_payload=attached_payload,
+                allow_subcmd_flags=allow_subcmd_flags,
+                skip_attached_short=skip_attached_short,
+                depth=depth,
                 root=root,
                 structured_item=True,
                 after_double_dash=after_double_dash,
             )
         )
-    merged: dict[str, bool] = {}
-    for cand, existing_only in cands:
-        cleaned = cand.strip()
-        if not cleaned:
-            continue
-        if cleaned not in merged:
-            merged[cleaned] = existing_only
-        elif not existing_only:
-            merged[cleaned] = False
-    return list(merged.items())
+    return _merge_candidate_tuples(cands)
 
 
-def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = None) -> list[tuple[str, bool]]:
-    """Extract `(candidate, existing_only)` tuples via dual Windows CommandLineToArgvW and POSIX shell passes."""
+def _extract_structured_argv_candidates(seq: list[str], root: Path | None = None) -> list[tuple[str, bool]]:
+    """Extract `(candidate, existing_only)` tuples from a pre-tokenized `list[str]` argv array."""
+    return [(cand, eo) for cand, eo, _ep in _extract_structured_argv_candidates_ex(seq, root=root)]
+
+
+def _extract_command_candidates_ex(
+    raw: str, depth: int = 0, root: Path | None = None
+) -> list[tuple[str, bool, bool]]:
+    """Extract `(candidate, existing_only, explicit_path)` tuples via dual Windows and POSIX shell passes."""
     raw_stripped = raw.strip()
     if root is not None:
         m_whole = _WHOLE_FLAG_ASSIGN_RE.match(raw_stripped)
@@ -603,7 +1177,7 @@ def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = No
             whole_rhs = _strip_matching_quotes(m_whole.group(1).strip())
             try:
                 if whole_rhs and (root / whole_rhs.replace("\\", "/")).exists():
-                    return [(whole_rhs, False)]
+                    return [(whole_rhs, False, False)]
             except OSError:
                 pass
 
@@ -611,7 +1185,7 @@ def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = No
     posix_tokens = _tokenize_posix_shell(raw)
     if not win_tokens and not posix_tokens:
         return []
-    cands: list[tuple[str, bool]] = []
+    cands: list[tuple[str, bool, bool]] = []
     suppressed_posix_substrings: set[str] = set()
     multi_single_quotes = raw.count("'") >= 2
 
@@ -630,11 +1204,32 @@ def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = No
             win_after_dd = True
             win_tracker.mode = "user_args"
             win_tracker.expect_subcmd = False
+            win_tracker.subcmd_kind = ""
             continue
+        m_py_sq = _PYTHON_C_OPT_RE.match(wtok) if win_tracker.mode == "python" else None
+        if multi_single_quotes and not win_after_dd and (
+            (win_tracker.expect_subcmd and wtok.startswith("'"))
+            or (m_py_sq is not None and m_py_sq.group(1).startswith("'"))
+            or (win_tracker.mode == "rscript" and (wtok.startswith("-e'") or wtok.startswith("--expr='")))
+        ):
+            if len(wtok) > 1 and wtok.endswith("'") and not (
+                wtok.startswith("'") and len(wtok) == 1
+            ) and not wtok.endswith("='"):
+                win_tracker.step_ex(wtok)
+                continue
+            close_j = next(
+                (j for j in range(idx + 1, len(win_tokens)) if win_tokens[j][0].endswith("'")),
+                -1,
+            )
+            if close_j != -1:
+                span_joined = " ".join(win_tokens[k][0] for k in range(idx, close_j + 1))
+                win_tracker.step_ex(span_joined)
+                win_skip_until = close_j
+                continue
         if multi_single_quotes and not wquoted and not _token_resolves_existing(wtok, root):
             if wtok.startswith("'") or "='" in wtok or ":'" in wtok:
                 if wtok.endswith("'") and len(wtok) > 1 and not wtok.endswith("='") and not wtok.endswith(":'"):
-                    win_tracker.step(wtok.strip("'"))
+                    win_tracker.step_ex(wtok.strip("'"))
                     continue
                 close_j = next(
                     (
@@ -661,47 +1256,98 @@ def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = No
                         for t in span_toks[1:]
                     )
                     if inner_exists or win_tracker.expect_subcmd or not has_flag_inside:
-                        win_tracker.step(span_joined.replace("'", "") if "=" in span_joined[: q_pos + 1] else (inner or wtok))
+                        win_tracker.step_ex(
+                            span_joined.replace("'", "") if "=" in span_joined[: q_pos + 1] else (inner or wtok)
+                        )
                         win_skip_until = close_j
                         continue
-        if not wquoted and wtok.endswith("\\") and idx + 1 < len(win_tokens) and root is not None:
-            chain_parts = [wtok[:-1]]
-            j = idx + 1
-            while j + 1 < len(win_tokens) and not win_tokens[j][1] and win_tokens[j][0].endswith("\\"):
-                chain_parts.append(win_tokens[j][0][:-1])
-                j += 1
-            if not win_tokens[j][1]:
-                chain_parts.append(win_tokens[j][0])
-                merged_try = " ".join(chain_parts).replace("\\", "/")
-                if "=" in merged_try:
-                    _l, _r = merged_try.split("=", 1)
-                    if _ASSIGN_LHS_RE.match(_l):
-                        merged_try = _r
-                dir_try = wtok[:-1].replace("\\", "/")
-                if "=" in dir_try:
-                    _l, _r = dir_try.split("=", 1)
-                    if _ASSIGN_LHS_RE.match(_l):
-                        dir_try = _r
-                try:
-                    if (root / merged_try).exists() and not (root / dir_try).is_dir():
-                        win_tracker.step(" ".join(chain_parts))
-                        win_skip_until = j
+        if not wquoted and wtok.endswith("\\") and not wtok.endswith("\\\\") and idx + 1 < len(win_tokens):
+            first_raw = wtok[:-1]
+            if "=" in first_raw:
+                _lhs, _rhs = first_raw.split("=", 1)
+                if _ASSIGN_LHS_RE.match(_lhs):
+                    first_raw = _rhs
+            if not ("\\" in first_raw and "/" not in first_raw):
+                chain_parts = [wtok[:-1]]
+                j = idx + 1
+                while j < len(win_tokens) and not win_tokens[j][1]:
+                    ntok = win_tokens[j][0]
+                    if (
+                        ntok.startswith("--")
+                        or bool(re.match(r"^-[A-Za-z]+$", ntok))
+                        or ("=" in ntok and bool(_ASSIGN_LHS_RE.match(ntok.split("=", 1)[0])))
+                        or bool(_WIN_SLASH_FLAG_RE.match(ntok))
+                        or ntok in _SHELL_DELIMS
+                        or ntok in {"&&", "||"}
+                        or (("/" in ntok or "\\" in ntok) and _token_resolves_existing(ntok, root))
+                    ):
+                        break
+                    if ntok.endswith("\\") and not ntok.endswith("\\\\"):
+                        chain_parts.append(ntok[:-1])
+                        j += 1
                         continue
-                except OSError:
-                    pass
+                    chain_parts.append(ntok)
+                    j += 1
+                    break
+                if len(chain_parts) > 1:
+                    merged_tok = " ".join(chain_parts)
+                    merged_path = merged_tok.replace("\\", "/")
+                    if "=" in merged_path:
+                        _l, _r = merged_path.split("=", 1)
+                        if _ASSIGN_LHS_RE.match(_l):
+                            merged_path = _r
+                    dir_try = first_raw.replace("\\", "/")
+                    is_existing_dir = False
+                    merged_exists = False
+                    if root is not None:
+                        try:
+                            is_existing_dir = (root / dir_try).is_dir()
+                            merged_exists = (root / merged_path).exists()
+                        except OSError:
+                            pass
+                    if not is_existing_dir or merged_exists:
+                        allow_subcmd_flags = False if win_after_dd else win_tracker.allows_subcmd_flags()
+                        is_subcmd, subcmd_kind, attached_payload = (
+                            (False, "", None) if win_after_dd else win_tracker.step_ex(merged_tok)
+                        )
+                        skip_attached_short = False if win_after_dd else win_tracker.expect_subcmd
+                        cands.extend(
+                            _extract_single_argv_token(
+                                merged_tok,
+                                had_quotes=False,
+                                is_subcmd_arg=is_subcmd,
+                                subcmd_kind=subcmd_kind,
+                                attached_subcmd_payload=attached_payload,
+                                allow_subcmd_flags=allow_subcmd_flags,
+                                skip_attached_short=skip_attached_short,
+                                depth=depth,
+                                root=root,
+                                after_double_dash=win_after_dd,
+                            )
+                        )
+                        win_skip_until = j - 1
+                        continue
 
-        is_subcmd = False if win_after_dd else win_tracker.step(wtok)
+        allow_subcmd_flags = False if win_after_dd else win_tracker.allows_subcmd_flags()
+        is_subcmd, subcmd_kind, attached_payload = (
+            (False, "", None) if win_after_dd else win_tracker.step_ex(wtok)
+        )
+        skip_attached_short = False if win_after_dd else win_tracker.expect_subcmd
         wcands = _extract_single_argv_token(
             wtok,
             had_quotes=wquoted,
             is_subcmd_arg=is_subcmd,
+            subcmd_kind=subcmd_kind,
+            attached_subcmd_payload=attached_payload,
+            allow_subcmd_flags=allow_subcmd_flags,
+            skip_attached_short=skip_attached_short,
             depth=depth,
             root=root,
             after_double_dash=win_after_dd,
         )
         cands.extend(wcands)
         if not wquoted and any(ch in wtok for ch in _WIN_LEGAL_SHELL_CHARS) and root is not None:
-            for wc, _eo in wcands:
+            for wc, _eo, _ep in wcands:
                 try:
                     if (root / wc.replace("\\", "/")).exists():
                         for frag in re.split(r"[&;()]+", wc):
@@ -722,31 +1368,36 @@ def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = No
             pos_after_dd = True
             pos_tracker.mode = "user_args"
             pos_tracker.expect_subcmd = False
+            pos_tracker.subcmd_kind = ""
             continue
-        is_subcmd = False if pos_after_dd else pos_tracker.step(ptok)
+        allow_subcmd_flags = False if pos_after_dd else pos_tracker.allows_subcmd_flags()
+        is_subcmd, subcmd_kind, attached_payload = (
+            (False, "", None) if pos_after_dd else pos_tracker.step_ex(ptok)
+        )
+        skip_attached_short = False if pos_after_dd else pos_tracker.expect_subcmd
         pcands = _extract_single_argv_token(
             ptok,
             had_quotes=pquoted,
             is_subcmd_arg=is_subcmd,
+            subcmd_kind=subcmd_kind,
+            attached_subcmd_payload=attached_payload,
+            allow_subcmd_flags=allow_subcmd_flags,
+            skip_attached_short=skip_attached_short,
             depth=depth,
             root=root,
             after_double_dash=pos_after_dd,
         )
-        for pc, peo in pcands:
+        for pc, peo, pep in pcands:
             if not pquoted and pc in suppressed_posix_substrings:
                 continue
-            cands.append((pc, peo))
+            cands.append((pc, peo, pep))
 
-    merged: dict[str, bool] = {}
-    for cand, existing_only in cands:
-        cleaned = cand.strip()
-        if not cleaned:
-            continue
-        if cleaned not in merged:
-            merged[cleaned] = existing_only
-        elif not existing_only:
-            merged[cleaned] = False
-    return list(merged.items())
+    return _merge_candidate_tuples(cands)
+
+
+def _extract_command_candidates(raw: str, depth: int = 0, root: Path | None = None) -> list[tuple[str, bool]]:
+    """Extract `(candidate, existing_only)` tuples via dual Windows CommandLineToArgvW and POSIX shell passes."""
+    return [(cand, eo) for cand, eo, _ep in _extract_command_candidates_ex(raw, depth=depth, root=root)]
 
 
 def _compile_workspace_glob_regexes(raw_pat: str, root: Path) -> list[re.Pattern[str]]:
@@ -794,6 +1445,7 @@ def _compile_workspace_glob_regexes(raw_pat: str, root: Path) -> list[re.Pattern
                     inner = p[i + 1 : j]
                     if inner.startswith("!"):
                         inner = "^" + inner[1:]
+                    inner = inner.replace("--", r"\-\-")
                     out.append("[" + inner + "]")
                     i = j + 1
                 else:
@@ -1893,7 +2545,9 @@ def _collect_protected_write_targets(
                 else:
                     _add_norm_file(safe_m)
 
-    def _register_command_candidate(cand: str, *, existing_only: bool = False) -> None:
+    def _register_command_candidate(
+        cand: str, *, existing_only: bool = False, explicit_path: bool = False
+    ) -> None:
         cleaned = cand.strip().replace("\\", "/")
         if not cleaned or cleaned.lower() in _COMMAND_INTERPRETERS or _REMOTE_URL_RE.match(cleaned):
             return
@@ -1913,7 +2567,9 @@ def _collect_protected_write_targets(
                 if tok_p.is_dir() or (not existing_only and cmd_dir_hint):
                     _add_protected_dir(tok_p)
                     _walk_safe_dir(tok_p)
-                elif tok_p.is_file() or (not existing_only and tok_p.suffix.lower() in _PROTECTED_CMD_SUFFIXES):
+                elif tok_p.is_file() or (
+                    not existing_only and (explicit_path or tok_p.suffix.lower() in _PROTECTED_CMD_SUFFIXES)
+                ):
                     _add_norm_file(tok_p)
         if not existing_only and has_glob_meta and not (not has_star_q and not tok_err and tok_p is not None and tok_p.exists()):
             protected_glob_regexes.extend(_compile_workspace_glob_regexes(cleaned, root))
@@ -1940,7 +2596,12 @@ def _collect_protected_write_targets(
                     _walk_safe_dir(safe_p)
                 else:
                     _add_norm_file(safe_p)
-        if has_glob_meta and not (not has_star_q and not err and safe_p is not None and safe_p.exists()):
+        is_raw_cmd_line = allow_command_tokens and _looks_like_shell_command_line(s, root=root)
+        if (
+            has_glob_meta
+            and not is_raw_cmd_line
+            and not (not has_star_q and not err and safe_p is not None and safe_p.exists())
+        ):
             protected_glob_regexes.extend(_compile_workspace_glob_regexes(s, root))
             glob_pat = s if Path(s).is_absolute() else str(root / s)
             _register_glob_matches(glob_pat)
@@ -1948,8 +2609,10 @@ def _collect_protected_write_targets(
                 escaped_pat = "".join("[[]" if ch == "[" else ch for ch in glob_pat)
                 _register_glob_matches(escaped_pat)
         if allow_command_tokens and (has_star_q or err or safe_p is None or not safe_p.exists()):
-            for cand, existing_only in _extract_command_candidates(raw, root=root):
-                _register_command_candidate(cand, existing_only=existing_only)
+            for cand, existing_only, explicit_path in _extract_command_candidates_ex(raw, root=root):
+                _register_command_candidate(
+                    cand, existing_only=existing_only, explicit_path=explicit_path
+                )
 
     def _register_any(
         val: Any,
@@ -1975,8 +2638,12 @@ def _collect_protected_write_targets(
                         len(strs) == 1 and bool(_WHOLE_FLAG_ASSIGN_RE.match(first_s))
                     )
                     if is_argv_vec:
-                        for cand, existing_only in _extract_structured_argv_candidates(strs, root=root):
-                            _register_command_candidate(cand, existing_only=existing_only)
+                        for cand, existing_only, explicit_path in _extract_structured_argv_candidates_ex(
+                            strs, root=root
+                        ):
+                            _register_command_candidate(
+                                cand, existing_only=existing_only, explicit_path=explicit_path
+                            )
                         return
             for item in val:
                 _register_any(
