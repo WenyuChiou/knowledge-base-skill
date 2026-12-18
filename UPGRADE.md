@@ -15,6 +15,14 @@ backup checklist + a historical appendix for very old releases.
 
 > **Backup first.** Before any upgrade that crosses a major version: copy your `~/.research_hub/` config dir AND your vault's `.research_hub/` dir somewhere safe. The vault `.md` files don't need backup (they're never destructively modified by upgrades).
 
+## v1.7 -> v1.13
+
+### Released through v1.13.0 (Writing 2.0.1–2.3.0 Compatibility, Analysis Verifier & 4-Mode Citation Sync)
+
+- Upgrade directly with `pip install -U research-hub-pipeline` (no manual migration for existing vaults, SQLite workspace ledgers, or `.research/` manifests).
+- **Writing adapter compatibility (`2.0.1` pinned producer / `2.3.0` compatible):** Auto-discovery inspects local `adapter.json` SHA-256 manifests for `academic-writing-skills` (`1.8.0` through `2.3.0`). The CI-pinned baseline in [`docs/workspace-writing-source.json`](docs/workspace-writing-source.json) is `2.0.1` (`92485abbfd94db239d57dd8f817cc921984b0179`, manifest SHA-256 `47a0d0cbc7509f003b876188ad24cb9b4ab91a6da5b92a4452d0a3a94cacbe6c`).
+- **`v1.13.0` 4-mode citation verification & clean sync:** Run `research-hub context verify-citations` / `research-hub context sync-citations` (or MCP `verify_manuscript_citations` / `sync_manuscript_citations`) across standalone `.paper/`, Obsidian-only, Zotero-only, or Zotero + Obsidian workflows (`--clean` removes generated artifacts safely).
+
 ## v1.6 -> v1.7
 
 ### Released in v1.7.0 (Writing 1.8.0 Integration & Opt-In Submission Readiness)
