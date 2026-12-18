@@ -373,7 +373,16 @@ def _entrypoint_tool_error(exc: Exception, cluster_slug: str | None = None) -> d
 # unregistered slug-like kwarg raises instead of silently passing it through.
 _IDENTIFIER_PARAM_NAMES = frozenset({"identifier", "doi_or_slug"})
 _SLUG_PARAM_NAMES = frozenset(
-    {"cluster", "cluster_slug", "slug", "crystal_slug", "to_cluster", "source", "into"}
+    {
+        "cluster",
+        "cluster_slug",
+        "slug",
+        "crystal_slug",
+        "manuscript_slug",
+        "to_cluster",
+        "source",
+        "into",
+    }
 )
 _VALIDATED_PARAM_NAMES = _SLUG_PARAM_NAMES | _IDENTIFIER_PARAM_NAMES
 
@@ -4220,13 +4229,14 @@ def verify_manuscript_citations(
 ) -> dict[str, Any]:
     """Extract and verify manuscript citations against Zotero, Obsidian, local sources, and optional enrichment."""
     try:
+        validated_ms = _validate_mcp_args(manuscript_slug=manuscript_slug or None)["manuscript_slug"]
         from research_hub.citation_verifier import verify_manuscript_citations as _verify_citations
 
         return _verify_citations(
             project_root=project_root,
             manuscript=manuscript,
             bib=bib,
-            manuscript_slug=manuscript_slug,
+            manuscript_slug=validated_ms,  # type: ignore[arg-type]
             zotero_mode=zotero_mode,
             obsidian_mode=obsidian_mode,
             obsidian_vault=obsidian_vault,
@@ -4258,18 +4268,22 @@ def sync_manuscript_citations(
 ) -> dict[str, Any]:
     """Idempotent 4-mode citation sync to Obsidian and Zotero (dry-run by default unless apply=True)."""
     try:
+        validated = _validate_mcp_args(
+            manuscript_slug=manuscript_slug or None,
+            cluster=cluster or None,
+        )
         from research_hub.citation_verifier import sync_manuscript_citations as _sync_citations
 
         return _sync_citations(
             project_root=project_root,
             manuscript=manuscript,
             bib=bib,
-            manuscript_slug=manuscript_slug,
+            manuscript_slug=validated["manuscript_slug"],  # type: ignore[arg-type]
             zotero_mode=zotero_mode,
             obsidian_mode=obsidian_mode,
             obsidian_vault=obsidian_vault,
             enrichment=enrichment,
-            cluster=cluster,
+            cluster=validated["cluster"],  # type: ignore[arg-type]
             approve_candidates=approve_candidates,
             attach_pdfs=attach_pdfs,
             offline_trust_identifiers=offline_trust_identifiers,
