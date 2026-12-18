@@ -1,7 +1,7 @@
 {
   "name": "research-workspace",
   "description": "13 research-hub skills, including empirical data/model/figure verification, a resumable human-in-the-loop workflow orchestrator, literature triage, context compression, project orientation, research design, verified multi-agent routing, NotebookLM brief verification, paper memory and summaries, Zotero curation, gap-to-topic decisions, and the research-hub CLI operator. Auto-discovered from skills/<name>/SKILL.md.",
-  "version": "0.5.63",
+  "version": "0.5.64",
   "author": {
     "name": "Wenyu Chiou"
   },

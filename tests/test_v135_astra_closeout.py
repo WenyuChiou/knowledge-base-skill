@@ -908,7 +908,7 @@ def test_v135_kana_dakuten_and_cjk_surname_preservation_in_cross_vault_import(
 
 
 def test_v135_version_bumping_in_sync() -> None:
-    assert pkg_version == "1.12.9"
+    assert pkg_version == "1.12.10"
 
 
 # ---------------------------------------------------------------------------

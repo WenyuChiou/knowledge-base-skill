@@ -653,6 +653,10 @@ _METHOD_ARG0_IO_ATTRS = frozenset({
     "to_csv", "to_json", "to_parquet", "to_excel", "to_pickle",
     "to_feather", "to_hdf", "savefig", "imsave", "imwrite", "save", "write_to_file",
 })
+_DISPLAY_CALL_NAMES = frozenset({
+    "print", "logging.debug", "logging.info", "logging.warning", "logging.error", "logging.critical",
+    "warnings.warn",
+})
 _PATH_RECEIVER_ATTRS = frozenset({
     "write_text", "write_bytes", "read_text", "read_bytes", "open", "touch", "unlink",
 })
@@ -949,6 +953,73 @@ def _is_ast_path_obj(
     return False
 
 
+def _is_ast_platform_path_str(
+    node: ast.AST,
+    *,
+    aliases: dict[str, str] | None = None,
+    path_vars: set[str] | None = None,
+    path_str_vars: set[str] | None = None,
+) -> bool:
+    """Return True when an AST string expression may vary across platforms (e.g. `str(Path)`, `os.path.join`)."""
+    if isinstance(node, ast.Name):
+        return (path_str_vars is not None and node.id in path_str_vars) or (
+            path_vars is not None and node.id in path_vars
+        )
+    if isinstance(node, ast.Call):
+        cname = _ast_call_name(node.func, aliases)
+        if cname in _PATH_JOIN_NAMES or cname in _PATH_CTOR_NAMES or cname in {"os.fspath", "fspath"}:
+            return True
+        if isinstance(node.func, ast.Name) and node.func.id in {"str", "repr", "ascii"} and node.args:
+            return _is_ast_path_obj(node.args[0], aliases, path_vars) or _is_ast_platform_path_str(
+                node.args[0], aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+            )
+        if isinstance(node.func, ast.Attribute):
+            if _is_ast_path_obj(node.func.value, aliases, path_vars) or _is_ast_platform_path_str(
+                node.func.value, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+            ):
+                return True
+        return False
+    if isinstance(node, ast.Subscript):
+        return _is_ast_platform_path_str(
+            node.value, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+        )
+    if isinstance(node, ast.JoinedStr):
+        for part in node.values:
+            if isinstance(part, ast.FormattedValue) and (
+                _is_ast_path_obj(part.value, aliases, path_vars)
+                or _is_ast_platform_path_str(
+                    part.value, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+                )
+            ):
+                return True
+        return False
+    if isinstance(node, ast.BinOp):
+        if isinstance(node.op, ast.Div):
+            return (
+                _is_ast_path_obj(node.left, aliases, path_vars)
+                or _is_ast_path_obj(node.right, aliases, path_vars)
+                or _is_ast_platform_path_str(
+                    node.left, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+                )
+                or _is_ast_platform_path_str(
+                    node.right, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+                )
+            )
+        if isinstance(node.op, (ast.Add, ast.Mult)):
+            return _is_ast_platform_path_str(
+                node.left, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+            ) or _is_ast_platform_path_str(
+                node.right, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+            )
+        return False
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return any(
+            _is_ast_platform_path_str(elt, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars)
+            for elt in node.elts
+        )
+    return False
+
+
 def _resolve_ast_bool(
     node: ast.AST,
     env: dict[str, str],
@@ -956,6 +1027,7 @@ def _resolve_ast_bool(
     aliases: dict[str, str] | None = None,
     scalars: dict[str, Any] | None = None,
     path_vars: set[str] | None = None,
+    path_str_vars: set[str] | None = None,
     depth: int = 0,
 ) -> bool | None:
     """Statically evaluate safe boolean AST expressions (`not`, `and`/`or`, comparisons, scalar truthiness)."""
@@ -971,7 +1043,13 @@ def _resolve_ast_bool(
         return None
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         inner = _resolve_ast_bool(
-            node.operand, env, aliases=aliases, scalars=scalars, path_vars=path_vars, depth=depth + 1
+            node.operand,
+            env,
+            aliases=aliases,
+            scalars=scalars,
+            path_vars=path_vars,
+            path_str_vars=path_str_vars,
+            depth=depth + 1,
         )
         return (not inner) if inner is not None else None
     if isinstance(node, ast.BoolOp):
@@ -979,7 +1057,13 @@ def _resolve_ast_bool(
             saw_none = False
             for val_node in node.values:
                 b_val = _resolve_ast_bool(
-                    val_node, env, aliases=aliases, scalars=scalars, path_vars=path_vars, depth=depth + 1
+                    val_node,
+                    env,
+                    aliases=aliases,
+                    scalars=scalars,
+                    path_vars=path_vars,
+                    path_str_vars=path_str_vars,
+                    depth=depth + 1,
                 )
                 if b_val is False:
                     return False
@@ -990,7 +1074,13 @@ def _resolve_ast_bool(
             saw_none = False
             for val_node in node.values:
                 b_val = _resolve_ast_bool(
-                    val_node, env, aliases=aliases, scalars=scalars, path_vars=path_vars, depth=depth + 1
+                    val_node,
+                    env,
+                    aliases=aliases,
+                    scalars=scalars,
+                    path_vars=path_vars,
+                    path_str_vars=path_str_vars,
+                    depth=depth + 1,
                 )
                 if b_val is True:
                     return True
@@ -999,8 +1089,18 @@ def _resolve_ast_bool(
             return None if saw_none else False
         return None
     if isinstance(node, ast.Compare):
-        if _is_ast_path_obj(node.left, aliases=aliases, path_vars=path_vars) or any(
-            _is_ast_path_obj(comp, aliases=aliases, path_vars=path_vars) for comp in node.comparators
+        if (
+            _is_ast_path_obj(node.left, aliases=aliases, path_vars=path_vars)
+            or _is_ast_platform_path_str(
+                node.left, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+            )
+            or any(
+                _is_ast_path_obj(comp, aliases=aliases, path_vars=path_vars)
+                or _is_ast_platform_path_str(
+                    comp, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+                )
+                for comp in node.comparators
+            )
         ):
             return None
         def _resolve_cmp_operand(n: ast.AST) -> tuple[bool, Any]:
@@ -1085,7 +1185,9 @@ def _resolve_ast_bool(
                 return False
             cur = nxt
         return True
-    if _is_ast_path_obj(node, aliases=aliases, path_vars=path_vars):
+    if _is_ast_path_obj(node, aliases=aliases, path_vars=path_vars) or _is_ast_platform_path_str(
+        node, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+    ):
         return None
     sval = _resolve_ast_scalar(node, env, aliases=aliases, scalars=scalars, depth=depth + 1)
     if sval is not None:
@@ -1204,6 +1306,7 @@ def _extract_python_inline_candidates(
     env: dict[str, str] = {}
     scalars: dict[str, Any] = {}
     path_vars: set[str] = set()
+    path_str_vars: set[str] = set()
     aliases: dict[str, str] = {}
 
     def _res_path(n: ast.AST) -> str | None:
@@ -1216,6 +1319,7 @@ def _extract_python_inline_candidates(
         env.pop(name, None)
         scalars.pop(name, None)
         path_vars.discard(name)
+        path_str_vars.discard(name)
 
     def _purge_target(tgt: ast.AST | None) -> None:
         if tgt is None:
@@ -1226,7 +1330,9 @@ def _extract_python_inline_candidates(
             for elt in tgt.elts:
                 _purge_target(elt)
 
-    def _bind_target(tgt: ast.AST, sval: Any, pval: str | None, *, is_path: bool = False) -> None:
+    def _bind_target(
+        tgt: ast.AST, sval: Any, pval: str | None, *, is_path: bool = False, is_path_str: bool = False
+    ) -> None:
         if isinstance(tgt, ast.Name):
             if pval is not None:
                 env[tgt.id] = pval
@@ -1234,9 +1340,14 @@ def _extract_python_inline_candidates(
                 env.pop(tgt.id, None)
             if is_path:
                 path_vars.add(tgt.id)
+                path_str_vars.discard(tgt.id)
                 scalars.pop(tgt.id, None)
             else:
                 path_vars.discard(tgt.id)
+                if is_path_str:
+                    path_str_vars.add(tgt.id)
+                else:
+                    path_str_vars.discard(tgt.id)
                 if sval is not None:
                     scalars[tgt.id] = sval
                 else:
@@ -1267,6 +1378,21 @@ def _extract_python_inline_candidates(
             if kw.arg in names:
                 return kw.value
         return None
+
+    def _visit_display_arg(arg: ast.AST) -> None:
+        """Inspect non-literal nested I/O calls inside display/logging calls without extracting bare message literals."""
+        if isinstance(arg, ast.Constant):
+            return
+        if isinstance(arg, ast.JoinedStr):
+            for part in arg.values:
+                if isinstance(part, ast.FormattedValue):
+                    _visit_display_arg(part.value)
+            return
+        if isinstance(arg, ast.BinOp) and isinstance(arg.op, (ast.Add, ast.Mod)):
+            _visit_display_arg(arg.left)
+            _visit_display_arg(arg.right)
+            return
+        _visit_expr(arg)
 
     def _visit_expr(node: ast.AST) -> None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -1395,8 +1521,12 @@ def _extract_python_inline_candidates(
                 _visit_expr(node.func.value)
             else:
                 _visit_expr(node.func)
+            is_display_call = call_name in _DISPLAY_CALL_NAMES
             for arg in node.args:
-                _visit_expr(arg)
+                if is_display_call:
+                    _visit_display_arg(arg)
+                else:
+                    _visit_expr(arg)
             for kw in node.keywords:
                 if kw.arg in _PATH_KWARG_NAMES or not isinstance(kw.value, ast.Constant):
                     _visit_expr(kw.value)
@@ -1441,8 +1571,11 @@ def _extract_python_inline_candidates(
             sval = _res_scalar(stmt.value)
             pval = sval if isinstance(sval, str) else _res_path(stmt.value)
             is_path = _is_ast_path_obj(stmt.value, aliases=aliases, path_vars=path_vars)
+            is_path_str = (not is_path) and _is_ast_platform_path_str(
+                stmt.value, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+            )
             for tgt in stmt.targets:
-                _bind_target(tgt, sval, pval, is_path=is_path)
+                _bind_target(tgt, sval, pval, is_path=is_path, is_path_str=is_path_str)
             return None
         if isinstance(stmt, ast.AnnAssign):
             if stmt.value is not None:
@@ -1450,7 +1583,10 @@ def _extract_python_inline_candidates(
                 sval = _res_scalar(stmt.value)
                 pval = sval if isinstance(sval, str) else _res_path(stmt.value)
                 is_path = _is_ast_path_obj(stmt.value, aliases=aliases, path_vars=path_vars)
-                _bind_target(stmt.target, sval, pval, is_path=is_path)
+                is_path_str = (not is_path) and _is_ast_platform_path_str(
+                    stmt.value, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+                )
+                _bind_target(stmt.target, sval, pval, is_path=is_path, is_path_str=is_path_str)
             else:
                 _purge_target(stmt.target)
             return None
@@ -1478,12 +1614,20 @@ def _extract_python_inline_candidates(
                         joined = env[name] + rhs
                         env[name] = joined
                         scalars[name] = joined
+                        if _is_ast_platform_path_str(
+                            stmt.value, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+                        ):
+                            path_str_vars.add(name)
                     elif rhs is not None and isinstance(stmt.op, ast.Div):
                         joined = _join_path_parts([env[name], rhs])
                         if joined is not None:
                             env[name] = joined
                             if name not in path_vars:
                                 scalars[name] = joined
+                                if _is_ast_platform_path_str(
+                                    stmt.value, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+                                ):
+                                    path_str_vars.add(name)
                         else:
                             _purge_name(name)
                     else:
@@ -1502,7 +1646,9 @@ def _extract_python_inline_candidates(
             return _visit_block(stmt.body)
         if isinstance(stmt, ast.If):
             _visit_expr(stmt.test)
-            cond = _resolve_ast_bool(stmt.test, env, aliases=aliases, scalars=scalars, path_vars=path_vars)
+            cond = _resolve_ast_bool(
+                stmt.test, env, aliases=aliases, scalars=scalars, path_vars=path_vars, path_str_vars=path_str_vars
+            )
             if cond is True:
                 return _visit_block(stmt.body)
             if cond is False:
@@ -1510,20 +1656,25 @@ def _extract_python_inline_candidates(
             pre_env = dict(env)
             pre_scalars = dict(scalars)
             pre_path_vars = set(path_vars)
+            pre_path_str_vars = set(path_str_vars)
             body_flow = _visit_block(stmt.body)
             body_env = dict(env)
             body_scalars = dict(scalars)
             body_path_vars = set(path_vars)
+            body_path_str_vars = set(path_str_vars)
             env.clear()
             env.update(pre_env)
             scalars.clear()
             scalars.update(pre_scalars)
             path_vars.clear()
             path_vars.update(pre_path_vars)
+            path_str_vars.clear()
+            path_str_vars.update(pre_path_str_vars)
             else_flow = _visit_block(stmt.orelse)
             else_env = dict(env)
             else_scalars = dict(scalars)
             else_path_vars = set(path_vars)
+            else_path_str_vars = set(path_str_vars)
             all_names = (
                 set(pre_scalars)
                 | set(body_scalars)
@@ -1534,6 +1685,9 @@ def _extract_python_inline_candidates(
                 | pre_path_vars
                 | body_path_vars
                 | else_path_vars
+                | pre_path_str_vars
+                | body_path_str_vars
+                | else_path_str_vars
             )
             for k in all_names:
                 in_b = k in body_scalars or k in body_env
@@ -1542,6 +1696,7 @@ def _extract_python_inline_candidates(
                     in_b
                     and in_e
                     and (k in body_path_vars) == (k in else_path_vars)
+                    and (k in body_path_str_vars) == (k in else_path_str_vars)
                     and type(body_scalars.get(k)) is type(else_scalars.get(k))
                     and body_scalars.get(k) == else_scalars.get(k)
                     and body_env.get(k) == else_env.get(k)
@@ -1558,6 +1713,10 @@ def _extract_python_inline_candidates(
                         path_vars.add(k)
                     else:
                         path_vars.discard(k)
+                    if k in body_path_str_vars:
+                        path_str_vars.add(k)
+                    else:
+                        path_str_vars.discard(k)
                 else:
                     _purge_name(k)
             if body_flow in {"break", "continue", "maybe_exit"} or else_flow in {"break", "continue", "maybe_exit"}:
@@ -1575,9 +1734,16 @@ def _extract_python_inline_candidates(
                 uncertain_exit = False
                 body_mutated = set().union(*(_collect_mutated_names(s) for s in stmt.body)) - {stmt.target.id}
                 iter_is_path: list[bool] | None = None
+                iter_is_path_str: list[bool] | None = None
                 if isinstance(stmt.iter, (ast.Tuple, ast.List)) and len(stmt.iter.elts) == len(unrolled):
                     iter_is_path = [
                         _is_ast_path_obj(elt, aliases=aliases, path_vars=path_vars) for elt in stmt.iter.elts
+                    ]
+                    iter_is_path_str = [
+                        _is_ast_platform_path_str(
+                            elt, aliases=aliases, path_vars=path_vars, path_str_vars=path_str_vars
+                        )
+                        for elt in stmt.iter.elts
                     ]
                 for idx_item, item in enumerate(unrolled):
                     _bind_target(
@@ -1585,6 +1751,7 @@ def _extract_python_inline_candidates(
                         item,
                         item if isinstance(item, str) else None,
                         is_path=bool(iter_is_path and iter_is_path[idx_item]),
+                        is_path_str=bool(iter_is_path_str and iter_is_path_str[idx_item]),
                     )
                     body_flow = _visit_block(stmt.body)
                     if body_flow == "break":
