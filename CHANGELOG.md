@@ -12,6 +12,15 @@
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-18
+
+### Added
+- **Interactive Manuscript Citation Verification, Deep-Search Enrichment & 4-Mode Clean Zotero/Obsidian Sync (`plugin 0.5.65`)**:
+  - Added `src/research_hub/citation_verifier.py` (`context verify-citations`, `context sync-citations`, console scripts `research-hub-verify-citations` / `research-hub-sync-citations`, MCP tools `verify_manuscript_citations` / `sync_manuscript_citations`) supporting `.md`, `.txt`, `.tex`+`.bib`, and `.docx` (bounded zip/XML XXE-safe read skipping `<w:del>` tracked deletions).
+  - Supports all 4 environment modes gracefully without requiring Zotero or Obsidian: standalone `.paper/` (`citation_audit.yml`, `citation_audit.md`, `manuscript_citations.bib`), Obsidian-only, Zotero-only, and full Zotero + Obsidian sync (CLI defaults to `Path.cwd()` when `--project` is omitted so global vaults are never touched inadvertently).
+  - Classifies each citation occurrence into 6 usage categories (`background_framing`, `theory_mechanism`, `methodology_model`, `data_benchmark`, `empirical_comparison`, `limitation_counterevidence`) with explicit `cited_aspect`, deterministic local quote verification (downgrading ungrounded `supported` claims), fail-closed DOI/arXiv authenticity gating before external writes, idempotent `Manuscripts/<slug>` + `rh:*` tags + single owned replaceable child note (`research-hub:citation-audit:<slug>:v1`) + `zotero://open-pdf/...` links in Zotero, and idempotent `manuscripts/<slug>/00_citation_map.md` + `citations.base` + `raw/` managed blocks + `dedup_index.json` sync + `--clean` teardown in Obsidian.
+  - Updated `paper-memory-builder` and `research-hub` skills, JSON Schema (`citation_audit.schema.json`), progressive reference guide (`citation-verification-and-sync.md`), evals, and `skills_data/` mirrors.
+
 ## [1.12.10] - 2026-12-18
 
 ### Fixed

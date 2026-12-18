@@ -364,6 +364,12 @@ Return an inline citation string for a paper. Styles: `apa`, `mla`, `chicago`, `
 ### `export_citation(slug: str, style: str = "bibtex")`
 Export a paper's full citation entry in the requested format.
 
+### `verify_manuscript_citations(project_root: str, manuscript: str | None = None, ...)`
+Extract citations from `.md`/`.txt`/`.tex`/`.docx` manuscripts, match against companion `.bib`, in-document `References`, local Zotero, active Obsidian `raw/` notes, and `.research/`/`sources/`, run deterministic quote verification, and optionally write `.paper/citation_audit.yml`, `.paper/citation_audit.md`, and `.paper/manuscript_citations.bib` (`research-hub context verify-citations`).
+
+### `sync_manuscript_citations(project_root: str, manuscript: str | None = None, ..., apply: bool = False, clean: bool = False)`
+Idempotently sync verified manuscript citations and approved candidates (behind a fail-closed DOI/arXiv authenticity gate) to Obsidian (`manuscripts/<slug>/00_citation_map.md`, `citations.base`, and `raw/` managed usage blocks) and Zotero (`Manuscripts/<slug>` collection, `rh:*` tags, and one owned replaceable child note). Defaults to `dry_run=True` unless `apply=True` (`research-hub context sync-citations`).
+
 ---
 
 ## NotebookLM

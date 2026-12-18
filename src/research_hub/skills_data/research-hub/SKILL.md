@@ -106,6 +106,7 @@ For AI hosts such as Claude Code, Codex, Gemini CLI, Cursor, OpenClaw, Hermes, o
 | AI Host + Zotero + Obsidian | Host-native search/reading → `research-hub ingest` / `zotero backfill` → `paper-summarize` → `synthesize` |
 | Local PDFs / files + Obsidian + NotebookLM | `research-hub import-folder <folder> --cluster <slug>` → `paper-summarize` → NotebookLM bundle/upload |
 | Hub SQLite project only (no accounts) | Step 3 `project record --kind source --batch` (`--dry-run` then authorized `--apply`) + optional `native-summary-import` / `native-summary-export` |
+| Manuscript citation verification, deep-search enrichment & clean Zotero/Obsidian sync | Use `paper-memory-builder` (`research-hub context verify-citations` / `context sync-citations`, MCP `verify_manuscript_citations` / `sync_manuscript_citations`); degrades cleanly to standalone `.paper/citation_audit.*` or Obsidian-only when Zotero is `--zotero off` or unconfigured |
 | Headless batch CLI fallback (no host) | See [cli-workflows.md](references/cli-workflows.md) for `auto`, `discover`, `fit-check`, and maintenance commands |
 
 Native-only research never requires Hub installation, `doctor`, integration accounts, or launching a dashboard. `research-hub open --demo` and `research-hub serve --workspace` are optional inspection demos—sample data is never the user's research result.
@@ -139,6 +140,7 @@ research-hub ingest --input ./handoff.json --cluster project-topic
 - **Single-paper body reading / 7-section summary:** use `paper-summarize` with host-native reading (`references/fulltext-summary.md`); in an authorized Hub SQLite project, optionally use `project native-summary-import` and `project native-summary-export` (emits generic Markdown to stdout).
 - **Abstract-only note fill & synthesis:** use `paper-summarize` abstract-note mode or `research-hub synthesize --cluster project-topic`, then bundle/upload/generate with NotebookLM and audit with `notebooklm-brief-verifier`.
 - **Compare & advance downstream:** pass verified clusters to `literature-triage-matrix` and `gap-to-topic`.
+- **Manuscript citation verification & sync:** hand off to `paper-memory-builder` (`references/citation-verification-and-sync.md`) to run `context verify-citations` / `sync-citations` (4 modes: standalone `.paper/`, Obsidian-only, Zotero-only, or full stack; always `--dry-run` before `--apply`).
 
 ### 3. Secondary CLI, Maintenance & MCP Reference
 

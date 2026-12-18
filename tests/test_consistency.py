@@ -118,6 +118,8 @@ EXPECTED_MAPPINGS = {
     "list_quarantine": "quarantine list",
     "show_quarantine": "quarantine show",
     "restore_quarantine": "quarantine restore",
+    "verify_manuscript_citations": "context verify-citations",
+    "sync_manuscript_citations": "context sync-citations",
 }
 
 

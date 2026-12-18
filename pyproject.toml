@@ -1,6 +1,6 @@
 [project]
 name = "research-hub-pipeline"
-version = "1.12.10"
+version = "1.13.0"
 description = "Local research workspace linking literature, research artifacts, writing proposals, and human review through CLI, MCP, REST, and UI."
 readme = "README.md"
 license = {text = "MIT"}
@@ -68,6 +68,8 @@ research-hub-mcp = "research_hub.mcp_server:main"
 research-hub-check-claims = "research_hub.paper_memory:cli_check_claims"
 research-hub-check-figures = "research_hub.paper_memory:cli_check_figures"
 research-hub-check-analysis = "research_hub.analysis_verifier:cli_check_analysis"
+research-hub-verify-citations = "research_hub.citation_verifier:cli_verify_citations"
+research-hub-sync-citations = "research_hub.citation_verifier:cli_sync_citations"
 
 [build-system]
 requires = ["hatchling"]
