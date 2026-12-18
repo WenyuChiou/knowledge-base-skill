@@ -13,7 +13,7 @@
 # against"; this file is the human-readable contract.
 cryptography>=42
 networkx>=3.0,<4.0
-notebooklm-py==0.8.6
+notebooklm-py==0.8.7
 httpx>=0.28.1,<1.0
 rookie-cookies>=0.1.0,<1
 browser-cookie3>=0.20.1,<1
