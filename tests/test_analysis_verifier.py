@@ -2336,7 +2336,7 @@ def test_write_report_v1128_astra_boundary_closures(tmp_path: Path) -> None:
         for existing in (True, False):
             for source_kind in ("manifest", "experiment_matrix", "run_receipt"):
                 ws = tmp_path / f"{case_name}_{'ex' if existing else 'fut'}_{source_kind}"
-                _setup_ws(ws)
+                _setup_v1129_ws(ws)
                 orig_bytes: bytes | None = None
                 if existing:
                     orig_bytes = b"col,val\nsentinel,1128\n"
@@ -2558,3 +2558,574 @@ def test_write_report_v1128_astra_boundary_closures(tmp_path: Path) -> None:
         )
         assert rc_a == 0, f"expected writable path {allowed_rel} to succeed"
         assert (ws_ext / allowed_rel).is_file()
+
+
+def _setup_v1129_ws(ws: Path) -> None:
+    """Create standard v1.12.9 fixture workspace for Astra R2 closure tests."""
+    (ws / "data").mkdir(parents=True)
+    (ws / "results").mkdir(parents=True)
+    (ws / "configs").mkdir(parents=True)
+    (ws / "scripts").mkdir(parents=True)
+    (ws / "outputs").mkdir(parents=True)
+    (ws / ".research" / "runs").mkdir(parents=True)
+    (ws / "data" / "splits.csv").write_text(
+        "id,split,val\nS1,train,1\nS2,train,2\nS3,test,3\n", encoding="utf-8"
+    )
+    (ws / "data" / "other.csv").write_text(
+        "id,split,val\nO1,train,4\nO2,train,5\nO3,test,6\n", encoding="utf-8"
+    )
+    (ws / "results" / "main.json").write_text(
+        json.dumps({"n": 3, "metrics": {"auc": 0.88}}), encoding="utf-8"
+    )
+    (ws / "results" / "other.json").write_text(
+        json.dumps({"n": 3, "metrics": {"auc": 0.81}}), encoding="utf-8"
+    )
+    (ws / ".research" / "data_dictionary.yml").write_text(
+        "datasets:\n  - path: data/splits.csv\n", encoding="utf-8"
+    )
+
+
+def _assert_v1129_paths(
+    ws: Path,
+    protected_targets: list[Path],
+    writable_decoys: list[Path],
+) -> None:
+    """Assert every protected target refuses overwrite and every decoy writes cleanly."""
+    from research_hub.analysis_verifier import cli_check_analysis
+
+    for prot in protected_targets:
+        rep_p = verify_analysis(
+            ws,
+            data_paths=[ws / "data" / "other.csv"],
+            result_paths=[ws / "results" / "other.json"],
+            strict=True,
+            write_report=prot,
+        )
+        assert rep_p["ok"] is False, f"expected refusal for {prot}"
+        assert "Refused overwriting" in rep_p.get("write_error", "")
+
+    for allowed_rel in writable_decoys:
+        rc_a = cli_check_analysis(
+            [
+                "--project",
+                str(ws),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={allowed_rel}",
+                "--json",
+            ]
+        )
+        assert rc_a == 0, f"expected writable path {allowed_rel} to succeed"
+        assert (ws / allowed_rel).is_file()
+
+
+def test_write_report_v1129_astra_r2_matrix(tmp_path: Path) -> None:
+    """Verify v1.12.9 Astra Round 2 matrix across sources x existing/future x API/CLI."""
+    import research_hub.cli as cli_mod
+    from research_hub.analysis_verifier import cli_check_analysis
+
+    def _sha(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    def _assert_blocked_all(ws: Path, rel: Path, *, existing: bool, orig_bytes: bytes | None = None) -> None:
+        target = ws / rel
+        rep = verify_analysis(
+            ws,
+            data_paths=[ws / "data" / "other.csv"],
+            result_paths=[ws / "results" / "other.json"],
+            strict=True,
+            write_report=rel,
+        )
+        assert rep["ok"] is False, f"verify_analysis did not block {rel}"
+        assert "Refused overwriting" in rep.get("write_error", "")
+        if existing:
+            assert target.read_bytes() == orig_bytes
+        else:
+            assert not target.exists()
+
+        rc_cli = cli_mod.main(
+            [
+                "context",
+                "check-analysis",
+                "--project",
+                str(ws),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={rel}",
+                "--json",
+            ]
+        )
+        assert rc_cli == 1, f"cli_mod did not block {rel}"
+        if existing:
+            assert target.read_bytes() == orig_bytes
+        else:
+            assert not target.exists()
+
+        rc_sub = cli_check_analysis(
+            [
+                "--project",
+                str(ws),
+                "--data",
+                "data/other.csv",
+                "--results",
+                "results/other.json",
+                "--strict",
+                f"--write-report={rel}",
+                "--json",
+            ]
+        )
+        assert rc_sub == 1, f"cli_check_analysis did not block {rel}"
+        if existing:
+            assert target.read_bytes() == orig_bytes
+        else:
+            assert not target.exists()
+
+    # Part A: Representative existing-vs-future & multi-source matrix across all 5 findings
+    cmd_wide = "python -c \"open(f'outputs/a_{1:" + "0" * 4400 + "2d}.csv', 'w')\""
+    cmd_brk = (
+        "python -c \"for i in range(5):\n"
+        "    if i == 2:\n"
+        "        break\n"
+        "    open(f'outputs/brk_{i}.csv', 'w')\n"
+        "open(f'outputs/brk_post_{i}.csv', 'w')\""
+    )
+    cmd_frac = "python -c \"r = 1 / 2; open(f'outputs/frac_{r:.2f}.csv', 'w')\""
+    cmd_p2b_mid = r"python scripts/train.py --out=outputs/p2b\ mid\ leaf.csv"
+
+    matrix_cases: list[tuple[str, str | list[str], Path, Path | None]] = [
+        ("wide_4401_str", cmd_wide, Path("outputs/a_01.csv"), Path("outputs/a_1.csv")),
+        ("wide_4401_list", ["python", "-c", "open(f'outputs/a_{1:" + "0" * 4400 + "2d}.csv', 'w')"], Path("outputs/a_01.csv"), Path("outputs/a_1.csv")),
+        ("loop_break_str", cmd_brk, Path("outputs/brk_post_2.csv"), Path("outputs/brk_post_4.csv")),
+        ("fraction_div_str", cmd_frac, Path("outputs/frac_0.50.csv"), Path("outputs/frac_0.csv")),
+        ("p2b_mid_str", cmd_p2b_mid, Path("outputs/p2b mid leaf.csv"), Path("mid")),
+    ]
+
+    for case_name, cmd_val, target_rel, decoy_rel in matrix_cases:
+        for existing in (True, False):
+            for source_kind in ("manifest", "experiment_matrix", "run_receipt"):
+                ws = tmp_path / f"{case_name}_{'ex' if existing else 'fut'}_{source_kind}"
+                _setup_v1129_ws(ws)
+                (ws / "scripts" / "train.py").write_text("print('train')\n", encoding="utf-8")
+                orig_bytes: bytes | None = None
+                if existing:
+                    orig_bytes = b"col,val\nsentinel,1129\n"
+                    (ws / target_rel).write_bytes(orig_bytes)
+                if decoy_rel is not None:
+                    (ws / decoy_rel).write_text("# decoy\n", encoding="utf-8")
+
+                if source_kind == "manifest":
+                    (ws / ".research" / "project_manifest.yml").write_text(
+                        json.dumps(
+                            {
+                                "project_name": case_name,
+                                "research_area": "ML",
+                                "research_question": "Astra R2 closure?",
+                                "current_stage": "experiments",
+                                "entrypoints": {"job": cmd_val},
+                                "last_updated": "2026-12-17",
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                elif source_kind == "experiment_matrix":
+                    (ws / ".research" / "experiment_matrix.yml").write_text(
+                        json.dumps(
+                            {
+                                "experiments": [
+                                    {
+                                        "id": "exp_r2",
+                                        "status": "completed" if existing else "planned",
+                                        "seed": 1,
+                                        "command": cmd_val,
+                                        "output_path": "results/main.json" if existing else "results/planned.json",
+                                    }
+                                ]
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                else:
+                    (ws / ".research" / "runs" / "exp_01.json").write_text(
+                        json.dumps(
+                            {
+                                "run_id": "exp_01",
+                                "execution": {
+                                    "status": "completed" if existing else "planned",
+                                    "command_or_procedure": cmd_val,
+                                },
+                                "outputs": [
+                                    {"path": "results/main.json", "sha256": _sha(ws / "results" / "main.json")},
+                                ],
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+
+                _assert_blocked_all(ws, target_rel, existing=existing, orig_bytes=orig_bytes)
+                if decoy_rel is not None:
+                    if existing or source_kind != "run_receipt":
+                        rc_decoy = cli_check_analysis(
+                            [
+                                "--project",
+                                str(ws),
+                                "--data",
+                                "data/other.csv",
+                                "--results",
+                                "results/other.json",
+                                "--strict",
+                                f"--write-report={decoy_rel}",
+                                "--json",
+                            ]
+                        )
+                        assert rc_decoy == 0, f"{case_name} wrongly failed decoy {decoy_rel}"
+                    else:
+                        rep_decoy = verify_analysis(
+                            ws,
+                            data_paths=[ws / "data" / "other.csv"],
+                            result_paths=[ws / "results" / "other.json"],
+                            strict=True,
+                            write_report=decoy_rel,
+                        )
+                        assert "write_error" not in rep_decoy, f"{case_name} wrongly blocked decoy {decoy_rel}"
+                        assert rep_decoy.get("report_path")
+                    assert (ws / decoy_rel).is_file()
+
+def test_write_report_v1129_astra_r2_ast_and_loops(tmp_path: Path) -> None:
+    """Verify v1.12.9 AST format width, loop control flow, Path compare, and float div closures."""
+    ws_ast = tmp_path / "astra_r2_ast"
+    _setup_v1129_ws(ws_ast)
+
+    writable_decoys = [
+        Path("outputs/a_1.csv"),
+        Path("outputs/brk_2.csv"),
+        Path("outputs/brk_3.csv"),
+        Path("outputs/brk_4.csv"),
+        Path("outputs/brk_else.csv"),
+        Path("outputs/brk_post_4.csv"),
+        Path("outputs/cont_1.csv"),
+        Path("outputs/cont_3.csv"),
+        Path("outputs/ifloop_even_1.csv"),
+        Path("outputs/ifloop_odd_0.csv"),
+        Path("outputs/ifloop_odd_2.csv"),
+        Path("outputs/inner_0_1.csv"),
+        Path("outputs/inner_1_1.csv"),
+        Path("outputs/tis1_0.csv"),
+        Path("outputs/tis1_1.csv"),
+        Path("outputs/tisT_0.csv"),
+        Path("outputs/path_str_dead.csv"),
+        Path("outputs/frac_0.csv"),
+    ]
+    for d in writable_decoys:
+        (ws_ast / d).write_text(f"# decoy {d}\n", encoding="utf-8")
+
+    (ws_ast / ".research" / "project_manifest.yml").write_text(
+        json.dumps(
+            {
+                "project_name": "v1129-astra-r2-ast",
+                "research_area": "ML",
+                "research_question": "Are AST wide format, loop control-flow, Path, and div cases closed?",
+                "current_stage": "experiments",
+                "entrypoints": {
+                    # 1. wide >4300 digits
+                    "wide_4401": "python -c \"open(f'outputs/a_{1:" + "0" * 4400 + "2d}.csv', 'w')\"",
+                    "wide_overflow_safe": "python -c \"open(f'outputs/wide_ovf_{1:" + "9" * 4401 + "d}.csv', 'w')\"",
+                    # 2. break / nobreak / continue / ifloop / unknown-cond-break / True is not 1
+                    "loop_break": (
+                        "python -c \"for i in range(5):\n"
+                        "    if i == 2:\n"
+                        "        break\n"
+                        "    open(f'outputs/brk_{i}.csv', 'w')\n"
+                        "else:\n"
+                        "    open('outputs/brk_else.csv', 'w')\n"
+                        "open(f'outputs/brk_post_{i}.csv', 'w')\""
+                    ),
+                    "loop_nobreak": (
+                        "python -c \"for i in range(3):\n"
+                        "    if i == 9:\n"
+                        "        break\n"
+                        "    open(f'outputs/nobrk_{i}.csv', 'w')\n"
+                        "else:\n"
+                        "    open(f'outputs/nobrk_else_{i}.csv', 'w')\""
+                    ),
+                    "loop_continue": (
+                        "python -c \"for i in range(4):\n"
+                        "    if i == 1 or i == 3:\n"
+                        "        continue\n"
+                        "    open(f'outputs/cont_{i}.csv', 'w')\""
+                    ),
+                    "loop_ifloop": (
+                        "python -c \"for i in range(3):\n"
+                        "    if i % 2 == 0 and not (i is None):\n"
+                        "        open(f'outputs/ifloop_even_{i}.csv', 'w')\n"
+                        "    else:\n"
+                        "        open(f'outputs/ifloop_odd_{i}.csv', 'w')\""
+                    ),
+                    "loop_inner_break": (
+                        "python -c \"for i in range(2):\n"
+                        "    for j in range(3):\n"
+                        "        if j in (1, 2):\n"
+                        "            break\n"
+                        "        open(f'outputs/inner_{i}_{j}.csv', 'w')\n"
+                        "    open(f'outputs/outer_{i}.csv', 'w')\""
+                    ),
+                    "loop_unknown_cond_break": (
+                        "python -c \"last_i = -1\n"
+                        "for i in range(3):\n"
+                        "    if unk_flag:\n"
+                        "        break\n"
+                        "    last_i = i\n"
+                        "    open(f'outputs/ubrk_{i}.csv', 'w')\n"
+                        "else:\n"
+                        "    open('outputs/ubrk_else.csv', 'w')\n"
+                        "open(f'outputs/ubrk_post_{i}_{last_i}.csv', 'w')\""
+                    ),
+                    "bool_is_not_int": (
+                        "python -c \"x = True\n"
+                        "for i in range(2):\n"
+                        "    if x is 1:\n"
+                        "        open(f'outputs/tis1_{i}.csv', 'w')\n"
+                        "    if x is True and i == 1:\n"
+                        "        open(f'outputs/tisT_{i}.csv', 'w')\""
+                    ),
+                    "loop_uncertain_cont_pre": (
+                        "python -c \"k = 0\n"
+                        "for i in range(3):\n"
+                        "    if unk_flag:\n"
+                        "        continue\n"
+                        "    k += 1\n"
+                        "    open(f'outputs/item_{i}_{k}.csv', 'w')\""
+                    ),
+                    "loop_uncertain_cont_post": (
+                        "python -c \"m = 0\n"
+                        "for i in range(3):\n"
+                        "    if i == 0 and unk_flag:\n"
+                        "        continue\n"
+                        "    open(f'outputs/pitem_{i}_{m}.csv', 'w')\n"
+                        "    m += 1\""
+                    ),
+                    "path_cmp_not_str": (
+                        "python -c \"from pathlib import Path\n"
+                        "p = Path('outputs/p_cmp')\n"
+                        "q = p / 'sub.csv'\n"
+                        "if q == 'outputs/p_cmp/sub.csv':\n"
+                        "    open('outputs/path_cmp_if.csv', 'w')\n"
+                        "else:\n"
+                        "    open('outputs/path_cmp_real.csv', 'w')\n"
+                        "if str(q) == 'outputs/p_cmp/sub.csv':\n"
+                        "    open('outputs/path_str_true.csv', 'w')\n"
+                        "else:\n"
+                        "    open('outputs/path_str_dead.csv', 'w')\""
+                    ),
+                    # 3. fraction 1/2 & /= & Path /= preserved
+                    "frac_assign": "python -c \"r = 1 / 2; open(f'outputs/frac_{r:.2f}.csv', 'w')\"",
+                    "frac_augdiv": "python -c \"r = 1; r /= 2; open(f'outputs/augdiv_{r:.2f}.csv', 'w')\"",
+                    "frac_inline": "python -c \"open(f'outputs/inlinediv_{3 / 2:.1f}.csv', 'w')\"",
+                    "frac_divzero": "python -c \"r = 1 / 0; open(f'outputs/div0_{r}.csv', 'w')\"",
+                    "path_augdiv": "python -c \"from pathlib import Path; p = Path('outputs/aug_sub'); p /= 'path_aug.csv'; p.write_text('ok')\"",
+                },
+                "last_updated": "2026-12-17",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    protected_ast = [
+        Path("outputs/a_01.csv"),
+        Path("outputs/wide_ovf_1.csv"),
+        Path("outputs/brk_0.csv"),
+        Path("outputs/brk_1.csv"),
+        Path("outputs/brk_post_2.csv"),
+        Path("outputs/nobrk_0.csv"),
+        Path("outputs/nobrk_1.csv"),
+        Path("outputs/nobrk_2.csv"),
+        Path("outputs/nobrk_else_2.csv"),
+        Path("outputs/cont_0.csv"),
+        Path("outputs/cont_2.csv"),
+        Path("outputs/ifloop_even_0.csv"),
+        Path("outputs/ifloop_odd_1.csv"),
+        Path("outputs/ifloop_even_2.csv"),
+        Path("outputs/inner_0_0.csv"),
+        Path("outputs/inner_1_0.csv"),
+        Path("outputs/outer_0.csv"),
+        Path("outputs/outer_1.csv"),
+        Path("outputs/ubrk_0.csv"),
+        Path("outputs/ubrk_1.csv"),
+        Path("outputs/ubrk_2.csv"),
+        Path("outputs/ubrk_else.csv"),
+        Path("outputs/ubrk_post_1_0.csv"),
+        Path("outputs/ubrk_post_2_1.csv"),
+        Path("outputs/tisT_1.csv"),
+        Path("outputs/item_0_1.csv"),
+        Path("outputs/item_1_1.csv"),
+        Path("outputs/item_1_2.csv"),
+        Path("outputs/item_2_2.csv"),
+        Path("outputs/item_2_3.csv"),
+        Path("outputs/pitem_0_0.csv"),
+        Path("outputs/pitem_1_0.csv"),
+        Path("outputs/pitem_2_1.csv"),
+        Path("outputs/path_cmp_real.csv"),
+        Path("outputs/path_str_true.csv"),
+        Path("outputs/frac_0.50.csv"),
+        Path("outputs/augdiv_0.50.csv"),
+        Path("outputs/inlinediv_1.5.csv"),
+        Path("outputs/div0_0.csv"),
+        Path("outputs/aug_sub/path_aug.csv"),
+    ]
+    _assert_v1129_paths(ws_ast, protected_ast, [*writable_decoys, Path(".research/analysis_audit.json")])
+
+
+def test_write_report_v1129_astra_r2_user_args_and_p2b(tmp_path: Path) -> None:
+    """Verify v1.12.9 user_args, Pass-1 single-quoted spans, and P2B backslash closures."""
+    ws_tok = tmp_path / "astra_r2_tok"
+    _setup_v1129_ws(ws_tok)
+    (ws_tok / "scripts" / "train.py").write_text("print('train')\n", encoding="utf-8")
+    (ws_tok / "scripts" / "run.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+    (ws_tok / "scripts" / "job.R").write_text("cat('job')\n", encoding="utf-8")
+    (ws_tok / "scripts" / "sub.py").write_text("print('sub')\n", encoding="utf-8")
+    (ws_tok / "'alpha.py").write_text("print('alpha')\n", encoding="utf-8")
+    (ws_tok / "beta'.py").write_text("print('beta')\n", encoding="utf-8")
+    (ws_tok / "configs" / "ap_mid.yml").write_text("mode: ap\n", encoding="utf-8")
+    (ws_tok / "configs" / "trail_next.yml").write_text("mode: trail\n", encoding="utf-8")
+    (ws_tok / "outputs" / "win_trail").mkdir(parents=True)
+    (ws_tok / "outputs" / "win_trail" / "metrics.json").write_text(
+        json.dumps({"n": 3, "metrics": {"acc": 0.92}}), encoding="utf-8"
+    )
+    (ws_tok / "sub").mkdir(parents=True)
+
+    writable_existing_decoys = [
+        # Fix 4 decoys: R-outerSQ / R-outerDQ / R-argv across --args / scripts/job.R / --
+        Path("outputs/decoy_rsq_split_args.csv"),
+        Path("outputs/decoy_rsq_split_script.csv"),
+        Path("outputs/decoy_rsq_split_dd.csv"),
+        Path("outputs/decoy_rsq_emb_args.csv"),
+        Path("outputs/decoy_rsq_emb_script.csv"),
+        Path("outputs/decoy_rsq_emb_dd.csv"),
+        Path("outputs/decoy_rsq_py_args.csv"),
+        Path("outputs/decoy_rsq_py_script.csv"),
+        Path("outputs/decoy_rsq_py_dd.csv"),
+        Path("outputs/decoy_rsq_flag_args.csv"),
+        Path("outputs/decoy_rsq_flag_script.csv"),
+        Path("outputs/decoy_rsq_flag_dd.csv"),
+        Path("outputs/decoyB.csv"),
+        Path("outputs/decoyB2.csv"),
+        Path("outputs/decoy_rdq_args.csv"),
+        Path("outputs/decoy_rdq_script.csv"),
+        Path("outputs/decoy_rdq_dd.csv"),
+        Path("outputs/decoy_rargv_args.csv"),
+        Path("outputs/decoy_rargv_script.csv"),
+        Path("outputs/decoy_rargv_dd.csv"),
+        # Fix 4 decoys: bash-end / python-end / =-flag in user_args & after --
+        Path("outputs/decoy_bash_script.csv"),
+        Path("outputs/decoy_bash_dd.csv"),
+        Path("outputs/decoy_bash_argv.csv"),
+        Path("outputs/decoy_py_script.csv"),
+        Path("outputs/decoy_py_mod.csv"),
+        Path("outputs/decoy_py_dd.csv"),
+        Path("outputs/decoy_py_argv.csv"),
+        Path("outputs/decoyA1.csv"),
+        Path("outputs/decoyA2.csv"),
+        Path("outputs/decoyA3.csv"),
+        # Fix 5 decoys
+        Path("mid"),
+        Path("sub/mid"),
+        Path("sub/leaf.csv"),
+        Path("a"),
+        Path("b"),
+    ]
+    for d in writable_existing_decoys:
+        (ws_tok / d).write_text(f"# decoy {d}\n", encoding="utf-8")
+
+    writable_uncreated_decoys = [
+        Path("outputs/p2b/decoy_prefix.json"),
+        Path("outputs/p2b_chain/decoy_chain.json"),
+        Path("outputs/p2b_leaf/decoy_leaf_prefix.json"),
+    ]
+
+    cmd_root_apostrophes = subprocess.list2cmdline(
+        ["python", "'alpha.py", "--config=configs/ap_mid.yml", "beta'.py"]
+    )
+    cmd_win_trail = subprocess.list2cmdline(
+        ["python", "scripts/train.py", "--out-dir", "outputs/win_trail\\", "--config=configs/trail_next.yml"]
+    )
+
+    (ws_tok / ".research" / "project_manifest.yml").write_text(
+        json.dumps(
+            {
+                "project_name": "v1129-astra-r2-tok",
+                "research_area": "ML",
+                "research_question": "Are user_args single-quoted spans and P2B backslash chains closed?",
+                "current_stage": "experiments",
+                "entrypoints": {
+                    "r_sq_split_args": "Rscript --args 'write.csv(df, \"outputs/decoy_rsq_split_args.csv\")'",
+                    "r_sq_split_script": "Rscript scripts/job.R 'write.csv(df, \"outputs/decoy_rsq_split_script.csv\")'",
+                    "r_sq_split_dd": "Rscript -- 'write.csv(df, \"outputs/decoy_rsq_split_dd.csv\")'",
+                    "r_sq_emb_args": "Rscript --args 'open(\"outputs/decoy_rsq_emb_args.csv\", \"w\")'",
+                    "r_sq_emb_script": "Rscript scripts/job.R 'open(\"outputs/decoy_rsq_emb_script.csv\", \"w\")'",
+                    "r_sq_emb_dd": "Rscript -- 'open(\"outputs/decoy_rsq_emb_dd.csv\", \"w\")'",
+                    "r_sq_py_args": "Rscript --args 'python -c \"open(\\\"outputs/decoy_rsq_py_args.csv\\\", \\\"w\\\")\"'",
+                    "r_sq_py_script": "Rscript scripts/job.R 'python -c \"open(\\\"outputs/decoy_rsq_py_script.csv\\\", \\\"w\\\")\"'",
+                    "r_sq_py_dd": "Rscript -- 'python -c \"open(\\\"outputs/decoy_rsq_py_dd.csv\\\", \\\"w\\\")\"'",
+                    "r_sq_flag_args": "Rscript --args 'python scripts/sub.py --out=\"outputs/decoy_rsq_flag_args.csv\"'",
+                    "r_sq_flag_script": "Rscript scripts/job.R 'python scripts/sub.py --out=\"outputs/decoy_rsq_flag_script.csv\"'",
+                    "r_sq_flag_dd": "Rscript -- 'python scripts/sub.py --out=\"outputs/decoy_rsq_flag_dd.csv\"'",
+                    "r_sq_sub_trail_flag": "Rscript --args 'python scripts/sub.py --out=\"outputs/decoyB.csv\" --foo=1'",
+                    "r_sq_split_trail_flag": "Rscript --args 'write.csv(df, \"outputs/decoyB2.csv\") --foo=1'",
+                    "env_sq_sub_ctrl": "env 'python scripts/sub.py --out=\"outputs/env_sq_ctrl.csv\" --foo=1'",
+                    "r_dq_args": 'Rscript --args "python -c \\"open(\'outputs/decoy_rdq_args.csv\', \'w\')\\""',
+                    "r_dq_script": 'Rscript scripts/job.R "python -c \\"open(\'outputs/decoy_rdq_script.csv\', \'w\')\\""',
+                    "r_dq_dd": 'Rscript -- "python -c \\"open(\'outputs/decoy_rdq_dd.csv\', \'w\')\\""',
+                    "r_argv_args": ["Rscript", "--args", "python -c \"open('outputs/decoy_rargv_args.csv', 'w')\""],
+                    "r_argv_script": ["Rscript", "scripts/job.R", "python -c \"open('outputs/decoy_rargv_script.csv', 'w')\""],
+                    "r_argv_dd": ["Rscript", "--", "python -c \"open('outputs/decoy_rargv_dd.csv', 'w')\""],
+                    "bash_end_script": 'bash scripts/run.sh "python -c \\"open(\'outputs/decoy_bash_script.csv\', \'w\')\\""',
+                    "bash_end_dd": 'bash -- "python -c \\"open(\'outputs/decoy_bash_dd.csv\', \'w\')\\""',
+                    "bash_end_argv": ["bash", "scripts/run.sh", "python -c \"open('outputs/decoy_bash_argv.csv', 'w')\""],
+                    "bash_control": 'bash -c "python -c \\"open(\'outputs/bash_ctrl.csv\', \'w\')\\""',
+                    "python_end_script": 'python scripts/train.py "python -c \\"open(\'outputs/decoy_py_script.csv\', \'w\')\\""',
+                    "python_end_mod": 'python -m pkg.mod "python -c \\"open(\'outputs/decoy_py_mod.csv\', \'w\')\\""',
+                    "python_end_dd": 'python -- "python -c \\"open(\'outputs/decoy_py_dd.csv\', \'w\')\\""',
+                    "python_end_argv": ["python", "scripts/train.py", "python -c \"open('outputs/decoy_py_argv.csv', 'w')\""],
+                    "eq_note_user_str": 'python scripts/train.py --note="python -c \\"open(\'outputs/decoyA1.csv\', \'w\')\\""',
+                    "eq_note_user_list": ["python", "scripts/train.py", "--note=python -c \"open('outputs/decoyA2.csv', 'w')\""],
+                    "eq_cmd_dd_list": ["python", "--", "--cmd=python -c \"open('outputs/decoyA3.csv', 'w')\""],
+                    "eq_cmd_wrapper_ctrl": 'env --command="python -c \\"open(\'outputs/env_cmd_ctrl.csv\', \'w\')\\""',
+                    "python_end_control": "python -c \"open('outputs/py_ctrl.csv', 'w')\"",
+                    "r_control": 'Rscript -e "write.csv(df, \'outputs/r_ctrl.csv\')"',
+                    "cmd_root_apostrophes": cmd_root_apostrophes,
+                    "p2b_middle": r"python scripts/train.py --out=outputs/p2b\ sub/mid\ leaf.csv",
+                    "p2b_chain": r"python outputs/p2b_chain\ a\ b\ c.py",
+                    "p2b_existing_leaf": r"python outputs/p2b_leaf\ sub/leaf.csv",
+                    "win_trail": cmd_win_trail,
+                },
+                "last_updated": "2026-12-17",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    protected_tok = [
+        Path("outputs/bash_ctrl.csv"),
+        Path("outputs/py_ctrl.csv"),
+        Path("outputs/r_ctrl.csv"),
+        Path("outputs/env_cmd_ctrl.csv"),
+        Path("outputs/env_sq_ctrl.csv"),
+        Path("'alpha.py"),
+        Path("beta'.py"),
+        Path("configs/ap_mid.yml"),
+        Path("scripts/job.R"),
+        Path("scripts/run.sh"),
+        Path("scripts/train.py"),
+        Path("outputs/p2b sub/mid leaf.csv"),
+        Path("outputs/p2b_chain a b c.py"),
+        Path("outputs/p2b_leaf sub/leaf.csv"),
+        Path("outputs/win_trail/metrics.json"),
+        Path("outputs/win_trail/new.json"),
+        Path("configs/trail_next.yml"),
+    ]
+    _assert_v1129_paths(ws_tok, protected_tok, [*writable_existing_decoys, *writable_uncreated_decoys])

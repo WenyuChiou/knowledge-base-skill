@@ -12,6 +12,16 @@
 
 ## [Unreleased]
 
+## [1.12.9] - 2026-12-17
+
+### Fixed
+- **Wide f-string specs, loop control flow (`break`/`continue`/`if`), float division, `user_args` single-quoted command decoys, and POSIX backslash middle-chain fragments in `analysis_verifier.py` (`plugin 0.5.63`)**:
+  - Guarded `_resolve_formatted_value` against >4300-digit zero-padded width specs (`int_max_str_digits` `ValueError`) by stripping leading zeros before length/width checks (`format(1, '0'*4400 + '2d')` -> `'01'`).
+  - Added pure static `_resolve_ast_bool` (`Constant`, `Name`, `UnaryOp(Not)`, `BoolOp(And/Or)`, `Compare`) and flow-signal propagation (`"break"`, `"continue"`, `"maybe_exit"`) across `_visit_stmt`, `ast.If`, and unrolled `ast.For` (consuming inner-loop exits without leaking, stopping on deterministic `break`/`continue`, honoring `for...else`, and purging mutated names after uncertain conditional exits).
+  - Added `ast.Div` float division in `_eval_numeric_binop` and `_resolve_ast_scalar` (plus numeric `AugAssign` `/=`) while preserving `Path / str` path joining for strings.
+  - Gated nested subcommand recursion in `_extract_single_argv_token` on `allow_subcmd_flags and not after_double_dash`, allowed Pass-1 single-quote closing tokens containing embedded double quotes, and skipped non-existing single-quoted subcommand decoys in `user_args` while keeping `cmd_root_apostrophes` and existing apostrophe flags protected.
+  - Distinguished `\`-continuation tokens from standalone existing paths in Pass 1's `\`-escape chain loop so middle/decoy tokens (`p2b-middle`, `p2b-chain`, `P2B-decoy`) merge without emitting directory prefix fragments while preserving `outputs/win_trail\`.
+
 ## [1.12.8] - 2026-12-17
 
 ### Fixed
