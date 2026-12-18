@@ -79,7 +79,7 @@ py -3 -m venv .venv
 | **文獻** | 提供閱讀臺、**Markdown**／CSV 總表、矩陣、時間軸與分流。 |
 | **證據** | 將主張綁定已驗證來源，標記單一來源缺口。 |
 | **設計與結果** | 追蹤方法、執行收據、研究限制與 SHA-256 產物。 |
-| **論文** | 管理 **Word**、**LaTeX**、**Markdown** 稿件、`.paper/` 與 Writing 介接檢查（相容 `1.8.0`–`2.3.0`；截圖基線 `1.8.0`）。 |
+| **論文** | 管理 **Word**、**LaTeX**、**Markdown** 稿件、`.paper/` 與 Writing 介接檢查（測試鎖定 `2.0.1`；`1.8.0` 截圖基線）。 |
 | **審閱與交付** | 審核 AI 提案（`awaiting_human`）、整備清單與交付 ZIP。 |
 
 [![Research Hub 淺色模式文獻閱讀工作臺](docs/images/workspace-ui.zh-TW.png)](docs/images/workspace-ui.zh-TW.png)

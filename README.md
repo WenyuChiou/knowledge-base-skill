@@ -79,7 +79,7 @@ py -3 -m venv .venv
 | **Literature** | Reader, **Markdown** / CSV table, Matrix, Timeline, and triage. |
 | **Evidence** | Bind claims to verified sources and flag single-source gaps. |
 | **Design & results** | Track methods, run receipts, limitations, and SHA-256 artifacts. |
-| **Manuscript** | Manage **Word**, **LaTeX**, **Markdown** drafts, `.paper/`, and Writing adapter checks (`1.8.0`–`2.3.0` compatible; screenshot baseline `1.8.0`). |
+| **Manuscript** | Manage **Word**, **LaTeX**, **Markdown** drafts, `.paper/`, and Writing adapter checks (tested `2.0.1` pin; `1.8.0` screenshot baseline). |
 | **Review & delivery** | Inspect AI proposals (`awaiting_human`), Readiness, and export ZIPs. |
 
 [![Research Hub Light Mode Literature Reading Desk](docs/images/workspace-ui.en.png)](docs/images/workspace-ui.en.png)
