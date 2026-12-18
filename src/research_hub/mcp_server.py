@@ -109,6 +109,7 @@ _READ_ONLY_LOCAL = _ann(read_only=True, idempotent=True)
 _READ_ONLY_OPEN = _ann(read_only=True, idempotent=True, open_world=True)
 _WRITE_ADDITIVE = _ann()
 _WRITE_IDEMPOTENT = _ann(idempotent=True)
+_WRITE_IDEMPOTENT_OPEN = _ann(idempotent=True, open_world=True)
 _WRITE_DESTRUCTIVE = _ann(destructive=True)
 _WRITE_OPEN_WORLD = _ann(open_world=True)
 
@@ -174,6 +175,7 @@ _MCP_TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
             "get_citations",
         )
     },
+    "verify_manuscript_citations": _WRITE_IDEMPOTENT_OPEN,
     **{
         nm: _WRITE_IDEMPOTENT
         for nm in (
@@ -246,6 +248,7 @@ _MCP_TOOL_ANNOTATIONS: dict[str, dict[str, bool]] = {
             "notebooklm_generate",
             "notebooklm_download",
             "download_artifacts",
+            "sync_manuscript_citations",
         )
     },
 }
@@ -370,7 +373,16 @@ def _entrypoint_tool_error(exc: Exception, cluster_slug: str | None = None) -> d
 # unregistered slug-like kwarg raises instead of silently passing it through.
 _IDENTIFIER_PARAM_NAMES = frozenset({"identifier", "doi_or_slug"})
 _SLUG_PARAM_NAMES = frozenset(
-    {"cluster", "cluster_slug", "slug", "crystal_slug", "to_cluster", "source", "into"}
+    {
+        "cluster",
+        "cluster_slug",
+        "slug",
+        "crystal_slug",
+        "manuscript_slug",
+        "to_cluster",
+        "source",
+        "into",
+    }
 )
 _VALIDATED_PARAM_NAMES = _SLUG_PARAM_NAMES | _IDENTIFIER_PARAM_NAMES
 
@@ -4200,6 +4212,87 @@ def workspace_hygiene(
     if "dry_run" not in payload:
         payload["dry_run"] = True
     return _call_mcp_workspace(root, "workspace", "hygiene-cleanup", payload)
+
+
+@mcp.tool()
+def verify_manuscript_citations(
+    project_root: str,
+    manuscript: str | None = None,
+    bib: str | None = None,
+    manuscript_slug: str | None = None,
+    zotero_mode: Literal["auto", "off", "require"] = "auto",
+    obsidian_mode: Literal["auto", "off", "require"] = "auto",
+    obsidian_vault: str | None = None,
+    verify_online: bool = False,
+    enrichment: dict[str, Any] | str | None = None,
+    write_local: bool = False,
+) -> dict[str, Any]:
+    """Extract and verify manuscript citations against Zotero, Obsidian, local sources, and optional enrichment."""
+    try:
+        validated_ms = _validate_mcp_args(manuscript_slug=manuscript_slug or None)["manuscript_slug"]
+        from research_hub.citation_verifier import verify_manuscript_citations as _verify_citations
+
+        return _verify_citations(
+            project_root=project_root,
+            manuscript=manuscript,
+            bib=bib,
+            manuscript_slug=validated_ms,  # type: ignore[arg-type]
+            zotero_mode=zotero_mode,
+            obsidian_mode=obsidian_mode,
+            obsidian_vault=obsidian_vault,
+            verify_online=verify_online,
+            enrichment=enrichment,
+            write_local=write_local,
+        )
+    except Exception as exc:  # pragma: no cover - defensive boundary
+        return {"ok": False, "error": str(exc)}
+
+
+@mcp.tool()
+def sync_manuscript_citations(
+    project_root: str,
+    manuscript: str | None = None,
+    bib: str | None = None,
+    manuscript_slug: str | None = None,
+    zotero_mode: Literal["auto", "off", "require"] = "auto",
+    obsidian_mode: Literal["auto", "off", "require"] = "auto",
+    obsidian_vault: str | None = None,
+    enrichment: dict[str, Any] | str | None = None,
+    cluster: str | None = None,
+    approve_candidates: list[str] | str | None = None,
+    attach_pdfs: bool = False,
+    offline_trust_identifiers: bool = False,
+    apply: bool = False,
+    dry_run: bool | None = None,
+    clean: bool = False,
+) -> dict[str, Any]:
+    """Idempotent 4-mode citation sync to Obsidian and Zotero (dry-run by default unless apply=True)."""
+    try:
+        validated = _validate_mcp_args(
+            manuscript_slug=manuscript_slug or None,
+            cluster=cluster or None,
+        )
+        from research_hub.citation_verifier import sync_manuscript_citations as _sync_citations
+
+        return _sync_citations(
+            project_root=project_root,
+            manuscript=manuscript,
+            bib=bib,
+            manuscript_slug=validated["manuscript_slug"],  # type: ignore[arg-type]
+            zotero_mode=zotero_mode,
+            obsidian_mode=obsidian_mode,
+            obsidian_vault=obsidian_vault,
+            enrichment=enrichment,
+            cluster=validated["cluster"],  # type: ignore[arg-type]
+            approve_candidates=approve_candidates,
+            attach_pdfs=attach_pdfs,
+            offline_trust_identifiers=offline_trust_identifiers,
+            apply=apply,
+            dry_run=dry_run,
+            clean=clean,
+        )
+    except Exception as exc:  # pragma: no cover - defensive boundary
+        return {"ok": False, "error": str(exc)}
 
 
 if __name__ == "__main__":

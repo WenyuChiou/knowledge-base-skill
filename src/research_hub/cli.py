@@ -1353,6 +1353,20 @@ def build_parser() -> argparse.ArgumentParser:
     context_analysis_p.add_argument("--write-report", default=None, help="Write JSON report atomically inside workspace")
     context_analysis_p.add_argument("--strict", action="store_true")
 
+    from research_hub.citation_verifier import add_citation_cli_arguments
+
+    context_verify_cit_p = context_subparsers.add_parser(
+        "verify-citations",
+        help="Extract and verify manuscript citations against Zotero, Obsidian, and local sources",
+    )
+    add_citation_cli_arguments(context_verify_cit_p, is_sync=False)
+
+    context_sync_cit_p = context_subparsers.add_parser(
+        "sync-citations",
+        help="Sync verified manuscript citations to Obsidian and Zotero (dry-run by default)",
+    )
+    add_citation_cli_arguments(context_sync_cit_p, is_sync=True)
+
     topic_parser = subparsers.add_parser(
         "topic",
         help="Manage cluster topic overview + sub-topic notes",
@@ -3319,6 +3333,8 @@ def _main_dispatch(args, parser) -> int:
             cfg = None
         elif getattr(args, "context_command", None) == "check-analysis":
             cfg = _readonly_context_cfg()
+        elif getattr(args, "context_command", None) in {"verify-citations", "sync-citations"}:
+            cfg = None
         else:
             try:
                 cfg = get_config()

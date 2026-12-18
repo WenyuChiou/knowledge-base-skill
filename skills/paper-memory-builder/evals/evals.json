@@ -35,6 +35,26 @@
         ".paper/figures.yml"
       ],
       "expected_behavior": "Append-only update; preserve existing figure IDs and human-edited captions."
+    },
+    {
+      "prompt": "Verify and categorize all citations in paper/manuscript.docx, run deep search for any missing support, and sync the approved audit to Zotero and Obsidian.",
+      "expected_artifacts": [
+        ".paper/citation_audit.yml",
+        ".paper/citation_audit.md",
+        ".paper/manuscript_citations.bib",
+        "manuscripts/<slug>/00_citation_map.md",
+        "manuscripts/<slug>/citations.base"
+      ],
+      "expected_behavior": "Run read-only `research-hub context verify-citations` first; combine local full text with host deep search (Undermind/OpenAlex) into an `--enrich-from` packet classifying each occurrence into the 6 categories with `cited_aspect`; run `research-hub context sync-citations --dry-run` first, present candidate additions + Zotero `zotero.sqlite`/`storage/` backup reminder at ONE human-approval checkpoint before `--apply`; enforce fail-closed DOI/arXiv checks and idempotent Zotero (`Manuscripts/<slug>`, `rh:*`, `research-hub:citation-audit:<slug>:v1` child note) + Obsidian (`00_citation_map.md`, `citations.base`, `raw/` managed blocks) writes."
+    },
+    {
+      "prompt": "Verify citations in manuscript.md and enrich missing gaps via deep search without Zotero (standalone local audit, optional Obsidian map only).",
+      "expected_artifacts": [
+        ".paper/citation_audit.yml",
+        ".paper/citation_audit.md",
+        ".paper/manuscript_citations.bib"
+      ],
+      "expected_behavior": "Respect `RESEARCH_HUB_NO_ZOTERO=1` or `--zotero off` without failing or leaking into a global vault; verify quotes deterministically against available local text (downgrading unverified quotes from `supported` to `nuance_needed`), emit `.paper/citation_audit.yml`, `.paper/citation_audit.md`, and `.paper/manuscript_citations.bib` via `--write-local`, and write `manuscripts/<slug>/00_citation_map.md` only if `--obsidian-vault` or a local project vault is explicitly active."
     }
   ]
 }

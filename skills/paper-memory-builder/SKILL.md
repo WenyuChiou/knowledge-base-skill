@@ -22,6 +22,7 @@ Trigger phrases:
 - "Extract claims, figures, and evidence from this paper folder."
 - "Prepare reusable memory for writing and revision."
 - "I'm starting a rebuttal — give me the claims layer first."
+- "Verify and categorize citations in this manuscript, enrich gaps, and sync to Zotero/Obsidian."
 
 Not for:
 
@@ -110,8 +111,22 @@ Inside the authoritative `.paper/` directory, write:
 - `claims.yml` — every paper-level claim, with evidence pointers + status. Schema: `references/yaml-schemas.md`.
 - `figures.yml` — every figure inventory, with key numbers + supported claims. Schema: `references/yaml-schemas.md`.
 - `revision_history.yml` — append-only log of revision rounds. Schema + append-vs-overwrite rules: `references/revision_history_schema.md`.
+- `citation_audit.yml`, `citation_audit.md`, `manuscript_citations.bib` — optional categorized citation verification report & bibliography written by `context verify-citations --write-local`. Schema: `references/citation_audit.schema.json`.
 
 Do **not** touch `journal_format.md`, `reviewer_comments.md`, or `style_overrides.md` — those belong to `academic-writing-skills`.
+
+## Manuscript Citation Verification & Sync (4-Step Workflow)
+
+Run the interactive citation audit via `research-hub context verify-citations` / `context sync-citations` (or MCP `verify_manuscript_citations` / `sync_manuscript_citations`). It operates cleanly across **4 environment modes**: **standalone `.paper/` only** (`--zotero off --obsidian off` or `RESEARCH_HUB_NO_ZOTERO=1`), **Obsidian-only** (`--obsidian-vault` or project `raw/`/`.obsidian/`, no global vault fallback), **Zotero-only** (`--zotero auto|require`), and **Zotero + Obsidian full stack**.
+
+Every in-text citation is tagged with one of **6 categories** (`background_framing`, `theory_mechanism`, `methodology_model`, `data_benchmark`, `empirical_comparison`, `limitation_counterevidence`) and **`cited_aspect`** (*which specific part/claim of the cited paper is referenced here*):
+
+1. **Read-only scan (`context verify-citations`):** extracts `.md`/`.txt`/`.tex`/`.docx` citations + `.bib`/References, checks `cited_not_in_references` & `uncited_references`, and matches local Zotero/Obsidian/workspace sources.
+2. **Deep-search enrichment (`--enrich-from <path> --write-local`):** AI host combines local full text + Undermind / OpenAlex / Scholarly Deep Search into `assessments` + `candidate_additions`; deterministic quote check downgrades `"supported"` → `"nuance_needed"` if `evidence_quote` is missing from local full text, then writes `.paper/citation_audit.yml`, `.paper/citation_audit.md`, and `.paper/manuscript_citations.bib`.
+3. **Single human-approval checkpoint (`context sync-citations --dry-run`):** preview verified/flagged citations, proposed `candidate_additions` (`--approve-candidates`), planned writes, and `zotero_backup_reminder` (`zotero.sqlite` + `storage/`) — stop and wait for approval before `--apply`.
+4. **Fail-closed clean sync (`--apply` / `--clean`):** requires verified DOI/arXiv ID for new items (`quarantined_items` blocks unverified entries) and idempotently updates Zotero (`Manuscripts/<slug>`, `rh:*` tags, single owned `research-hub:citation-audit:<slug>:v1` child note + `zotero://open-pdf/...`) and/or Obsidian (`manuscripts/<slug>/00_citation_map.md`, `citations.base`, `raw/` managed blocks with stale cleanup).
+
+See `references/citation-verification-and-sync.md` for full flags, JSON packet shape, and `--clean` reversibility.
 
 ## Token-saving behavior
 
@@ -181,3 +196,5 @@ research-hub-check-claims --strict <path-to-claims.yml>
 
 - `references/yaml-schemas.md` — `.paper/claims.yml` and `.paper/figures.yml` schemas
 - `references/revision_history_schema.md` — `.paper/revision_history.yml` schema + append-only audit-trail rules
+- `references/citation-verification-and-sync.md` — 4-step manuscript citation verification, deep-search enrichment & Zotero/Obsidian sync
+- `references/citation_audit.schema.json` — JSON Schema (Draft 2020-12) for `.paper/citation_audit.yml`

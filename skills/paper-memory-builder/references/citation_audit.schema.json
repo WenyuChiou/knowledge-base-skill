@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/WenyuChiou/research-hub/blob/master/skills/paper-memory-builder/references/citation_audit.schema.json",
+  "title": ".paper/citation_audit.yml schema",
+  "description": "JSON Schema (Draft 2020-12) for paper-memory-builder's .paper/citation_audit.yml output produced by `research-hub context verify-citations --write-local` (or MCP `verify_manuscript_citations`). Captures extracted manuscript citations, 6-category role classifications, `cited_aspect`, deterministic quote verification, bidirectional reference checks, deep-search candidate additions, and quarantined unverified items.",
+  "type": "object",
+  "required": ["schema_version", "manuscript_slug", "citations", "references"],
+  "additionalProperties": true,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Audit schema identifier (e.g. 'citation_audit.v1')."
+    },
+    "manuscript_slug": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+      "description": "URL/folder-safe manuscript slug used for Zotero sub-collections, tags, and Obsidian `manuscripts/<slug>/`."
+    },
+    "manuscript_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Path to the audited manuscript (.md, .txt, .tex, or .docx)."
+    },
+    "generated_at": {
+      "type": "string",
+      "minLength": 1,
+      "description": "ISO-8601 timestamp when the audit was generated."
+    },
+    "backends": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "zotero": {"$ref": "#/$defs/backendStatus"},
+        "obsidian": {"$ref": "#/$defs/backendStatus"}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "total_citations": {"type": "integer", "minimum": 0},
+        "unique_references": {"type": "integer", "minimum": 0},
+        "supported": {"type": "integer", "minimum": 0},
+        "nuance_needed": {"type": "integer", "minimum": 0},
+        "contradicted": {"type": "integer", "minimum": 0},
+        "unverified_no_fulltext": {"type": "integer", "minimum": 0},
+        "cited_not_in_references": {"type": "integer", "minimum": 0},
+        "uncited_references": {"type": "integer", "minimum": 0},
+        "candidate_additions": {"type": "integer", "minimum": 0},
+        "quarantined_items": {"type": "integer", "minimum": 0},
+        "by_category": {
+          "type": "object",
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "bidirectional": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "cited_not_in_references": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "uncited_references": {
+          "type": "array",
+          "items": {"type": "string"}
+        }
+      }
+    },
+    "references": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/referenceEntry"},
+      "description": "Deduplicated bibliographic entries resolved from .bib, in-doc References, Zotero, Obsidian, or online verification."
+    },
+    "citations": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/citationOccurrence"},
+      "description": "Per-occurrence or per-claim citation audit rows with category, cited_aspect, verdict, and quote verification."
+    },
+    "candidate_additions": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/candidateAddition"},
+      "description": "Deep-search candidate papers proposed by the AI host for missing support or counterevidence."
+    },
+    "quarantined_items": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/quarantinedItem"},
+      "description": "Items blocked by the fail-closed identifier gate (missing or unverified DOI/arXiv ID); never written to Zotero or Obsidian."
+    },
+    "warnings": {
+      "type": "array",
+      "items": {"type": "string"}
+    }
+  },
+  "$defs": {
+    "citationCategory": {
+      "type": "string",
+      "enum": [
+        "background_framing",
+        "theory_mechanism",
+        "methodology_model",
+        "data_benchmark",
+        "empirical_comparison",
+        "limitation_counterevidence"
+      ],
+      "description": "Functional role of the citation in the manuscript sentence."
+    },
+    "citationVerdict": {
+      "type": "string",
+      "enum": [
+        "supported",
+        "nuance_needed",
+        "contradicted",
+        "unverified_no_fulltext"
+      ],
+      "description": "Evidence-grounding verdict. Deterministic quote check downgrades 'supported' to 'nuance_needed' if the quote is absent from local full text."
+    },
+    "backendStatus": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["auto", "off", "require"]
+        },
+        "available": {"type": "boolean"},
+        "write_capable": {"type": "boolean"},
+        "reason": {"type": "string"},
+        "vault_root": {"type": ["string", "null"]}
+      }
+    },
+    "referenceEntry": {
+      "type": "object",
+      "required": ["ref_key"],
+      "additionalProperties": true,
+      "properties": {
+        "ref_key": {"type": "string", "minLength": 1},
+        "title": {"type": ["string", "null"]},
+        "authors": {
+          "anyOf": [
+            {"type": "string"},
+            {"type": "array", "items": {"type": "string"}},
+            {"type": "null"}
+          ]
+        },
+        "year": {"type": ["integer", "string", "null"]},
+        "venue": {"type": ["string", "null"]},
+        "doi": {"type": ["string", "null"]},
+        "arxiv_id": {"type": ["string", "null"]},
+        "url": {"type": ["string", "null"]},
+        "in_bibliography": {"type": "boolean"},
+        "in_text_count": {"type": "integer", "minimum": 0},
+        "zotero_item_key": {"type": ["string", "null"]},
+        "zotero_pdf_key": {"type": ["string", "null"]},
+        "obsidian_note": {"type": ["string", "null"]},
+        "verified_online": {"type": ["boolean", "null"]}
+      }
+    },
+    "citationOccurrence": {
+      "type": "object",
+      "required": ["ref_key", "category", "cited_aspect", "verdict"],
+      "additionalProperties": true,
+      "properties": {
+        "ref_key": {"type": "string", "minLength": 1},
+        "raw_citation": {"type": ["string", "null"]},
+        "manuscript_section": {"type": ["string", "null"]},
+        "sentence": {"type": ["string", "null"]},
+        "category": {"$ref": "#/$defs/citationCategory"},
+        "cited_aspect": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Concise explanation of which specific part or claim of the cited paper is referenced here."
+        },
+        "verdict": {"$ref": "#/$defs/citationVerdict"},
+        "evidence_quote": {"type": ["string", "null"]},
+        "quote_verified": {"type": ["boolean", "null"]},
+        "pdf_page": {"type": ["integer", "string", "null"]},
+        "section_locator": {"type": ["string", "null"]},
+        "revision_note": {"type": ["string", "null"]},
+        "zotero_item_key": {"type": ["string", "null"]},
+        "zotero_pdf_key": {"type": ["string", "null"]},
+        "obsidian_note": {"type": ["string", "null"]}
+      }
+    },
+    "candidateAddition": {
+      "type": "object",
+      "required": ["candidate_id", "title", "category", "cited_aspect"],
+      "additionalProperties": true,
+      "properties": {
+        "candidate_id": {"type": "string", "minLength": 1},
+        "target_section": {"type": ["string", "null"]},
+        "target_claim": {"type": ["string", "null"]},
+        "category": {"$ref": "#/$defs/citationCategory"},
+        "cited_aspect": {"type": "string", "minLength": 1},
+        "rationale": {"type": ["string", "null"]},
+        "title": {"type": "string", "minLength": 1},
+        "authors": {
+          "anyOf": [
+            {"type": "string"},
+            {"type": "array", "items": {"type": "string"}},
+            {"type": "null"}
+          ]
+        },
+        "year": {"type": ["integer", "string", "null"]},
+        "venue": {"type": ["string", "null"]},
+        "doi": {"type": ["string", "null"]},
+        "arxiv_id": {"type": ["string", "null"]},
+        "url": {"type": ["string", "null"]},
+        "pdf_url": {"type": ["string", "null"]},
+        "approved": {"type": "boolean"}
+      }
+    },
+    "quarantinedItem": {
+      "type": "object",
+      "required": ["reason"],
+      "additionalProperties": true,
+      "properties": {
+        "candidate_id": {"type": ["string", "null"]},
+        "ref_key": {"type": ["string", "null"]},
+        "title": {"type": ["string", "null"]},
+        "doi": {"type": ["string", "null"]},
+        "arxiv_id": {"type": ["string", "null"]},
+        "reason": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

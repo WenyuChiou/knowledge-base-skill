@@ -11,7 +11,7 @@ import threading as _threading
 # Keep in sync with pyproject.toml [project].version. Drift caught by
 # tests/test_v068_3_version_sync.py and by publish.yml's wheel-validate
 # step (which asserts __version__ matches the git tag before twine upload).
-__version__ = "1.12.10"
+__version__ = "1.13.0"
 
 
 if sys.platform.startswith("win") and "pytest" in sys.modules:

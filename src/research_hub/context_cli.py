@@ -1001,5 +1001,13 @@ def dispatch(args, cfg) -> int:
         from research_hub.analysis_verifier import context_check_analysis
 
         return context_check_analysis(args, cfg)
+    if sub == "verify-citations":
+        from research_hub.citation_verifier import context_verify_citations
+
+        return context_verify_citations(args, cfg)
+    if sub == "sync-citations":
+        from research_hub.citation_verifier import context_sync_citations
+
+        return context_sync_citations(args, cfg)
     print(f"unknown context subcommand: {sub!r}", flush=True)
     return 2
