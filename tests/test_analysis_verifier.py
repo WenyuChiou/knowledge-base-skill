@@ -2818,7 +2818,6 @@ def test_write_report_v1129_astra_r2_ast_and_loops(tmp_path: Path) -> None:
         Path("outputs/tis1_0.csv"),
         Path("outputs/tis1_1.csv"),
         Path("outputs/tisT_0.csv"),
-        Path("outputs/path_str_dead.csv"),
         Path("outputs/frac_0.csv"),
     ]
     for d in writable_decoys:
@@ -2971,6 +2970,7 @@ def test_write_report_v1129_astra_r2_ast_and_loops(tmp_path: Path) -> None:
         Path("outputs/pitem_2_1.csv"),
         Path("outputs/path_cmp_real.csv"),
         Path("outputs/path_str_true.csv"),
+        Path("outputs/path_str_dead.csv"),
         Path("outputs/frac_0.50.csv"),
         Path("outputs/augdiv_0.50.csv"),
         Path("outputs/inlinediv_1.5.csv"),
@@ -3129,3 +3129,100 @@ def test_write_report_v1129_astra_r2_user_args_and_p2b(tmp_path: Path) -> None:
         Path("configs/trail_next.yml"),
     ]
     _assert_v1129_paths(ws_tok, protected_tok, [*writable_existing_decoys, *writable_uncreated_decoys])
+
+
+def test_write_report_v11210_path_str_and_display_literals(tmp_path: Path) -> None:
+    """Close P1-R2-01 (str(Path)/os.path.join branch preservation) and P2-R2-01 (display-only literals)."""
+    ws = tmp_path / "v11210_r2"
+    _setup_v1129_ws(ws)
+
+    protected = [
+        Path("outputs/str_alias_if.csv"),
+        Path("outputs/str_alias_else.csv"),
+        Path("outputs/fstr_if.csv"),
+        Path("outputs/fstr_else.csv"),
+        Path("outputs/in_slash_if.csv"),
+        Path("outputs/in_slash_else.csv"),
+        Path("outputs/osjoin_if.csv"),
+        Path("outputs/osjoin_else.csv"),
+        Path("outputs/plain_str_true.csv"),
+        Path("outputs/p_cmp/via_var.csv"),
+        Path("outputs/print_real_read.csv"),
+        Path("outputs/print_real_file.log"),
+    ]
+    decoys = [
+        Path("outputs/plain_str_dead.csv"),
+        Path("outputs/decoy_print.csv"),
+        Path("outputs/decoy_fprint.csv"),
+        Path("outputs/decoy_cat.csv"),
+        Path("outputs/decoy_log.csv"),
+        Path("outputs/decoy_warn.csv"),
+    ]
+    (ws / "outputs" / "p_cmp").mkdir(parents=True)
+    for rel in [*protected, *decoys]:
+        (ws / rel).write_text("# sample\n", encoding="utf-8")
+
+    (ws / ".research" / "project_manifest.yml").write_text(
+        json.dumps(
+            {
+                "project_name": "v11210-path-str-display",
+                "research_area": "ML",
+                "research_question": "Are str(Path) comparisons cross-platform safe and print literals ignored?",
+                "current_stage": "experiments",
+                "entrypoints": {
+                    "str_alias": (
+                        "python -c \"from pathlib import Path\n"
+                        "q = Path('outputs/p_cmp') / 'via_var.csv'\n"
+                        "s = str(q)\n"
+                        "open(s, 'w')\n"
+                        "if s == 'outputs/p_cmp/via_var.csv':\n"
+                        "    open('outputs/str_alias_if.csv', 'w')\n"
+                        "else:\n"
+                        "    open('outputs/str_alias_else.csv', 'w')\""
+                    ),
+                    "fstr_and_in": (
+                        "python -c \"from pathlib import Path\n"
+                        "q = Path('outputs/p_cmp') / 'via_var.csv'\n"
+                        "if f'{q}' == 'outputs/p_cmp/via_var.csv':\n"
+                        "    open('outputs/fstr_if.csv', 'w')\n"
+                        "else:\n"
+                        "    open('outputs/fstr_else.csv', 'w')\n"
+                        "if '/' in str(q):\n"
+                        "    open('outputs/in_slash_if.csv', 'w')\n"
+                        "else:\n"
+                        "    open('outputs/in_slash_else.csv', 'w')\""
+                    ),
+                    "os_path_join": (
+                        "python -c \"import os\n"
+                        "j = os.path.join('outputs/p_cmp', 'via_var.csv')\n"
+                        "if j == 'outputs/p_cmp/via_var.csv':\n"
+                        "    open('outputs/osjoin_if.csv', 'w')\n"
+                        "else:\n"
+                        "    open('outputs/osjoin_else.csv', 'w')\""
+                    ),
+                    "plain_str": (
+                        "python -c \"u = 'outputs/plain/a.csv'\n"
+                        "if u == 'outputs/plain/a.csv':\n"
+                        "    open('outputs/plain_str_true.csv', 'w')\n"
+                        "else:\n"
+                        "    open('outputs/plain_str_dead.csv', 'w')\""
+                    ),
+                    "display_literals": (
+                        "python -c \"import logging, warnings\n"
+                        "print('outputs/decoy_print.csv')\n"
+                        "tag = 'fprint'\n"
+                        "print(f'outputs/decoy_{tag}.csv')\n"
+                        "print('outputs/' + 'decoy_cat.csv')\n"
+                        "logging.info('outputs/decoy_log.csv')\n"
+                        "warnings.warn('outputs/decoy_warn.csv')\n"
+                        "print(open('outputs/print_real_read.csv').read())\n"
+                        "print('done', file=open('outputs/print_real_file.log', 'w'))\""
+                    ),
+                },
+                "last_updated": "2026-12-18",
+            }
+        ),
+        encoding="utf-8",
+    )
+    _assert_v1129_paths(ws, protected, [*decoys, Path(".research/analysis_audit.json")])
+

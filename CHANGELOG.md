@@ -12,6 +12,13 @@
 
 ## [Unreleased]
 
+## [1.12.10] - 2026-12-18
+
+### Fixed
+- **Cross-platform `str(Path)` / `os.path.join` branch preservation (`P1-R2-01`) and display-only string literal filtering (`P2-R2-01`) in `analysis_verifier.py` (`plugin 0.5.64`)**:
+  - Tracked platform-dependent path string expressions (`_is_ast_platform_path_str`, `path_str_vars`) across `str(Path(...))`, `f"{Path(...)}"`, `os.path.join(...)`, `os.fspath(...)`, string concatenation, `ast.If`, and `ast.For` so `_resolve_ast_bool` returns `None` instead of pruning the opposite OS branch when native Windows backslashes differ from POSIX `/` literals, while preserving resolved path tracking for `open(str(q), ...)` and non-path string pruning.
+  - Filtered bare string constants inside display/logging calls (`print`, `logging.*`, `warnings.warn`) via `_visit_display_arg` while keeping nested real I/O expressions (`print(open(...).read())`, `print(..., file=open(...))`) protected.
+
 ## [1.12.9] - 2026-12-17
 
 ### Fixed
