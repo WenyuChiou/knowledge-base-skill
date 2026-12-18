@@ -349,7 +349,7 @@ research-hub notebooklm login --from-browser [chrome|edge|firefox|brave|auto]
 research-hub notebooklm login --import-from VAULT_PATH [--overwrite]
 ```
 
-Normal login and `--auto-detect` use SDK 0.8.5 automatic capture, then verify the
+Normal login and `--auto-detect` use SDK 0.8.6 automatic capture, then verify the
 saved session; no ENTER is needed. `--wait-file` is unsupported and fails before
 capture, preserving the old external-consent boundary. See [login details](notebooklm.md).
 
@@ -517,7 +517,7 @@ semantics.
 ## Workspace manuscript & readiness (`v1.6.0`–`v1.7.x`)
 
 ### `manuscript`
-Operate on a project's bound `manuscript_state.json` and configured `RESEARCH_HUB_WRITING_ADAPTER` (`academic-writing-skills 2.0.0`, backward-compatible with `1.8.0`):
+Operate on a project's bound `manuscript_state.json` and configured `RESEARCH_HUB_WRITING_ADAPTER` (tested `academic-writing-skills 2.0.1` pin, backward-compatible with `1.8.0` / `2.0.0`):
 
 ```bash
 research-hub manuscript bind --root ROOT --project PROJECT --json
@@ -535,7 +535,7 @@ research-hub manuscript apply-pass --root ROOT --project PROJECT --pass-dir DIR 
 research-hub manuscript figure-style --root ROOT --project PROJECT [--paths PATH ...] [--min-width 900] --json
 ```
 
-`manuscript scoped-pass` always invokes `run_scoped_manuscript_pass.py` in strictly offline `--backend envelope-only` mode (never calling external CLIs or `--cmd-template`) and checks `.paper/` authority before running. With `academic-writing-skills 2.0.0`, `manuscript check` runs unified stage/extension routing via `manuscript_check.py`, `manuscript apply-pass` performs fail-closed write-back verified against `pass_receipt.json` via `apply_verified_pass.py`, `manuscript figure-style` audits `.py` plotting scripts and `.png` images via `audit_figure_style.py`, and `paper-review` uses the de-personalized `advisor-strict-overlay.md`.
+`manuscript scoped-pass` always invokes `run_scoped_manuscript_pass.py` in strictly offline `--backend envelope-only` mode (never calling external CLIs or `--cmd-template`) and checks `.paper/` authority before running. With `academic-writing-skills 2.0.0` (`2.0.1` tested pin), `manuscript check` runs unified stage/extension routing via `manuscript_check.py`, `manuscript apply-pass` performs fail-closed write-back verified against `pass_receipt.json` via `apply_verified_pass.py`, `manuscript figure-style` audits `.py` plotting scripts and `.png` images via `audit_figure_style.py`, and `paper-review` uses the de-personalized `advisor-strict-overlay.md`.
 
 ### `project submission-readiness` & `project submission-waiver`
 Assess Tier B opt-in readiness across five pillars (`manuscript_binding`, `delivery_candidates`, `paper_memory`, `bibliography`, `run_receipts`) and manage explicit human waivers:

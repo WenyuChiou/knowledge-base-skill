@@ -30,7 +30,7 @@ for the FastMCP server. The base install does not declare FastMCP; install
 `[mcp]` explicitly when using MCP. NotebookLM operations use the base
 `notebooklm-py` dependency, not a supported consumer REST API. Browser binaries
 and an authenticated session are separate prerequisites; installing an extra
-does not prove login or connectivity. `login --auto-detect` delegates to the pinned SDK 0.8.5 Playwright flow
+does not prove login or connectivity. `login --auto-detect` delegates to the pinned SDK 0.8.6 Playwright flow
 from the compatibility-named `[playwright]` extra. Install its Chromium browser
 separately with `python -m playwright install chromium` before using that path.
 See [NotebookLM architecture](notebooklm.md).

@@ -18,7 +18,7 @@ or the NotebookLM Enterprise API**. Upload, generation, query and download do
 not primarily drive web-page selectors. Upstream interface/authentication drift
 can still break them.
 
-The tested SDK contract is pinned to **notebooklm-py 0.8.5**. Its current app
+The tested SDK contract is pinned to **notebooklm-py 0.8.6** (`pyproject.toml`; legacy `0.8.5` CLI help text remains in `cli.py`). Its current app
 host is `notebook.google.com`; the legacy `notebooklm.google.com` is also
 recognized upstream. This pin is an upgrade candidate for older token-parsing
 failures, not proof that any particular saved session is valid or repaired.
@@ -62,7 +62,7 @@ research-hub notebooklm login [--auto-detect]
 ### Legacy external-signal login is unavailable
 
 `--wait-file PATH` previously gated credential saving on a caller-created file
-and terminal newline. SDK 0.8.5 no longer has that ENTER gate. Hub now rejects
+and terminal newline. SDK 0.8.6 (0.8.5+) no longer has that ENTER gate. Hub now rejects
 this mode **before launching or touching the state or signal file**, including
 when combined with another login mode. It does not silently reinterpret the
 external consent signal as permission for automatic capture. Callers that require

@@ -2,11 +2,11 @@
 
 # research-hub
 
-**Local-First AI Research Workstation** — connect **Claude Code**, **Codex**, **Gemini**, **Antigravity** ([AI Research Skills](https://github.com/WenyuChiou/ai-research-skills)) with **Zotero**, **Obsidian (+ Bases)**, **NotebookLM**, and human-reviewed drafts in a SQLite + SHA-256 ledger.
+**Local-First AI Research Workstation** — connect **Claude Code**, **Codex**, **Gemini**, **Antigravity**, **Cursor** ([AI Research Skills](https://github.com/WenyuChiou/ai-research-skills)) with **Zotero**, **Obsidian (+ Bases)**, **NotebookLM**, and human-reviewed drafts in a SQLite + SHA-256 ledger.
 
 [繁體中文](README.zh-TW.md) · [Workspace guide](docs/workspace-guide.md) · [Setup](docs/setup.md) · [Architecture](docs/workspace-architecture.md) · [Changelog](CHANGELOG.md)
 
-[![PyPI](https://img.shields.io/pypi/v/research-hub-pipeline.svg)](https://pypi.org/project/research-hub-pipeline/) [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml) [![MIT license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/WenyuChiou/research-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/WenyuChiou/research-hub/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/research-hub-pipeline.svg)](https://pypi.org/project/research-hub-pipeline/) [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml) [![MIT license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 ![Research Hub ecosystem: AI agents, Reading Desk and Evidence Radar UI, and Zotero, Obsidian, NotebookLM sync.](docs/images/hero-ecosystem.en.png)
 
@@ -79,19 +79,19 @@ py -3 -m venv .venv
 | **Literature** | Reader, **Markdown** / CSV table, Matrix, Timeline, and triage. |
 | **Evidence** | Bind claims to verified sources and flag single-source gaps. |
 | **Design & results** | Track methods, run receipts, limitations, and SHA-256 artifacts. |
-| **Manuscript** | Manage **Word**, **LaTeX**, **Markdown** drafts, `.paper/`, and Writing 1.8.0 checks. |
+| **Manuscript** | Manage **Word**, **LaTeX**, **Markdown** drafts, `.paper/`, and Writing adapter checks (tested `2.0.1` pin; `1.8.0` screenshot baseline). |
 | **Review & delivery** | Inspect AI proposals (`awaiting_human`), Readiness, and export ZIPs. |
 
 [![Research Hub Light Mode Literature Reading Desk](docs/images/workspace-ui.en.png)](docs/images/workspace-ui.en.png)
 
 <details>
-<summary>More screenshots & diagrams (`2880×1800`): Radar, Dark Desk, Writing 1.8.0, Readiness, Matrix, Settings & Flows</summary>
+<summary>More screenshots & diagrams (`2880×1800`): Radar, Dark Desk, Writing (1.8.0 baseline), Readiness, Matrix, Settings & Flows</summary>
 
 [![Overview and Evidence Radar](docs/images/showcase-overview-radar.en.png)](docs/images/showcase-overview-radar.en.png)
 
 [![Dark Mode Literature Reading Desk](docs/images/showcase-dark-desk.en.png)](docs/images/showcase-dark-desk.en.png)
 
-[![Manuscript Writing 1.8.0 Tools](docs/images/showcase-v170-writing-tools.en.png)](docs/images/showcase-v170-writing-tools.en.png)
+[![Manuscript Writing Tools (1.8.0 baseline)](docs/images/showcase-v170-writing-tools.en.png)](docs/images/showcase-v170-writing-tools.en.png)
 
 [![Submission Readiness Panel](docs/images/showcase-v170-submission-readiness.en.png)](docs/images/showcase-v170-submission-readiness.en.png)
 
@@ -117,7 +117,7 @@ py -3 -m venv .venv
 | **MCP, WebMCP & Export** | Connect [MCP / WebMCP](docs/ai-integrations.md) or **Agent Handoff** | Query flows, curate collections, or export APA / BibTeX / RIS / CSL |
 
 - **Honest boundaries:** Resolvable DOIs never prove claim support; unparsed PDFs and translations never count as full-text reading.
-- **Stage 4–6 provenance:** Isolate edits (`context check-scope`), record receipts (`context record-run`), and verify `.paper/claims.yml` ↔ `.paper/figures.yml` (`--strict`).
+- **Stage 4–6 & citation verification (`v1.13.0`):** Isolate edits (`context check-scope`), record receipts (`context record-run`), verify `.paper/claims.yml` ↔ `.paper/figures.yml` (`--strict`), and run 4-mode manuscript citation verification & Zotero/Obsidian clean sync (`context verify-citations`, `context sync-citations`).
 - **Human review:** **Portable handoff** and **Connected Codex** stage proposals as `awaiting_human` before export; see [paper-summarize](skills/paper-summarize/) ([CLI](docs/cli-reference.md#native-authored-source-summaries) · [contract](docs/native-source-summary.md) · [reader guide](src/research_hub/skills_data/research-hub/references/native-discovery-export.md)).
 
 ## Documentation & configuration

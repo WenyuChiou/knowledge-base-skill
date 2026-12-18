@@ -2,11 +2,11 @@
 
 # research-hub
 
-**本機優先的 AI 研究工作站（Local-First Research Workstation）** —— 串聯 **Claude Code**、**Codex**、**Gemini**、**Antigravity**（[AI Research Skills](https://github.com/WenyuChiou/ai-research-skills)）與 **Zotero**、**Obsidian（含 Bases）**、**NotebookLM**，把文獻、證據與人工審核收斂於 SQLite ＋ SHA-256 帳本。
+**本機優先的 AI 研究工作站（Local-First Research Workstation）** —— 串聯 **Claude Code**、**Codex**、**Gemini**、**Antigravity**、**Cursor**（[AI Research Skills](https://github.com/WenyuChiou/ai-research-skills)）與 **Zotero**、**Obsidian（含 Bases）**、**NotebookLM**，把文獻、證據與人工審核收斂於 SQLite ＋ SHA-256 帳本。
 
 繁體中文 · [English](README.md) · [工作區指南](docs/workspace-guide.zh-TW.md) · [安裝](docs/setup.md) · [架構](docs/workspace-architecture.md) · [版本紀錄](CHANGELOG.md)
 
-[![PyPI](https://img.shields.io/pypi/v/research-hub-pipeline.svg)](https://pypi.org/project/research-hub-pipeline/) [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml) [![MIT 授權](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![CI](https://github.com/WenyuChiou/research-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/WenyuChiou/research-hub/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/research-hub-pipeline.svg)](https://pypi.org/project/research-hub-pipeline/) [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml) [![MIT 授權](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 ![Research Hub 生態系：左側 AI 代理協作，中央文獻閱讀臺與證據盲點雷達，右側 Zotero、Obsidian、NotebookLM 同步。](docs/images/hero-ecosystem.zh-TW.png)
 
@@ -79,19 +79,19 @@ py -3 -m venv .venv
 | **文獻** | 提供閱讀臺、**Markdown**／CSV 總表、矩陣、時間軸與分流。 |
 | **證據** | 將主張綁定已驗證來源，標記單一來源缺口。 |
 | **設計與結果** | 追蹤方法、執行收據、研究限制與 SHA-256 產物。 |
-| **論文** | 管理 **Word**、**LaTeX**、**Markdown** 稿件、`.paper/` 與 Writing 1.8.0 檢查。 |
+| **論文** | 管理 **Word**、**LaTeX**、**Markdown** 稿件、`.paper/` 與 Writing 介接檢查（測試鎖定 `2.0.1`；`1.8.0` 截圖基線）。 |
 | **審閱與交付** | 審核 AI 提案（`awaiting_human`）、整備清單與交付 ZIP。 |
 
 [![Research Hub 淺色模式文獻閱讀工作臺](docs/images/workspace-ui.zh-TW.png)](docs/images/workspace-ui.zh-TW.png)
 
 <details>
-<summary>更多實機畫面與架構圖（`2880×1800`）：總覽雷達、深色閱讀臺、Writing 1.8.0、整備清單、矩陣、同步與流程</summary>
+<summary>更多實機畫面與架構圖（`2880×1800`）：總覽雷達、深色閱讀臺、Writing（1.8.0 基線）、整備清單、矩陣、同步與流程</summary>
 
 [![淺色模式研究總覽與證據盲點雷達](docs/images/showcase-overview-radar.zh-TW.png)](docs/images/showcase-overview-radar.zh-TW.png)
 
 [![深色模式文獻閱讀工作臺](docs/images/showcase-dark-desk.zh-TW.png)](docs/images/showcase-dark-desk.zh-TW.png)
 
-[![論文頁面 Writing 1.8.0 工具](docs/images/showcase-v170-writing-tools.en.png)](docs/images/showcase-v170-writing-tools.en.png)
+[![論文頁面 Writing 工具（1.8.0 截圖基線）](docs/images/showcase-v170-writing-tools.en.png)](docs/images/showcase-v170-writing-tools.en.png)
 
 [![審閱與交付投稿整備清單](docs/images/showcase-v170-submission-readiness.en.png)](docs/images/showcase-v170-submission-readiness.en.png)
 
@@ -117,7 +117,7 @@ py -3 -m venv .venv
 | **MCP、WebMCP 與匯出** | 掛載 [MCP／WebMCP](docs/ai-integrations.md) 或使用**代理交接** | 查詢流程、整理文獻庫或匯出 APA / BibTeX / RIS / CSL |
 
 - **誠實邊界：** DOI 可解析不等於支持主張；未讀取的 PDF 與並列翻譯不計入全文精讀。
-- **Stage 4–6 溯源：** 以 `context check-scope` 隔離改動、`context record-run` 寫入收據，並用 `--strict` 驗證 `.paper/claims.yml` ↔ `.paper/figures.yml`。
+- **Stage 4–6 溯源與引文驗證（`v1.13.0`）：** 以 `context check-scope` 隔離改動、`context record-run` 寫入收據、用 `--strict` 驗證 `.paper/claims.yml` ↔ `.paper/figures.yml`，並支援 4 模式文稿引文查證與 Zotero／Obsidian 潔淨同步（`context verify-citations`、`context sync-citations`）。
 - **人類確認：** **可攜式交接**與**已連接 Codex** 提案皆先經 `awaiting_human` 審查再授權匯出；詳見 [paper-summarize](skills/paper-summarize/)（[CLI](docs/cli-reference.md#native-authored-source-summaries) · [契約](docs/native-source-summary.md) · [閱讀器指南](src/research_hub/skills_data/research-hub/references/native-discovery-export.md)）。
 
 ## 文件導覽與環境設定
