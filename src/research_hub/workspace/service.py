@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 from pathlib import Path
 import uuid
 import sqlite3
@@ -28,6 +29,7 @@ class WorkspaceService:
     def __init__(self, root):
         self.workspace = Workspace(root)
         self.tasks = TaskService(self.workspace)
+        self._paper_preview_key = secrets.token_bytes(32)
 
     def _text_intake(self):
         from .text_intake import TextIntake
@@ -331,6 +333,10 @@ class WorkspaceService:
             if operation == "web-paper-memory":
                 from .paper_view import paper_memory_view
                 return paper_memory_view(self.workspace, project_id)
+            if operation in {"paper-import-preview", "paper-import-apply"}:
+                from .paper_import import import_paper
+                return import_paper(self.workspace, project_id, values,
+                                    apply=operation == "paper-import-apply", key=self._paper_preview_key)
             if operation == "web-show":
                 return self.workspace.snapshot(project_id, include_claim_reviews=True)
             if operation == "claim-review":

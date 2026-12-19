@@ -434,6 +434,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                         "check": "check", "apply-pass": "apply-pass", "figure-style": "figure-style",
                         "paper-authority": "paper-authority", "delivery": "prepare",
                         "claim-review": "claim-review",
+                        "paper-import-preview": "paper-import-preview",
+                        "paper-import-apply": "paper-import-apply",
                         "curate-batch": "curate-batch", "screen-batch": "screen-batch",
                         "submission-readiness": "submission-readiness", "submission-waiver": "submission-waiver",
                         "dependencies": "dependencies-add", "direction-review": "direction-review-check",
