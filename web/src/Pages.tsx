@@ -175,6 +175,15 @@ function ManualAddSourceForm({
   );
 }
 
+// Preserve drafts and scroll positions after a visit. Do not build the DOM
+// or start effects for a different page just to hide it on initial load.
+function WorkspacePage({ active, children }: { active: boolean; children: () => ReactNode }) {
+  const [visited, setVisited] = useState(active);
+  if (active && !visited) setVisited(true);
+  if (!active && !visited) return null;
+  return <div hidden={!active} className="page-content">{children()}</div>;
+}
+
 export function ProjectPages({
   discoveryArtifact = null,
   invalidDiscoveryLink = false,
@@ -669,7 +678,7 @@ export function ProjectPages({
         t={t}
         onReview={(taskId) => navigate("review", `review-task-${taskId}`)}
       />
-      <div hidden={page !== "overview"} className="page-content">
+      <WorkspacePage active={page === "overview"}>{() => <>
         {page === "overview" &&
           (() => {
             const staleCount = detail.stale_impact?.stale_count ?? 0;
@@ -1015,9 +1024,9 @@ export function ProjectPages({
             </Panel>
           </aside>
         </div>
-      </div>
+      </>}</WorkspacePage>
 
-      <div hidden={page !== "literature"} className="page-content">
+      <WorkspacePage active={page === "literature"}>{() => <>
         <LibraryCollection sources={sources} screenings={records("screening")} curations={records("source_curation")} claims={records("claim")} locale={locale} t={t} categoryHost={categoryHost}
           projectId={detail.project.id}
           projectTitle={detail.project.title}
@@ -1408,9 +1417,9 @@ export function ProjectPages({
             </div>
           )}
         </div>
-      </div>
+      </>}</WorkspacePage>
 
-      <div hidden={page !== "evidence"} className="page-content">
+      <WorkspacePage active={page === "evidence"}>{() => <>
         {(() => {
           const claimRecords = records("claim");
           const curatedById = new Map(allCuratedSources.map((s) => [s.id, s]));
@@ -1660,9 +1669,9 @@ export function ProjectPages({
             </>
           );
         })()}
-      </div>
+      </>}</WorkspacePage>
 
-      <div hidden={page !== "design"} className="page-content">
+      <WorkspacePage active={page === "design"}>{() => <>
         <div className="page-grid">
           <Panel title={t("stageGatesTitle")}>
             {(() => {
@@ -2081,9 +2090,9 @@ export function ProjectPages({
           </Panel>
           {artifactPanel}
         </div>
-      </div>
+      </>}</WorkspacePage>
 
-      <div hidden={page !== "manuscript"} className="page-content">
+      <WorkspacePage active={page === "manuscript"}>{() => <>
         <ManuscriptTools
           when={page === "manuscript"}
           locale={locale}
@@ -2165,9 +2174,9 @@ export function ProjectPages({
             </Panel>
           </div>
         </div>
-      </div>
+      </>}</WorkspacePage>
 
-      <div hidden={page !== "review"} className="page-content">
+      <WorkspacePage active={page === "review"}>{() => <>
         <button
           className="button secondary"
           onClick={() => navigate("overview")}
@@ -2289,7 +2298,7 @@ export function ProjectPages({
             onSaved={onSaved}
           />
         </div>
-      </div>
+      </>}</WorkspacePage>
     </>
   );
 }

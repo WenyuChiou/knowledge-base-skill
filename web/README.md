@@ -27,7 +27,9 @@ decisions additionally require its interactive local approval session.
   a successful read resets the interval. Other API errors stop automatic reads
   until Refresh. Delayed updates show the error and last successful update time. Polling cancels on unmount or project switch and never
   replays mutations.
-- One small application bundle; no chart, icon, routing, or state management packages.
+- Mount pages on first visit and retain them for unsaved edits. The built app
+  loads manuscript, review and delivery, sync, and Sankey code from local assets
+  on first use. Ship the entire generated asset directory with the HTML.
 - Automated checks cover API errors, token scope, locale parity, task state meaning,
   retained input, source links, and the question/task/output workflows. Parent
   integration testing owns real server checks, screen-reader testing, and visual
