@@ -2184,7 +2184,7 @@ export function ProjectPages({
             <Panel title={t("manuscriptState")}>
               {detail.manuscript ? (
                 <InspectJson title={t("inspect")} value={detail.manuscript} />
-              ) : (
+              ) : detail.artifacts.some((a) => a.role === "main_manuscript" && a.path) ? null : (
                 <EmptyState>{t("noManuscript")}</EmptyState>
               )}
               <button
