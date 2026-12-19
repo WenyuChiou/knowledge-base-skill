@@ -59,7 +59,7 @@ research-hub serve --workspace --root ./workspace-demo
 
 - **Search workspace** (**Search** on small screens, `Ctrl+K` / `⌘K`) finds commands and projects. It searches unarchived papers in the current project by title, author, year, DOI or `#tag`. Try `Goldberg` in `review-demo`. Select a result or press ↓ then Enter.
 - **Optional online check.** In Literature, select a saved paper with a DOI. Open **Check DOI metadata**. Press **Compare metadata** to send only the displayed public DOI to Crossref and, if needed, OpenAlex. The paper text and notes stay local. **Metadata differs** means at least one available field conflicts. **Incomplete metadata** means a value is missing with no known conflict. **DOI, title and year match** leaves source identity and review status unchanged.
-- **Prepare a passage.** `review-demo` starts with metadata only. For a practice review, use **Literature → Add sources & batch tools → Add existing text** to enter an abstract you have permission to use. Choose **This material is an abstract** before saving. Link that source to a workspace claim in **Evidence**.
+- **Prepare a passage.** The papers in `review-demo` start with metadata only. For a practice review, use **Literature → Add sources & batch tools → Add existing text** to enter an abstract you have permission to use. Choose **This material is an abstract** before saving. In **Evidence → Record claim**, enter your claim and a limitation, select the new source and save.
 
 To save a [human review](claim-review.md), stop the demo, reopen the same folder with `research-hub open --root ./workspace-demo --human-approvals` and confirm in the terminal. Reading alone needs no confirmation.
 
@@ -68,7 +68,7 @@ To save a [human review](claim-review.md), stop the demo, reopen the same folder
 
 ## Connect Zotero, Obsidian, and NotebookLM
 
-Open **`⚙ Settings → Connections & Sync`** from the sidebar (or press `Ctrl+K` / `⌘K` and choose Settings) to configure credentials, verify live status LEDs, and run connected sync hooks:
+Open **`Setup → Connections & Sync`** from the sidebar (or press `Ctrl+K` / `⌘K` and choose Settings) to configure credentials, verify live status LEDs, and run connected sync hooks:
 
 | Integration | How to connect | Post-connection Sync Hook |
 |---|---|---|

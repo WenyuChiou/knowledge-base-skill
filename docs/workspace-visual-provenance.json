@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "checked_on": "2026-12-14",
+  "checked_on": "2026-12-19",
   "semantic_source": "workspace-visuals.json",
   "concept_generator": "diagram-design v2.6.259 (HTML + inline SVG -> self_check.py --offline -> Playwright @2x PNG); no generated UI screenshots",
-  "visual_review": "Coordinator visually inspected bilingual conceptual diagrams, Hero ecosystem posters, GitHub social preview, and live Chromium captures (2880x1800 at 2x DPI from 1440x900 viewport on ephemeral loopback WorkspaceServer at v1.11.0 / 3622ceb, 0 console/page/HTTP errors) for EN/zh-TW parity, Light/Dark contrast, humanized Writing 2.1.0 report summaries, Submission Readiness + Workspace Storage Hygiene, and absence of private paths or credentials: workspace-ui.{en,zh-TW}.png use offline review-demo; showcase-*.{en,zh-TW}.png use isolated 7-paper llm-decision-showcase and summation-demo fixtures; hero-ecosystem.{en,zh-TW}.png (2400x1350) and social-preview.png (1280x640) were composited on v1.11.0.",
-  "reproduction": "Regenerate concepts from workspace-visuals.json and the accepted images as style references; check node/edge parity before replacing. Recreate UI captures against actual bundled assets on offline review-demo and seeded local showcase fixtures.",
+  "visual_review": "The development wheel supplied the 18 bilingual workspace captures listed with a revision below. The offline review-demo has two sources and no saved text. The import view uses the three AI Research Skills example files in a separate project. Historical hero and social composites are illustrations. The retained showcase-v170 files are historical examples. No connected account or scientific review is implied.",
+  "reproduction": "Use the README source install at the exact workspace_build revision in a fresh workspace. Open review-demo, select the first paper and use the routes, theme, scroll position and interactions below. In a separate new project import the recorded inputs, click Check imported files and expand Files and SHA-256. Use browser screenshots at device scale without overlays or editing.",
   "assets": {
     "hero-ecosystem.en.png": {
       "kind": "composite-hero-and-actual-ui",
@@ -44,43 +44,93 @@
     },
     "workspace-ui.en.png": {
       "kind": "actual-chromium-capture",
-      "sha256": "e0ed7199cd3ce62789e60f9bb8e9e7d7d6026880ab3d10739972cd06985e9dc6"
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "73ad14da9b4a10763ab1e564598063b08d1f4e547d5d907b05a4e8ab0b25d5a8",
+      "theme": "light",
+      "route": "#literature",
+      "scrollY": 0,
+      "bytes": 450185
     },
     "workspace-ui.zh-TW.png": {
       "kind": "actual-chromium-capture",
-      "sha256": "c2e267775d79385fa112de01e6c7fd6236387264ce68c774d92fc4e3492d7230"
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "9da6bba5c30064d7c579a20f1ca056a3c6ee1639a51c7cb6f41794b193cc8844",
+      "theme": "light",
+      "route": "#literature",
+      "scrollY": 0,
+      "bytes": 434914
     },
     "showcase-overview-radar.en.png": {
       "kind": "actual-chromium-capture",
-      "sha256": "e8dee86baff6c2ee23daded6b0bb6dee908c61abd2efcb09e95816c6559350d9"
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "092770d69cf60928268f5234d451513fbd43287386c486aaedc3b460dbc54255",
+      "theme": "light",
+      "route": "#overview",
+      "scrollY": 0,
+      "bytes": 442588
     },
     "showcase-overview-radar.zh-TW.png": {
       "kind": "actual-chromium-capture",
-      "sha256": "55358886709908e1415871c0c8440e101b20382964f86a2fec384e11dbf99bc7"
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "31f48f07f3a0f313ecca9cd41f40fa64950c7391f1b04b87bfc9fc441705f47c",
+      "theme": "light",
+      "route": "#overview",
+      "scrollY": 0,
+      "bytes": 458583
     },
     "showcase-dark-desk.en.png": {
       "kind": "actual-chromium-capture",
-      "sha256": "bc1034d92aff392c84e2b58d650e146dc914689d73f13f1e16b64e2b2dc2bed8"
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "4cb2eadd13d9dd1be8808d5b506c44f50f58fbedf3c921facb0e89850a715621",
+      "theme": "dark",
+      "route": "#literature",
+      "scrollY": 0,
+      "bytes": 457350
     },
     "showcase-dark-desk.zh-TW.png": {
       "kind": "actual-chromium-capture",
-      "sha256": "a19f087e30be38a57f871b7ff47cf256ad4bbd4f9b433466652ce57b2dca7122"
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "8ed8494f3581d456228dce5b4f0027238b503698104a9f910c1257b103e47ca5",
+      "theme": "dark",
+      "route": "#literature",
+      "scrollY": 0,
+      "bytes": 439838
     },
     "showcase-dark-matrix.en.png": {
       "kind": "actual-chromium-capture",
-      "sha256": "fca527f6be518e3fe24d28aaf7324fe4937a5cb7fafbd67dbb331880136f5049"
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "c163fd126c2991d01279d05c196df4e5ee6a4664de7e0e122ca2a4c4e3777452",
+      "theme": "dark",
+      "route": "#literature",
+      "scrollY": 0,
+      "bytes": 368480
     },
     "showcase-dark-matrix.zh-TW.png": {
       "kind": "actual-chromium-capture",
-      "sha256": "98042ff9dc3b467421e84e35a9fae8c0ee2c50677f76e2d6bec62525260829ab"
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "e75e4dd71bb539060a79f0aebe1ceea53b303ed6d323df44b840f68bc677ff75",
+      "theme": "dark",
+      "route": "#literature",
+      "scrollY": 0,
+      "bytes": 363594
     },
     "showcase-settings-sync.en.png": {
       "kind": "actual-chromium-capture",
-      "sha256": "e4f4e368e7160261437a150de70e3f032677c9a021d135573b9b69abb2f57042"
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "9b422abb6da7b9c2221079be5824f0fff89185dc33b9d818a2ee334d65bc095e",
+      "theme": "light",
+      "route": "#literature",
+      "scrollY": 0,
+      "bytes": 499719
     },
     "showcase-settings-sync.zh-TW.png": {
       "kind": "actual-chromium-capture",
-      "sha256": "e870c26949ca4b4c66529a1b06ed1bdd472eeb006ce9cdd7eb88708fcfdf8c0e"
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "e31b10716cfcc4e93bf2ad7be1bd4c85846530dc0d764b42c7b9024d62652c5d",
+      "theme": "light",
+      "route": "#literature",
+      "scrollY": 0,
+      "bytes": 489503
     },
     "showcase-v170-writing-tools.en.png": {
       "kind": "actual-chromium-capture",
@@ -89,6 +139,177 @@
     "showcase-v170-submission-readiness.en.png": {
       "kind": "actual-chromium-capture",
       "sha256": "ae46bd20e82886447ed3e3b1cfe741b74c30618b76df6c9f5d4eb0a89727912c"
+    },
+    "showcase-writing-tools.en.png": {
+      "kind": "actual-chromium-capture",
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "660225309abbedc9b5319365155b515e602cf9bc719f6d6e47226b0a8215e293",
+      "theme": "light",
+      "route": "#manuscript",
+      "scrollY": 0,
+      "bytes": 372547
+    },
+    "showcase-submission-readiness.en.png": {
+      "kind": "actual-chromium-capture",
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "e731bf00187ee96f5b154683c45773e0c43ab5b244482a210ddc50690f31b19b",
+      "theme": "light",
+      "route": "#review",
+      "scrollY": 1423,
+      "bytes": 346478
+    },
+    "showcase-writing-tools.zh-TW.png": {
+      "kind": "actual-chromium-capture",
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "a0543e3fc431569248fb0422ba1da0482313f293458a909e48d94ecbdd0f385a",
+      "theme": "light",
+      "route": "#manuscript",
+      "scrollY": 0,
+      "bytes": 407329
+    },
+    "showcase-submission-readiness.zh-TW.png": {
+      "kind": "actual-chromium-capture",
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "7c64ceedc1e46ec1cc446f78952b5056c4285c8556ce2dbead4e6c59703c877c",
+      "theme": "light",
+      "route": "#review",
+      "scrollY": 1408,
+      "bytes": 345420
+    },
+    "showcase-search.en.png": {
+      "kind": "actual-chromium-capture",
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "e6420b79632f0909f6d895c23df7eca96a7ad0b855d3fadd54c3dd750fcc05ca",
+      "theme": "light",
+      "route": "#literature",
+      "scrollY": 0,
+      "bytes": 432346
+    },
+    "showcase-search.zh-TW.png": {
+      "kind": "actual-chromium-capture",
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "sha256": "2ff81c5f817ae9601456b247570f128bb681d9d5572d5e48a9e1d2f2bcddd1b0",
+      "theme": "light",
+      "route": "#literature",
+      "scrollY": 0,
+      "bytes": 423937
+    },
+    "showcase-import.en.png": {
+      "kind": "actual-chromium-capture",
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "theme": "light",
+      "route": "#evidence",
+      "scrollY": 0,
+      "fixture": "import_example",
+      "sha256": "e6ce29f18c6a3fbd28b08afa46aec139c7c5c46c23d9fa879de2d2a9559169c4"
+    },
+    "showcase-import.zh-TW.png": {
+      "kind": "actual-chromium-capture",
+      "revision": "21871af2776864fd018f551c3856f346406d590e",
+      "theme": "light",
+      "route": "#evidence",
+      "scrollY": 0,
+      "fixture": "import_example",
+      "sha256": "c1f2aed460b826e7f5ae9f2f97a50b4230636b12a523410cef0cc1651e9e152b"
+    }
+  },
+  "workspace_build": {
+    "revision": "21871af2776864fd018f551c3856f346406d590e",
+    "wheel": "research_hub_pipeline-1.13.0-py3-none-any.whl",
+    "wheel_sha256": "46193d7d4110ba322de635ada4f27c62e492fbc2b42a9786793e8da6fc0416b6",
+    "package_files_compared": 333,
+    "browser": "Chromium 156.0.8078.79 built on Debian GNU/Linux 13 (trixie)",
+    "playwright": "1.62.0",
+    "viewport": {
+      "width": 1440,
+      "height": 900
+    },
+    "deviceScaleFactor": 2,
+    "reduced_motion": "reduce",
+    "color_scheme": "light",
+    "source": "production wheel on loopback WorkspaceServer",
+    "integrations_mode": "auto",
+    "actions": [
+      "Open #literature, locale en",
+      "Capture workspace-ui.en.png scrollY=0",
+      "Toggle dark theme",
+      "Capture showcase-dark-desk.en.png scrollY=0",
+      "Choose Matrix",
+      "Capture showcase-dark-matrix.en.png scrollY=0",
+      "Toggle light theme",
+      "Select #overview",
+      "Capture showcase-overview-radar.en.png scrollY=0",
+      "Select #manuscript",
+      "Capture showcase-writing-tools.en.png scrollY=0",
+      "Select #review",
+      "Run local submission readiness check, no waiver",
+      "Capture showcase-submission-readiness.en.png scrollY=1423",
+      "Select #literature",
+      "Open Settings > Connections & Sync, default view without configuration",
+      "Confirm optional sync footer and accessible SVG external link icons",
+      "Capture showcase-settings-sync.en.png scrollY=0",
+      "Zotero card Zotero | API not set | Preview Sync (Dry-run) | Download .ris",
+      "Open #literature, locale zh-TW",
+      "Capture workspace-ui.zh-TW.png scrollY=0",
+      "Toggle dark theme",
+      "Capture showcase-dark-desk.zh-TW.png scrollY=0",
+      "Choose Matrix",
+      "Capture showcase-dark-matrix.zh-TW.png scrollY=0",
+      "Toggle light theme",
+      "Select #overview",
+      "Capture showcase-overview-radar.zh-TW.png scrollY=0",
+      "Select #manuscript",
+      "Capture showcase-writing-tools.zh-TW.png scrollY=0",
+      "Select #review",
+      "Run local submission readiness check, no waiver",
+      "Capture showcase-submission-readiness.zh-TW.png scrollY=1408",
+      "Select #literature",
+      "Open Settings > Connections & Sync, default view without configuration",
+      "Confirm optional sync footer and accessible SVG external link icons",
+      "Capture showcase-settings-sync.zh-TW.png scrollY=0",
+      "Zotero card Zotero | 未設定 API | 預覽同步 (Dry-run) | 下載 .ris 匯入檔"
+    ],
+    "search_actions": [
+      "Open #literature, locale en",
+      "Select the other paper first, Ogita (2005)",
+      "Ctrl+K opens workspace search, search input focused, no default selection",
+      "Type 1991, one active result for David Goldberg (1991), current project only",
+      "Capture showcase-search.en.png scrollY=0",
+      "Enter closes search, selects Goldberg on the reader from Ogita and changes the detail heading",
+      "Click search launcher, type Ogita then Escape preserves Goldberg and restores launcher focus",
+      "Ctrl+K toggles closed and restores launcher focus",
+      "Open #literature, locale zh-TW",
+      "Select the other paper first, Ogita (2005)",
+      "Ctrl+K opens workspace search, search input focused, no default selection",
+      "Type 1991, one active result for David Goldberg (1991), current project only",
+      "Capture showcase-search.zh-TW.png scrollY=0",
+      "Enter closes search, selects Goldberg on the reader from Ogita and changes the detail heading",
+      "Click search launcher, type Ogita then Escape preserves Goldberg and restores launcher focus",
+      "Ctrl+K toggles closed and restores launcher focus"
+    ],
+    "project": "review-demo",
+    "import_example": {
+      "project": "paper",
+      "catalog_revision": "45c15a3fd0aa9eb5cb3e831859555ac916aaa852",
+      "inputs": {
+        "example-paper-memory-claims.yml": "c93198958adf37cc2cba0e0a0acb22bbef0f0a0fa537906b52a163afe70bf9c6",
+        "example-paper-memory-figures.yml": "d60d1565e0f04d4c75e88af0c7fe620c05e08ca2d9548e87fcd5a304ddc3f4e8",
+        "example-topic-dossier.bib": "29227ae39f309ecf6628c5901dc9565f00651206e631642b0c7d8b4da7d88bbd"
+      },
+      "integrations_mode": "disabled",
+      "expected": {
+        "drafts": [
+          "C1"
+        ],
+        "gaps": [
+          "C2",
+          "C3",
+          "C4",
+          "C5"
+        ],
+        "matching_copies": 5,
+        "workspace_records": 0
+      }
     }
   }
 }

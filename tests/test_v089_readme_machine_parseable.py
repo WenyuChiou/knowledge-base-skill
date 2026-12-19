@@ -41,8 +41,24 @@ def test_researcher_first_visuals_and_preview_install_are_bilingual():
         lifecycle = f"docs/images/workspace-lifecycle.{locale}.png"
         screenshot = f"docs/images/workspace-ui.{locale}.png"
         writing = f"docs/images/workspace-writing.{locale}.png"
-        assert hero in text[:1500]
-        assert text.index(hero) < text.index(screenshot) < text.index(lifecycle) < text.index(writing)
+        # Show the actual first-run view before the historical ecosystem art.
+        assert screenshot in text[:1650]
+        assert text.index('id="workspace-preview"') < text.index(screenshot) < text.index(hero)
+        assert text.index(screenshot) < text.index(lifecycle) < text.index(writing)
+        assert "showcase-v170-" not in text
+        manifest = json.loads((root / "docs/workspace-visual-provenance.json").read_text(encoding="utf-8"))
+        revision = manifest["workspace_build"]["revision"]
+        assert re.fullmatch(r"[0-9a-f]{40}", revision)
+        assert f"git checkout --detach {revision}" in text
+        for view in ("workspace-ui", "showcase-overview-radar", "showcase-dark-desk",
+                     "showcase-dark-matrix", "showcase-settings-sync", "showcase-writing-tools",
+                     "showcase-submission-readiness", "showcase-import", "showcase-search"):
+            name = f"{view}.{locale}.png"
+            assert f"](docs/images/{name})" in text
+            record = manifest["assets"][name]
+            assert record["kind"] == "actual-chromium-capture"
+            assert record["revision"] == revision
+            assert record["route"].startswith("#")
         # Main quickstart uses PyPI install + one-command launcher ahead of source clone;
         # historical detached-checkout pins live in docs/readme-verification-history.md.
         assert "git checkout --detach 1f0726a7e92a1231e633963f17236a2f5c1eab8f" not in text
