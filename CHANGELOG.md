@@ -13,6 +13,7 @@
 ## [Unreleased]
 
 ### Fixed
+- **BREAKING:** Citation sync requires explicit `apply=True` for writes. `dry_run=True` always previews. Migrate candidate approvals from enrichment flags to `--approve-candidates` or `approve_candidates` after reviewing the preview.
 - Citation checks preserve multilingual text, units and numeric results. They ignore generated usage blocks, flag ambiguous references and reject conflicting identifiers. A supplied quote without readable local text stays unverified. Use `has_local_text` for availability. `has_local_fulltext` can now be null for unknown coverage.
 
 ## [1.13.0] - 2026-12-18

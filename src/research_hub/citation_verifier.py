@@ -2530,7 +2530,7 @@ def verify_manuscript_citations(
             "arxiv_id": extract_arxiv_id(str(cand.get("arxiv_id") or "") or str(cand.get("url") or "")),
             "url": str(cand.get("url") or ""),
             "pdf_url": str(cand.get("pdf_url") or ""),
-            "approved": bool(cand.get("approved", False)),
+            "approved": False,  # An enrichment packet proposes additions only.
         })
 
     by_category_counts = {
@@ -2624,7 +2624,7 @@ def _parse_approve_candidates(approve_candidates: list[str] | str | None) -> tup
             return True, set()
         return False, {tok.strip() for tok in stripped.split(",") if tok.strip()}
     ids = {str(x).strip() for x in approve_candidates if str(x).strip()}
-    if "all" in {x.lower() for x in ids}:
+    if len(ids) == 1 and next(iter(ids)).lower() == "all":
         return True, set()
     return False, ids
 
@@ -2998,7 +2998,7 @@ def sync_manuscript_citations(
     cfg: Any = None,
 ) -> dict[str, Any]:
     """Idempotent 4-mode citation sync to Obsidian and Zotero (dry-run by default)."""
-    effective_dry_run = (not apply) if dry_run is None else bool(dry_run)
+    effective_dry_run = apply is not True or bool(dry_run)
 
     backends = detect_citation_backends(
         project_root,
@@ -3048,6 +3048,18 @@ def sync_manuscript_citations(
         target_cluster = validate_slug(f"ms-{slug}"[:64].strip("-_"), field="cluster")
 
     approve_all, approve_ids = _parse_approve_candidates(approve_candidates)
+    candidates = verified["candidate_additions"]
+    candidate_ids = {c["candidate_id"] for c in candidates}
+    ref_ids = {ref["ref_id"] for ref in verified["references"]}
+    if (len(candidate_ids) != len(candidates) or candidate_ids & ref_ids
+            or any(cid != cid.strip() or not cid or cid.lower() == "all" or "," in cid
+                   for cid in candidate_ids)):
+        return {"ok": False, "error": "Use unique, unambiguous candidate IDs distinct from reference IDs."}
+    if not approve_ids <= candidate_ids:
+        return {"ok": False, "error": "Unknown candidate selection. Preview the current candidate IDs."}
+    for cand in candidates:
+        cand["approved"] = approve_all or cand["candidate_id"] in approve_ids
+
     quarantined_items: list[dict[str, Any]] = []
     warnings: list[str] = list(verified.get("warnings") or [])
     obs_actions: list[dict[str, Any]] = []
@@ -3087,10 +3099,9 @@ def sync_manuscript_citations(
             "occurrences": occs,
         })
 
-    for cand in verified.get("candidate_additions") or []:
+    for cand in candidates:
         cid = cand["candidate_id"]
-        is_approved = bool(cand.get("approved")) or approve_all or (cid in approve_ids)
-        if not is_approved:
+        if not cand["approved"]:
             continue
         synthetic_occ = {
             "occurrence_id": f"cand-{cid}",
@@ -3491,7 +3502,13 @@ def sync_manuscript_citations(
         "zotero_actions": zot_actions,
         "quarantined_items": quarantined_items,
         "warnings": warnings,
+        "candidate_additions": [
+            {key: cand[key] for key in ("candidate_id", "title", "doi", "arxiv_id",
+                                        "target_section", "category", "cited_aspect", "approved")}
+            for cand in candidates
+        ],
         "summary": {
+            "candidates_selected": sum(c["approved"] for c in candidates),
             "items_considered": len(sync_items),
             "quarantined_count": len(quarantined_items),
             "obsidian_action_count": len(obs_actions),
@@ -3538,6 +3555,9 @@ def _format_sync_human(report: dict[str, Any]) -> str:
         return f"[sync-citations] ERROR: {report.get('error', 'unknown error')}"
     mode_lbl = "DRY-RUN" if report.get("dry_run") else "APPLIED"
     lines = [f"[sync-citations] {mode_lbl} slug={report['manuscript_slug']}"]
+    if candidates := report.get("candidate_additions"):
+        selected = report["summary"]["candidates_selected"]
+        lines.append(f"  Candidates selected: {selected}/{len(candidates)}. Review IDs with --json.")
     if report.get("zotero_backup_reminder"):
         lines.append(f"  Reminder: {report['zotero_backup_reminder']}")
     lines.append(

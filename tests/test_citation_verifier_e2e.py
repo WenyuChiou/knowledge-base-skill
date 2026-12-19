@@ -885,6 +885,7 @@ def test_e2e_mode3_zotero_only_idempotent_fail_closed_and_clean(tmp_path):
         zotero_client=zot,
         obsidian_mode="off",
         enrichment=enrichment,
+        approve_candidates=["cand-zot-ok", "cand-zot-404"],
         verify_identifier_fn=_verify_online,
         apply=True,
     )
@@ -935,6 +936,7 @@ def test_e2e_mode3_zotero_only_idempotent_fail_closed_and_clean(tmp_path):
         zotero_client=zot,
         obsidian_mode="off",
         enrichment=enrichment,
+        approve_candidates=["cand-zot-ok", "cand-zot-404"],
         verify_identifier_fn=_verify_online,
         apply=True,
     )

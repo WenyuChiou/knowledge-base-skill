@@ -616,7 +616,7 @@ def test_sync_dry_run_authenticity_gate_and_idempotent_obsidian_zotero(tmp_path)
         manuscript_slug="my-study",
         zotero_client=zot,
         enrichment=enrichment,
-        approve_candidates="cand-good",
+        approve_candidates="cand-good,cand-bad",
         verify_identifier_fn=_verify_id,
     )
     assert dry["ok"] is True
@@ -638,7 +638,7 @@ def test_sync_dry_run_authenticity_gate_and_idempotent_obsidian_zotero(tmp_path)
         manuscript_slug="my-study",
         zotero_client=zot,
         enrichment=enrichment,
-        approve_candidates="cand-good",
+        approve_candidates="cand-good,cand-bad",
         verify_identifier_fn=_verify_id,
         apply=True,
     )
@@ -698,7 +698,7 @@ def test_sync_dry_run_authenticity_gate_and_idempotent_obsidian_zotero(tmp_path)
         manuscript_slug="my-study",
         zotero_client=zot,
         enrichment=enrichment,
-        approve_candidates="cand-good",
+        approve_candidates="cand-good,cand-bad",
         verify_identifier_fn=_verify_id,
         apply=True,
     )

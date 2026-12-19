@@ -144,7 +144,7 @@ Stop at **ONE human-approval checkpoint** and present a single concise preview c
 3. **Exact planned writes:** `.paper/` files, Obsidian `manuscripts/<slug>/` + `raw/` usage blocks (if active), and Zotero `Manuscripts/<slug>` collection / tags / audit note (if active).
 4. **Zotero backup reminder (when Zotero is active):** surface `zotero_backup_reminder` from the dry-run payload and remind the user to back up `zotero.sqlite` + `storage/` before running `--apply`.
 
-Do not run `--apply` until the researcher explicitly approves.
+The preview lists candidates and their selection status. The packet's `approved` field carries no permission. Select only the IDs the researcher approved for this packet. Reserve `all` for explicit approval of every candidate. If selection changes the proposed writes, refresh the preview with the selected IDs and confirm the exact scope before applying. Do not run `--apply` until the researcher explicitly approves. A preview can query configured services and verify identifiers online, so use the authorized backend scope even for a dry run.
 
 ### Step 4: Fail-Closed Gate & Clean Idempotent Sync (`--apply` / `--clean`)
 

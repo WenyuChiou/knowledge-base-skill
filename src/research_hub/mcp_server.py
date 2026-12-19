@@ -4266,7 +4266,11 @@ def sync_manuscript_citations(
     dry_run: bool | None = None,
     clean: bool = False,
 ) -> dict[str, Any]:
-    """Idempotent 4-mode citation sync to Obsidian and Zotero (dry-run by default unless apply=True)."""
+    """Preview citation sync to Obsidian and Zotero. Check the selected IDs, writes and backup reminder.
+
+    Only use apply=True after explicit approval. dry_run=True always previews. Select approved
+    additions with approve_candidates (IDs or "all"). Packet flags do not select candidates.
+    """
     try:
         validated = _validate_mcp_args(
             manuscript_slug=manuscript_slug or None,

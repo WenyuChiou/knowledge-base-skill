@@ -15,6 +15,14 @@ backup checklist + a historical appendix for very old releases.
 
 > **Backup first.** Before any upgrade that crosses a major version: copy your `~/.research_hub/` config dir AND your vault's `.research_hub/` dir somewhere safe. The vault `.md` files don't need backup (they're never destructively modified by upgrades).
 
+## Unreleased citation sync changes
+
+Preview the proposed changes and candidate IDs. Pass the approved IDs again with
+`--approve-candidates` (MCP `approve_candidates`) on the apply call. The
+enrichment file cannot approve its own suggestions. Existing clients that send
+only `dry_run=False` now receive a preview. Request writes with `apply=True`
+after review. An explicit dry run always wins.
+
 ## v1.7 -> v1.13
 
 ### Released through v1.13.0 (Tested Writing 2.0.1 Pin, Analysis Verifier & 4-Mode Citation Sync)
