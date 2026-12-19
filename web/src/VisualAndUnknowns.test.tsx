@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -311,12 +311,16 @@ describe("CommandPalette & Ctrl+K Shortcut", () => {
   ];
 
   function PaletteHarness({
+    sources = papers,
+    locale = "zh-TW",
     onSelectProject = vi.fn(),
     onOpenPaper = vi.fn(),
     onNavigate = vi.fn(),
     onOpenSettings = vi.fn(),
     onToggleTheme = vi.fn(),
   }: {
+    sources?: ResearchRecord[];
+    locale?: "en" | "zh-CN" | "zh-TW";
     onSelectProject?: (id: string) => void;
     onOpenPaper?: (paper: ResearchRecord) => void;
     onNavigate?: (page: Page) => void;
@@ -336,13 +340,13 @@ describe("CommandPalette & Ctrl+K Shortcut", () => {
           projects={projects}
           currentProjectId="proj-alpha"
           onSelectProject={onSelectProject}
-          sources={papers}
+          sources={sources}
           onOpenPaper={onOpenPaper}
           onNavigate={onNavigate}
           onOpenSettings={onOpenSettings}
           onToggleTheme={onToggleTheme}
           resolvedTheme="light"
-          locale="zh-TW"
+          locale={locale}
         />
       </div>
     );
@@ -369,8 +373,12 @@ describe("CommandPalette & Ctrl+K Shortcut", () => {
     const dialog = screen.getByRole("dialog", { name: "全域指令面板" });
     expect(dialog).toBeVisible();
 
-    // First quick action is Toggle Dark Mode — press Enter immediately to execute
+    // An empty Enter must never silently change the researcher's settings.
     await user.keyboard("{Enter}");
+    expect(onToggleTheme).not.toHaveBeenCalled();
+    expect(onOpenPaper).not.toHaveBeenCalled();
+    expect(dialog).toBeVisible();
+    await user.keyboard("dark{Enter}");
     expect(onToggleTheme).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
@@ -405,6 +413,134 @@ describe("CommandPalette & Ctrl+K Shortcut", () => {
     expect(screen.getByRole("option", { name: /Emergent Social Personas/ })).toBeVisible();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("prioritizes active papers over matching commands and projects, including on Enter", async () => {
+    const user = userEvent.setup();
+    const paper = makeSource("selected", { title: "Review of floods" });
+    const onOpenPaper = vi.fn();
+    const onNavigate = vi.fn();
+    const onSelectProject = vi.fn();
+    render(<PaletteHarness
+      sources={[makeSource("old", { title: "Archived review", archived: true }), paper]}
+      onOpenPaper={onOpenPaper}
+      onNavigate={onNavigate}
+      onSelectProject={onSelectProject}
+    />);
+    await user.click(screen.getByRole("button"));
+    const input = screen.getByRole("textbox");
+    expect(input).toHaveAccessibleDescription(/本機.*目前專案.*標題.*作者.*年份.*DOI.*#標籤/);
+    await user.keyboard("review");
+    const matches = screen.getAllByRole("option");
+    expect(matches).toHaveLength(3);
+    expect(matches[0]).toHaveTextContent("Review of floods");
+    expect(matches[0]).toHaveAttribute("aria-selected", "true");
+    expect(input).toHaveAttribute("aria-activedescendant", matches[0].id);
+    await user.keyboard("{Enter}");
+    expect(onOpenPaper).toHaveBeenCalledWith(paper);
+    expect(onSelectProject).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("matches DOI links and tag combinations in either order without searching private notes", async () => {
+    const user = userEvent.setup();
+    const link = makeSource("link", {
+      title: "Water budget",
+      doi: "https://doi.org/10.1234/abc",
+      authors: [{ family: "Chen", given: "Jo" }],
+      tags: ["Water balance", "hydrology"],
+      summary: "private draft",
+    });
+    render(<PaletteHarness sources={[...papers, link]} />);
+    await user.click(screen.getByRole("button"));
+    const input = screen.getByRole("textbox");
+    for (const [query, result] of [
+      ["https://doi.org/10.1029/2025wr099999", "Distributed Flood Forecasting"],
+      ["doi:10.1234/ABC", "Water budget"],
+      ["#hydrology 2025", "Distributed Flood Forecasting"],
+      ["2025 #hydrology", "Distributed Flood Forecasting"],
+      ["#water balance Chen", "Water budget"],
+    ]) {
+      fireEvent.change(input, { target: { value: query } });
+      expect(screen.getByRole("option")).toHaveTextContent(result);
+    }
+    fireEvent.change(input, { target: { value: "private draft" } });
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("0");
+  });
+
+  it("ranks the exact DOI above a similarly named DOI even beyond the visible cap", async () => {
+    const user = userEvent.setup();
+    const onOpenPaper = vi.fn();
+    const target = makeSource("exact", { doi: "10.1029/ab" });
+    const similar = Array.from({ length: 21 }, (_, i) => makeSource("other" + i, { doi: "10.1029/ab" + i }));
+    render(<PaletteHarness sources={[...similar, target]} onOpenPaper={onOpenPaper} />);
+    await user.click(screen.getByRole("button"));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "https://doi.org/10.1029/AB" } });
+    await user.keyboard("{Enter}");
+    expect(onOpenPaper).toHaveBeenCalledWith(target);
+  });
+
+  it("shows the local paper count and a refinement cue when the list is partial", async () => {
+    const user = userEvent.setup();
+    const sources = Array.from({ length: 25 }, (_, i) => makeSource("item" + i));
+    render(<PaletteHarness sources={sources} locale="en" />);
+    await user.click(screen.getByRole("button"));
+    const input = screen.getByRole("textbox", { name: "Command Palette" });
+    expect(input).toHaveAccessibleDescription(/Local.*current project.*title.*author.*year.*DOI.*#tag/i);
+    expect(screen.getByRole("status")).toHaveTextContent(/8 \/ 25.*refine/i);
+    fireEvent.change(input, { target: { value: "2024" } });
+    expect(screen.getByRole("status")).toHaveTextContent(/20 \/ 25.*refine/i);
+    expect(screen.getAllByRole("option")).toHaveLength(20);
+    fireEvent.change(input, { target: { value: "item24" } });
+    expect(screen.getByRole("status")).toHaveTextContent("1 paper");
+    expect(screen.getByRole("option")).toHaveTextContent("Paper item24");
+    expect(screen.getByRole("status")).not.toHaveTextContent(/refine/i);
+  });
+
+  it("lets keyboard and touch users close without running a result and returns focus on toggle", async () => {
+    const user = userEvent.setup();
+    const onOpenPaper = vi.fn();
+    render(<PaletteHarness onOpenPaper={onOpenPaper} />);
+    const trigger = screen.getByRole("button");
+    await user.click(trigger);
+    await user.keyboard("flood{Tab}");
+    expect(screen.getByRole("button", { name: "關閉" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(onOpenPaper).not.toHaveBeenCalled();
+    expect(trigger).toHaveFocus();
+    await user.keyboard("{Control>}k{/Control}");
+    expect(screen.getByRole("textbox")).toHaveFocus();
+    await user.keyboard("{Control>}k{/Control}");
+    expect(trigger).toHaveFocus();
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "關閉" }));
+    expect(trigger).toHaveFocus();
+  });
+
+  it("ignores composition and held shortcuts, supports explicit keyboard selection and Design", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const onOpenPaper = vi.fn();
+    render(<PaletteHarness locale="zh-CN" onNavigate={onNavigate} onOpenPaper={onOpenPaper} />);
+    const trigger = screen.getByRole("button");
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }, { shiftKey: true }]) {
+      fireEvent.keyDown(trigger, { key: "k", ctrlKey: true, ...flags });
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+    await user.click(trigger);
+    const input = screen.getByRole("textbox");
+    fireEvent.keyDown(input, { key: "K", metaKey: true, repeat: true });
+    expect(input).toHaveFocus();
+    await user.keyboard("设计");
+    expect(screen.getByRole("option")).toHaveTextContent("设计与结果");
+    fireEvent.keyDown(input, { key: "Enter", repeat: true });
+    expect(onNavigate).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(onNavigate).toHaveBeenCalledWith("design");
+    await user.click(trigger);
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(onOpenPaper).toHaveBeenCalledWith(papers[0]);
   });
 
   it("respects emil-design-eng & dark-mode CSS guardrails in visuals.css", async () => {
@@ -512,6 +648,8 @@ describe("CommandPalette & Ctrl+K Shortcut", () => {
       await user.click(triggerBtn);
       const searchBox = screen.getByRole("textbox", { name: "全域指令面板" });
       expect(searchBox).toHaveFocus();
+      await user.keyboard("{Tab}");
+      expect(screen.getByRole("button", { name: "關閉" })).toHaveFocus();
       await user.keyboard("{Tab}");
       expect(searchBox).toHaveFocus();
       await user.keyboard("{ArrowDown}");

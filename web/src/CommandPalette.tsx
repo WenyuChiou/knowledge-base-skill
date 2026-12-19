@@ -1,8 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { pickLocale } from "./i18n";
+import { pickLocale, translator } from "./i18n";
 import { sourceTags } from "./LiteratureLibrary";
 import type { Locale, Page, Project, ResearchRecord } from "./types";
+import { WorkspaceIcon } from "./WorkspaceIcon";
 
 const asText = (value: unknown): string =>
   typeof value === "string" || typeof value === "number" ? String(value) : "";
@@ -99,12 +100,16 @@ export function useCommandPaletteShortcut(onToggle: () => void): void {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
+        !event.defaultPrevented &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
+        !event.shiftKey &&
         event.key.toLowerCase() === "k"
       ) {
         event.preventDefault();
-        callbackRef.current();
+        if (!event.repeat) callbackRef.current();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -117,6 +122,9 @@ const PALETTE_COPY: Record<
   {
     dialogTitle: string;
     placeholder: string;
+    scope: string;
+    count: (shown: number, total: number) => string;
+    close: string;
     groupQuick: string;
     groupProjects: string;
     groupPapers: string;
@@ -125,11 +133,6 @@ const PALETTE_COPY: Record<
     openSettings: string;
     toggleInspector: string;
     keyboardShortcuts: string;
-    navOverview: string;
-    navLiterature: string;
-    navEvidence: string;
-    navManuscript: string;
-    navReview: string;
     activeBadge: string;
     noMatches: string;
     footerNav: string;
@@ -140,22 +143,20 @@ const PALETTE_COPY: Record<
 > = {
   "zh-TW": {
     dialogTitle: "全域指令面板",
-    placeholder: "搜尋指令、切換研究主題，或輸入標題 / 作者 / 年份 / DOI / #標籤…",
+    placeholder: "搜尋文獻、專案或指令",
+    scope: "本機文獻限目前專案 · 標題、作者、年份、DOI、#標籤",
+    count: (shown, total) => shown < total ? `${shown} / ${total} 篇 · 請縮小範圍` : `${total} 篇文獻`,
+    close: "關閉",
     groupQuick: "快速動作",
-    groupProjects: "切換研究主題",
-    groupPapers: "跳轉至文獻閱讀台",
+    groupProjects: "切換專案",
+    groupPapers: "專案文獻",
     toggleDark: "切換為深色模式",
     toggleLight: "切換為淺色模式",
     openSettings: "開啟設定與軟體連線",
     toggleInspector: "切換右側上下文檢視欄 (])",
     keyboardShortcuts: "鍵盤快捷鍵一覽 (?)",
-    navOverview: "前往：研究總覽 (Overview)",
-    navLiterature: "前往：文獻庫 (Literature)",
-    navEvidence: "前往：證據主張 (Evidence)",
-    navManuscript: "前往：文稿交付 (Manuscript)",
-    navReview: "前往：審核與任務佇列 (Review)",
-    activeBadge: "目前主題",
-    noMatches: "沒有符合搜尋條件的指令或文獻",
+    activeBadge: "目前專案",
+    noMatches: "找不到相符的文獻、專案或指令",
     footerNav: "↑↓ 選擇",
     footerRun: "↵ 執行",
     footerClose: "Esc 關閉",
@@ -163,22 +164,20 @@ const PALETTE_COPY: Record<
   },
   "zh-CN": {
     dialogTitle: "全局命令面板",
-    placeholder: "搜索命令、切换研究项目，或输入标题 / 作者 / 年份 / DOI / #标签…",
+    placeholder: "搜索文献、项目或命令",
+    scope: "本地文献仅限当前项目 · 标题、作者、年份、DOI、#标签",
+    count: (shown, total) => shown < total ? `${shown} / ${total} 篇 · 请缩小范围` : `${total} 篇文献`,
+    close: "关闭",
     groupQuick: "快捷操作",
-    groupProjects: "切换研究项目",
-    groupPapers: "跳转至文献阅读台",
+    groupProjects: "切换项目",
+    groupPapers: "项目文献",
     toggleDark: "切换为深色模式",
     toggleLight: "切换为浅色模式",
     openSettings: "打开设置与软件连接",
     toggleInspector: "切换右侧上下文检查栏 (])",
     keyboardShortcuts: "键盘快捷键一览 (?)",
-    navOverview: "前往：研究总览 (Overview)",
-    navLiterature: "前往：文献库 (Literature)",
-    navEvidence: "前往：证据主张 (Evidence)",
-    navManuscript: "前往：文稿交付 (Manuscript)",
-    navReview: "前往：审阅与任务队列 (Review)",
     activeBadge: "当前项目",
-    noMatches: "没有符合搜索条件的命令或文献",
+    noMatches: "找不到匹配的文献、项目或命令",
     footerNav: "↑↓ 选择",
     footerRun: "↵ 执行",
     footerClose: "Esc 关闭",
@@ -186,20 +185,20 @@ const PALETTE_COPY: Record<
   },
   en: {
     dialogTitle: "Command Palette",
-    placeholder: "Type a command, switch project, or search paper title / author / year / DOI / #tag…",
+    placeholder: "Papers, projects or commands",
+    scope: "Local papers in the current project · Title, author, year, DOI, #tag",
+    count: (shown, total) => shown < total
+      ? `${shown} / ${total} papers · Refine your search`
+      : `${total} ${total === 1 ? "paper" : "papers"}`,
+    close: "Close",
     groupQuick: "Quick Actions",
     groupProjects: "Switch Project",
-    groupPapers: "Jump to Paper",
+    groupPapers: "Project Papers",
     toggleDark: "Switch to Dark Mode",
     toggleLight: "Switch to Light Mode",
     openSettings: "Open Settings & Connections",
     toggleInspector: "Toggle Context Inspector (])",
     keyboardShortcuts: "Keyboard Shortcuts (?)",
-    navOverview: "Go to Overview",
-    navLiterature: "Go to Literature",
-    navEvidence: "Go to Evidence",
-    navManuscript: "Go to Manuscript",
-    navReview: "Go to Review",
     activeBadge: "Active",
     noMatches: "No matching commands, projects, or papers",
     footerNav: "↑↓ Navigate",
@@ -214,27 +213,29 @@ type CommandGroupKey = "quick" | "projects" | "papers";
 interface CommandEntry {
   id: string;
   group: CommandGroupKey;
+  page?: Page;
   label: string;
   sublabel?: string;
   badge?: string;
   searchText: string;
+  doiKey?: string;
   tagsLower?: string[];
   onSelect: () => void;
 }
 
-function matchesQuery(entry: CommandEntry, rawQuery: string): boolean {
-  const q = rawQuery.trim().toLocaleLowerCase();
-  if (!q) return true;
-  if (q.startsWith("#")) {
-    const tagNeedle = q.replace(/^#+/, "").trim();
-    if (!tagNeedle) return Boolean(entry.tagsLower && entry.tagsLower.length > 0);
-    return Boolean(entry.tagsLower?.some((t) => t.includes(tagNeedle)));
-  }
-  const tokens = q.split(/\s+/).filter(Boolean);
+function searchTokens(query: string) {
+  return query.trim().toLowerCase()
+    .replace(/\bdoi:\s*(?=10\.)/g, "")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((token) => token.replace(/^https?:\/\/(?:dx\.)?doi\.org\/(10\.[^?#]*)(?:[?#].*)?$/, "$1"));
+}
+
+function matchesQuery(entry: CommandEntry, tokens: string[]): boolean {
   return tokens.every((tok) => {
     if (tok.startsWith("#")) {
       const clean = tok.replace(/^#+/, "");
-      return Boolean(clean && entry.tagsLower?.some((t) => t.includes(clean)));
+      return Boolean(entry.tagsLower?.some((t) => t.includes(clean)));
     }
     return entry.searchText.includes(tok);
   });
@@ -276,20 +277,23 @@ export function CommandPalette({
   const c = pickLocale(locale, PALETTE_COPY);
   const titleId = useId();
   const listboxId = useId();
+  const scopeId = useId();
   const backdropRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
   const [query, setQuery] = useState("");
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeIndex, setActiveIndex] = useState(-1);
 
   useLayoutEffect(() => {
     if (!open) return;
-    previousFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!dialogRef.current?.contains(document.activeElement)) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
     setQuery("");
-    setActiveIndex(0);
+    setActiveIndex(-1);
     inputRef.current?.focus();
   }, [open]);
 
@@ -306,33 +310,21 @@ export function CommandPalette({
     return () => {
       document.removeEventListener("focusin", onFocusIn);
       releaseBackground();
+      // Closing via the global shortcut also comes through this cleanup.
+      // A selected destination may already have moved focus to its own heading.
+      const prev = previousFocusRef.current;
+      queueMicrotask(() => {
+        const active = document.activeElement;
+        if (prev?.isConnected && (!active || active === document.body || active === document.documentElement)) {
+          prev.focus();
+        }
+      });
     };
   }, [open]);
 
-  const closeAndRestoreFocus = () => {
-    const prev = previousFocusRef.current;
-    onClose();
-    if (prev && prev.isConnected) {
-      queueMicrotask(() => prev.focus());
-    }
-  };
-
   const runSelectionAndClose = (action: () => void) => {
-    const prev = previousFocusRef.current;
-    const backdropEl = backdropRef.current;
     action();
     onClose();
-    queueMicrotask(() => {
-      const active = document.activeElement;
-      const lostFocus =
-        !active ||
-        active === document.body ||
-        active === document.documentElement ||
-        Boolean(backdropEl?.contains(active));
-      if (lostFocus && prev && prev.isConnected) {
-        prev.focus();
-      }
-    });
   };
 
   const allEntries = useMemo<CommandEntry[]>(() => {
@@ -345,8 +337,7 @@ export function CommandPalette({
         id: "quick-theme",
         group: "quick",
         label: toDark ? c.toggleDark : c.toggleLight,
-        badge: toDark ? "Dark" : "Light",
-        searchText: `${c.toggleDark} ${c.toggleLight} theme dark light mode 深色 淺色 浅色 主題 主题 外觀 外观`.toLocaleLowerCase(),
+        searchText: `${c.toggleDark} ${c.toggleLight} theme dark light mode 深色 淺色 浅色 主題 主题 外觀 外观`.toLowerCase(),
         onSelect: () => {
           runSelectionAndClose(() => onToggleTheme());
         },
@@ -358,7 +349,7 @@ export function CommandPalette({
         id: "quick-settings",
         group: "quick",
         label: c.openSettings,
-        searchText: `${c.openSettings} settings integrations obsidian zotero notebooklm sync 設定 设置 連線 连接 同步`.toLocaleLowerCase(),
+        searchText: `${c.openSettings} settings integrations obsidian zotero notebooklm sync 設定 设置 連線 连接 同步`.toLowerCase(),
         onSelect: () => {
           runSelectionAndClose(() => onOpenSettings());
         },
@@ -371,7 +362,7 @@ export function CommandPalette({
         id: "quick-inspector",
         group: "quick",
         label: inspLabel,
-        searchText: `${inspLabel} inspector rail pinboard pulse focus 檢視欄 检查栏 检视栏 釘選 固定 盲點 盲点`.toLocaleLowerCase(),
+        searchText: `${inspLabel} inspector rail pinboard pulse focus 檢視欄 检查栏 检视栏 釘選 固定 盲點 盲点`.toLowerCase(),
         onSelect: () => {
           runSelectionAndClose(() => onToggleInspector());
         },
@@ -384,27 +375,31 @@ export function CommandPalette({
         id: "quick-shortcuts",
         group: "quick",
         label: scLabel,
-        searchText: `${scLabel} keyboard hotkeys triage 快捷鍵 快捷键`.toLocaleLowerCase(),
+        searchText: `${scLabel} keyboard hotkeys triage 快捷鍵 快捷键`.toLowerCase(),
         onSelect: () => {
           runSelectionAndClose(() => onOpenShortcuts());
         },
       });
     }
 
-    const navTargets: [Page, string, string][] = [
-      ["overview", c.navOverview, "overview dashboard stage radar 總覽 总览 進度 进度 雷達 雷达"],
-      ["literature", c.navLiterature, "literature papers library matrix 文獻 文献 閱讀 阅读 總表 总表 矩陣 矩阵"],
-      ["evidence", c.navEvidence, "evidence claims citations 證據 证据 主張 主张 引用"],
-      ["manuscript", c.navManuscript, "manuscript outline draft 文稿 大綱 大纲 草稿"],
-      ["review", c.navReview, "review tasks approval delivery 審核 审阅 任務 任务 交付"],
+    const t = translator(locale);
+    const navTargets: [Page, string][] = [
+      ["overview", "overview dashboard stage radar 總覽 总览 進度 进度 雷達 雷达"],
+      ["literature", "literature papers library matrix 文獻 文献 閱讀 阅读 總表 总表 矩陣 矩阵"],
+      ["evidence", "evidence claims citations 證據 证据 主張 主张 引用"],
+      ["design", "design results methods analysis 設計 设计 結果 结果 方法 分析"],
+      ["manuscript", "manuscript outline draft 論文 论文 文稿 大綱 大纲 草稿"],
+      ["review", "review tasks approval delivery 審核 審閱 审阅 任務 任务 交付"],
     ];
 
-    for (const [page, label, extraKeywords] of navTargets) {
+    for (const [page, extraKeywords] of navTargets) {
+      const label = t(page);
       items.push({
         id: `nav-${page}`,
+        page,
         group: "quick",
         label,
-        searchText: `${label} ${extraKeywords}`.toLocaleLowerCase(),
+        searchText: `${label} ${extraKeywords}`.toLowerCase(),
         onSelect: () => {
           runSelectionAndClose(() => onNavigate(page));
         },
@@ -419,7 +414,7 @@ export function CommandPalette({
         label: proj.title || proj.id,
         sublabel: proj.goal || proj.id,
         badge: isCurrent ? c.activeBadge : undefined,
-        searchText: `${proj.title} ${proj.id} ${proj.goal} project 主題 主题 專案 项目`.toLocaleLowerCase(),
+        searchText: `${proj.title} ${proj.id} ${proj.goal} project 主題 主题 專案 项目`.toLowerCase(),
         onSelect: () => {
           runSelectionAndClose(() => onSelectProject(proj.id));
         },
@@ -427,27 +422,28 @@ export function CommandPalette({
     }
 
     if (onOpenPaper) {
-      const activePapers = sources.filter((s) => s.data.archived !== true);
+      const activePapers = sources.filter((s) => s.kind === "source" && s.data.archived !== true);
       for (const paper of activePapers) {
         const title = asText(paper.data.title).trim() || c.untitledPaper;
         const year = asText(paper.data.year).trim();
         const doi = asText(paper.data.doi).trim();
         const authors = extractAuthorString(paper.data.authors);
         const tags = sourceTags(paper);
-        const tagsLower = tags.map((t) => t.toLocaleLowerCase());
-        const metaParts = [year, authors, doi, ...tags.slice(0, 3).map((t) => `#${t}`)].filter(
+        const tagsLower = tags.map((t) => t.toLowerCase());
+        const metaParts = [authors, doi, ...tags.slice(0, 3).map((t) => `#${t}`)].filter(
           Boolean,
         );
         items.push({
           id: `paper-${paper.id}`,
           group: "papers",
           label: title,
+          doiKey: doi ? searchTokens(doi)[0] : undefined,
           sublabel: metaParts.join(" · "),
           badge: year || undefined,
           tagsLower,
           searchText: [title, authors, year, doi, ...tags.map((t) => `#${t}`), ...tags]
             .join(" ")
-            .toLocaleLowerCase(),
+            .toLowerCase(),
           onSelect: () => {
             runSelectionAndClose(() => onOpenPaper(paper));
           },
@@ -474,24 +470,26 @@ export function CommandPalette({
     sources,
   ]);
 
-  const filteredEntries = useMemo(() => {
-    const trimmed = query.trim();
-    const matched = allEntries.filter((entry) => matchesQuery(entry, trimmed));
-    if (!trimmed) {
-      let paperCount = 0;
-      return matched.filter((entry) => {
-        if (entry.group !== "papers") return true;
-        paperCount++;
-        return paperCount <= 8;
-      });
+  // Use one order for the list, arrow keys, and Enter. A paper called
+  // “Review” should open in the reader before the Review page command.
+  const { groups, filteredEntries, paperTotal, paperCount } = useMemo(() => {
+    const tokens = searchTokens(query);
+    const matches: Record<CommandGroupKey, CommandEntry[]> = { papers: [], quick: [], projects: [] };
+    const exactDoi: CommandEntry[] = [];
+    for (const item of allEntries) {
+      if (!matchesQuery(item, tokens)) continue;
+      if (item.doiKey && tokens.includes(item.doiKey)) exactDoi.push(item);
+      else matches[item.group].push(item);
     }
-    let paperCount = 0;
-    return matched.filter((entry) => {
-      if (entry.group !== "papers") return true;
-      paperCount++;
-      return paperCount <= 20;
-    });
-  }, [allEntries, query]);
+    const paperTotal = exactDoi.length + matches.papers.length;
+    const papers = exactDoi.concat(matches.papers).slice(0, tokens.length ? 20 : 8);
+    const groups = [
+      { key: "papers", label: c.groupPapers, items: papers, start: 0 },
+      { key: "quick", label: c.groupQuick, items: matches.quick, start: papers.length },
+      { key: "projects", label: c.groupProjects, items: matches.projects, start: papers.length + matches.quick.length },
+    ];
+    return { groups, filteredEntries: groups.flatMap((g) => g.items), paperTotal, paperCount: papers.length };
+  }, [allEntries, c, query]);
 
   const safeIndex =
     filteredEntries.length === 0 ? -1 : Math.min(activeIndex, filteredEntries.length - 1);
@@ -540,38 +538,28 @@ export function CommandPalette({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      closeAndRestoreFocus();
+      onClose();
       return;
     }
-    if (event.key === "ArrowDown") {
+    if (event.target !== inputRef.current) return;
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      if (filteredEntries.length > 0) {
-        setActiveIndex((prev) => (prev + 1) % filteredEntries.length);
-      }
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      if (filteredEntries.length > 0) {
-        setActiveIndex((prev) => (prev - 1 + filteredEntries.length) % filteredEntries.length);
+      const size = filteredEntries.length;
+      if (!size) return;
+      if (event.key === "ArrowDown") {
+        setActiveIndex((safeIndex + 1) % size);
+      } else {
+        setActiveIndex(safeIndex <= 0 ? size - 1 : safeIndex - 1);
       }
       return;
     }
     if (event.key === "Enter") {
-      if (safeIndex >= 0 && filteredEntries[safeIndex]) {
-        event.preventDefault();
-        filteredEntries[safeIndex].onSelect();
-      }
+      event.preventDefault();
+      if (!event.repeat && safeIndex >= 0) filteredEntries[safeIndex]?.onSelect();
     }
   };
 
   if (!open) return null;
-
-  const groupMeta: { key: CommandGroupKey; label: string }[] = [
-    { key: "quick", label: c.groupQuick },
-    { key: "projects", label: c.groupProjects },
-    { key: "papers", label: c.groupPapers },
-  ];
 
   return createPortal(
     <div
@@ -579,7 +567,7 @@ export function CommandPalette({
       className="vr-cmd-backdrop"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
-          closeAndRestoreFocus();
+          onClose();
         }
       }}
     >
@@ -618,31 +606,35 @@ export function CommandPalette({
             className="vr-cmd-input"
             value={query}
             aria-label={c.dialogTitle}
+            aria-describedby={scopeId}
             aria-controls={listboxId}
             aria-activedescendant={activeItemId}
             placeholder={c.placeholder}
             onChange={(event) => {
               setQuery(event.target.value);
-              setActiveIndex(0);
+              setActiveIndex(event.target.value.trim() ? 0 : -1);
             }}
           />
-          <kbd className="vr-cmd-kbd" aria-hidden="true">
-            Esc
-          </kbd>
+          <button type="button" className="vr-cmd-close" onClick={onClose}>
+            {c.close}
+          </button>
         </div>
+        <p className="vr-cmd-scope">
+          <span id={scopeId}>{c.scope}</span>
+          <span className="vr-cmd-count" role="status">{c.count(paperCount, paperTotal)}</span>
+        </p>
 
         <div id={listboxId} role="listbox" aria-label={c.dialogTitle} className="vr-cmd-list">
           {filteredEntries.length === 0 ? (
             <p className="vr-cmd-empty">{c.noMatches}</p>
           ) : (
-            groupMeta.map((group) => {
-              const groupItems = filteredEntries.filter((e) => e.group === group.key);
-              if (groupItems.length === 0) return null;
+            groups.map((group) => {
+              if (!group.items.length) return null;
               return (
                 <div key={group.key} className="vr-cmd-group" role="group" aria-label={group.label}>
                   <div className="vr-cmd-group-heading">{group.label}</div>
-                  {groupItems.map((item) => {
-                    const flatIdx = filteredEntries.indexOf(item);
+                  {group.items.map((item, index) => {
+                    const flatIdx = group.start + index;
                     const isActive = flatIdx === safeIndex;
                     return (
                       <div
@@ -651,9 +643,13 @@ export function CommandPalette({
                         role="option"
                         aria-selected={isActive}
                         className={`vr-cmd-item${isActive ? " is-active" : ""}`}
-                        onMouseEnter={() => setActiveIndex(flatIdx)}
+                        data-kind={item.group}
                         onClick={() => item.onSelect()}
                       >
+                        <WorkspaceIcon
+                          size={18}
+                          name={item.page ?? (item.group === "papers" ? "literature" : item.group === "projects" ? "folder" : "action")}
+                        />
                         <div className="vr-cmd-item-main">
                           <span className="vr-cmd-item-label">{item.label}</span>
                           {item.sublabel && (
