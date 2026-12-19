@@ -6,24 +6,29 @@ The workspace connects a research question to literature, evidence, files, and m
 
 ## Workstation status
 
-This guide covers the `v1.10.0+`–`v1.13.0` six-page visual workstation (`research-hub open --demo`), including trilingual (`en` / `zh-TW` / `zh-CN`) UI with Light/Dark/System themes, calm Moderate Distill layouts across Overview / Literature / Evidence / Settings, unified Split Reader & Context Inspector Rail syncing, flattened Evidence rows, humanized `ManuscriptTools` reports & scoped passes, the 4-tab **Smart Research Visual Studio**, Quick Cite exports (`.bib`, `.ris`, `CSL-JSON`, `APA 7th`), rapid keyboard triage + 5s Undo, dual-channel **Stdio MCP + W3C WebMCP** (`workspace_inspect`, revision-checked `curate-batch` / `screen-batch`, and **AI Agent Connection** cards), and `v1.13.0` 4-mode interactive citation verification & clean Zotero/Obsidian sync (`context verify-citations`, `context sync-citations`, MCP `verify_manuscript_citations` / `sync_manuscript_citations`). Source revision, published wheel builds, and native AI-host capabilities remain separate evidence; verify your installed CLI help and see [capability and setup baseline](capability-baseline.md).
+These demo screens show a development build. PyPI builds can have the same version number but different controls for workspace search, DOI comparison, passage review and file import. Check `research-hub open --help` and the controls in your workspace. See the [capability and setup baseline](capability-baseline.md).
+
+<details>
+<summary>Optional writing adapter, online discovery and AI hosts</summary>
 
 The optional writing adapter was merged in [academic-writing-skills PR #17](https://github.com/WenyuChiou/academic-writing-skills/pull/17) and updated for the tested `2.0.1` producer pin in [docs/workspace-writing-source.json](workspace-writing-source.json) (commit `92485abbfd94db239d57dd8f817cc921984b0179`; earlier `1.8.0` pin was `e8bebcef31dcb646a1115b04e1148ef4e90c3469`). When launched interactively via `research-hub open`, `research-hub serve --workspace`, or `research-hub manuscript ...`, any non-symlinked local `academic-writing-skills` bundle (`~/.claude/plugins/cache/...`, `~/.gemini/config/plugins/...`, `~/.agents/skills/...`) whose files match its `adapter.json` SHA-256 hashes is auto-discovered unless overridden or opted out via `RESEARCH_HUB_WRITING_ADAPTER=off`; note that auto-discovery trusts the installed `adapter.json` in those user-writable directories, newer upstream releases such as `v2.3.0` are not separately exercised by this repository's CI, and producer availability does not establish installation or native-host readiness.
 
 You can also seed a new empty project with unverified candidate records in one step via the **Auto-seed literature topic** field (or `POST /api/v1/projects/{id}/bootstrap` / `workspace_project(..., operation="bootstrap")` with `query` 1–500 chars and `limit` 1–15, falling back from OpenAlex to Crossref), and connect skill packs (`antigravity` installs to `~/.agents/skills`) or host MCP configs via `research-hub install --mcp --platform {claude-desktop,claude-code,cursor,antigravity,codex} [--dry-run]`.
 
+</details>
+
 ## Start with the account-free demo
 
-Use Python 3.10+ and Git. Run these commands from the parent directory where you want the checkout:
+Already installed? Run only the last command in a directory where `workspace-demo` is new. For a source install, use Python 3.10+ and Git. Cloning selects the repository’s default branch. To try the development build, run `git switch --detach origin/codex/research-workflow-review` after `cd research-hub` and before installing.
 
 ```sh
 git clone -c core.autocrlf=false https://github.com/WenyuChiou/research-hub.git
 cd research-hub
 python -m pip install -e .
-python -m research_hub open --demo
+python -m research_hub open --demo --root ./workspace-demo
 ```
 
-`open --demo` initializes `~/research-hub-workspace` (without overwriting saved work) and opens [http://127.0.0.1:8765/app/](http://127.0.0.1:8765/app/) automatically. Pass `--root ./workspace-demo` for an isolated directory or `--port 8766` if port `8765` is busy; press `Ctrl+C` to stop the server.
+The demo opens [the local workspace](http://127.0.0.1:8765/app/). Use `--port 8766` if the port is busy. Press `Ctrl+C` in the terminal to stop. Reopen saved work with `research-hub open --root ./workspace-demo`.
 
 | Demo project | Files and purpose |
 |---|---|
@@ -48,7 +53,18 @@ research-hub serve --workspace --root ./workspace-demo
 
 </details>
 
-![Actual workspace UI using local demonstration records.](images/workspace-ui.en.png)
+![Research Hub workspace showing local demo records.](images/workspace-ui.en.png)
+
+### Find a paper and check a claim
+
+- **Search workspace** (**Search** on small screens, `Ctrl+K` / `⌘K`) finds commands and projects. It searches unarchived papers in the current project by title, author, year, DOI or `#tag`. Try `Goldberg` in `review-demo`. Select a result or press ↓ then Enter.
+- **Optional online check.** In Literature, select a saved paper with a DOI. Open **Check DOI metadata**. Press **Compare metadata** to send only the displayed public DOI to Crossref and, if needed, OpenAlex. The paper text and notes stay local. **Metadata differs** means at least one available field conflicts. **Incomplete metadata** means a value is missing with no known conflict. **DOI, title and year match** leaves source identity and review status unchanged.
+- **Prepare a passage.** `review-demo` starts with metadata only. For a practice review, use **Literature → Add sources & batch tools → Add existing text** to enter an abstract you have permission to use. Choose **This material is an abstract** before saving. Link that source to a workspace claim in **Evidence**.
+
+To save a [human review](claim-review.md), stop the demo, reopen the same folder with `research-hub open --root ./workspace-demo --human-approvals` and confirm in the terminal. Reading alone needs no confirmation.
+
+1. In Evidence, open **Review passage** under the linked source. Use **Find exact quote** without outer quotation marks. Compare matches in context. A search of a saved abstract covers only that abstract.
+2. Select **Use this passage** or highlight the text. Check the location and decide whether it **Supports**, **Partly supports** or **Contradicts** the claim. Give a reason and select **Save review**. You can record **Insufficient evidence** with a reason alone.
 
 ## Connect Zotero, Obsidian, and NotebookLM
 
@@ -56,7 +72,7 @@ Open **`⚙ Settings → Connections & Sync`** from the sidebar (or press `Ctrl+
 
 | Integration | How to connect | Post-connection Sync Hook |
 |---|---|---|
-| **Zotero** | Enter `ZOTERO_LIBRARY_ID` (`user` or `group`) + encrypted `ZOTERO_API_KEY` into `config.json` (UI settings always take precedence over ambient `ZOTERO_*` env vars), then click **Test Zotero connection** | Run **Preview Sync (Dry-run)** → **Confirm Write to Zotero**, creating/reusing `[Research Hub] <Project>` collection with a direct web URL |
+| **Zotero** | In Settings, choose the library type (user or group), enter the library ID and API key, then save and test the connection. | Preview the sync and verify the destination collection before confirming any write. |
 | **Obsidian** | Pass `--obsidian-vault /path/to/vault` at launch or save Vault path directly in Settings (automatically enables both read-only validation and read-only YAML frontmatter browsing in Literature; `--library-snapshot` stays optional for frozen JSON files) | Generate `.md` literature notes + `.base` table views inside `.research/exports/` and open notes with `obsidian://` |
 | **NotebookLM** | Click **Check NotebookLM session**, import `state.json`, or run `research-hub notebooklm login --auto-detect` | Build evidence-bounded **NotebookLM source packs** and trigger **`☁ Upload to NotebookLM`** (returns notebook URL & `upload_receipt.json`) |
 | **Context Inspector & Keyboard Triage (`]` / `?`)** | Press **`]`** (or click **Inspector** in the top bar) and press **`?`** for the shortcut sheet | Inspect metadata, linked claims, **Citation Pinboard**, and **Evidence Pulse**; press `j`/`k`/`i`/`x`/`p`/`c` (with 5s Undo) to triage rapidly; external agents operate via [MCP](ai-integrations.md) |
@@ -109,7 +125,7 @@ test success is separate from real-vault or human acceptance.
 |---|---|---|
 | Overview | Follow the 4-stage stepper, inspect year/coverage charts, and review the **Evidence Blind-Spot Radar**. | Decide the research question, scope, and claim robustness criteria. |
 | Literature | Add papers (`+ Add source`), curate `#domain:*` / `#method:*` / `#risk:*` labels, switch **Reader / Master table / Matrix**, and copy APA/BibTeX/RIS. | Read the primary source and verify identity, version, and relevance. |
-| Evidence | Record claims, toggle supporting sources, and jump back to the Reading Desk to close blind spots. | Verify whether each source actually supports the exact claim. |
+| Evidence | Link sources to a claim and review each passage. | Decide what each passage supports, contradicts or leaves unresolved. |
 | Design & results | Record methods, measured outputs, and limitations; register analysis files. | Execute and validate the actual research outside the prose worker. |
 | Manuscript | Register Word, LaTeX, or Markdown files, bind writing state, prepare proposals, and run audits. | Resolve scientific issues and edit the original document. |
 | Review & delivery | Inspect tasks, decide on proposals, and prepare accepted files for handoff. | Make acceptance and delivery decisions for the exact revision. |
@@ -120,7 +136,9 @@ test success is separate from real-vault or human acceptance.
 
 For a first handoff, open **Evidence → Import research files**. Select `claims.yml`, optional `figures.yml` and referenced attachments together. The sample names `*-claims.yml` and `*-figures.yml` work too. Review the project, file versions, counts and first gap before **Confirm import**. The preview runs locally. Cancel to leave the project untouched. If the connection drops, refresh and check the project before retrying.
 
-Use a project without an existing `.paper/` folder. Select up to 24 files totaling 1 MiB. Reference attachments by filename only. Supported types include BIB, TXT, MD, CSV, TSV, PNG, JPG, JPEG and PDF. Hub keeps the original YAML in the project’s `.paper/originals/`, saves attachments in `.paper/evidence/` and adjusts paths and pins versions in working copies. For existing folders, nested references, embedded displays, generating scripts or run receipts, keep the full project structure and use the existing-file checks below.
+Use a project without a `.paper/` folder. Select up to 24 files totaling 1 MiB. Reference attachments by filename only (BIB, TXT, MD, CSV, TSV, PNG, JPG, JPEG or PDF). For existing folders, nested references, embedded displays, scripts or run receipts, keep the full project structure and use the existing-file checks below.
+
+After confirmation, **Evidence → Check imported files** compares local copies against `.paper/import-receipt.json`. The project keeps the original YAML in `.paper/originals/`, attachments in `.paper/evidence/` and working lists in `.paper/` with adjusted paths and version pins. Expand **Files and SHA-256** to inspect changed, missing or unreadable copies. Earlier or manually added files without a receipt have no baseline. This read-only check cannot establish authenticity or support for a claim.
 
 Open **Evidence** in the selected project. A file such as `.research/projects/study/.paper/claims.yml` appears separately from workspace records. The read-only preview shows the first 20 claims, gaps first. Refresh after editing the file. If more than one project uses the same workspace, keep each paper in its own project folder or explicitly select the intended scope. An ambiguous or disabled paper folder is never a reason to import a different one.
 

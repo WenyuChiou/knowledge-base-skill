@@ -6,24 +6,29 @@
 
 ## 工作站目前狀態
 
-本指南涵蓋 `v1.10.0+`–`v1.13.0` 六頁視覺化研究工作站（`research-hub open --demo`），提供繁體中文／簡體中文／English 三語介面與淺色／深色／跟隨系統主題、經降噪精簡的工作臺排版（雙欄閱讀臺與右側檢查欄整合、扁平化證據來源列、人文化 `ManuscriptTools` 摘要與分區編修）、四分頁**智慧研究圖表工作室**、一鍵引文匯出（`.bib`、`.ris`、`CSL-JSON`、`APA 7th`）、單鍵快速篩選（附 5 秒復原）、`Ctrl+K` 命令面板、雙通道 **Stdio MCP ＋ 瀏覽器 W3C WebMCP**（`workspace_inspect`、受樂觀鎖保護的 `curate-batch`／`screen-batch` 與 **AI 代理人即時連線**卡片），以及 `v1.13.0` 4 模式互動式文稿引文查證與 Zotero／Obsidian 潔淨同步（`context verify-citations`、`context sync-citations`、MCP `verify_manuscript_citations`／`sync_manuscript_citations`）。原始碼修訂版、已發布 wheel 與實機主機能力仍是三項獨立證據；請確認安裝後的指令說明，並參考[能力與設定基線](capability-baseline.md)。
+示範畫面來自開發版。即使版本號相同，從 PyPI 安裝的版本也可能缺少工作區搜尋、DOI 比對、原文判讀或檔案匯入的部分功能。請以 `research-hub open --help` 和工作區實際顯示的選項為準，詳見[能力與設定基線](capability-baseline.md)。
+
+<details>
+<summary>選用的寫作介接器、連網檢索與 AI 主機設定</summary>
 
 選用的寫作介接器已透過 [academic-writing-skills PR #17](https://github.com/WenyuChiou/academic-writing-skills/pull/17) 合併，並更新至 [docs/workspace-writing-source.json](workspace-writing-source.json) 實測鎖定之 `2.0.1` producer commit（`92485abbfd94db239d57dd8f817cc921984b0179`；早先 `1.8.0` 固定版本為 `e8bebcef31dcb646a1115b04e1148ef4e90c3469`）。透過 `research-hub open`、`research-hub serve --workspace` 或 `research-hub manuscript ...` 互動啟動時，系統會以 `adapter.json` 內的完整 SHA-256 雜湊校驗並**自動偵測**本機非符號連結目錄（`~/.claude/plugins/cache/...`、`~/.gemini/config/plugins/...`、`~/.agents/skills/...`）之 `academic-writing-skills`（亦可設為 `RESEARCH_HUB_WRITING_ADAPTER=off` 停用自動偵測；注意自動偵測信任該本機目錄內之 `adapter.json` 聲明、上游較新版本如 `v2.3.0` 尚未在本倉庫 CI 另外實測，且介接器可取得不代表安裝或實機主機已就緒）。
 
 新建空白專案時亦可使用「**一鍵檢索初始文獻主題**」（對應 `POST /api/v1/projects/{id}/bootstrap` 與 `workspace_project(..., operation="bootstrap")`，`query` 1–500 字元、`limit` 1–15，由 OpenAlex 優先並自動回退至 Crossref；匯入之來源保留 `identity_status: unverified` 且依真實摘要決定 `abstract`/`metadata` 深度）先建立候選書目與積木牆，並以 `research-hub install --mcp --platform {claude-desktop,claude-code,cursor,antigravity,codex} [--dry-run]` 預覽或寫入 AI 主機 MCP 設定（`antigravity` 技能包安裝至 `~/.agents/skills`）。
 
+</details>
+
 ## 先從免帳號示範開始
 
-需要 Python 3.10+ 與 Git。請在預定放置程式碼的上層目錄執行：
+若已安裝，只需在尚無 `workspace-demo` 資料夾的目錄執行最後一行。從原始碼安裝需要 Python 3.10+ 與 Git。複製後會先開啟儲存庫的預設分支。要試用開發版，請在 `cd research-hub` 之後、安裝之前執行 `git switch --detach origin/codex/research-workflow-review`。
 
 ```sh
 git clone -c core.autocrlf=false https://github.com/WenyuChiou/research-hub.git
 cd research-hub
 python -m pip install -e .
-python -m research_hub open --demo
+python -m research_hub open --demo --root ./workspace-demo
 ```
 
-`open --demo` 會建立 `~/research-hub-workspace`（絕不覆蓋既有工作區資料）並自動開啟 [http://127.0.0.1:8765/app/](http://127.0.0.1:8765/app/)。可加 `--root ./workspace-demo` 指定目錄、埠號衝突時加 `--port 8766`，按 `Ctrl+C` 停止伺服器。
+示範會自動開啟[本機工作區](http://127.0.0.1:8765/app/)。若連接埠已占用，可加上 `--port 8766`。在終端機按 `Ctrl+C` 即可停止。下次用 `research-hub open --root ./workspace-demo` 重新開啟已儲存的工作區。
 
 | 示範專案 | 檔案與用途 |
 |---|---|
@@ -48,7 +53,18 @@ research-hub serve --workspace --root ./workspace-demo
 
 </details>
 
-![使用本機示範紀錄的實際工作區介面。](images/workspace-ui.zh-TW.png)
+![Research Hub 工作區顯示本機示範資料。](images/workspace-ui.zh-TW.png)
+
+### 找到文獻並核對主張
+
+- **搜尋文獻與指令**（小螢幕顯示「搜尋」，快捷鍵 `Ctrl+K`／`⌘K`）可找指令、切換專案，或依篇名、作者、年份、DOI、`#標籤` 找到目前專案未封存的文獻。在 `review-demo` 試著搜尋 `Goldberg`，點選結果，或按 ↓ 選取後按 Enter。
+- **選用的連網比對。** 在「文獻」選取已有 DOI 的文獻，展開「比對 DOI 書目」。按「比對書目」才會將畫面上的公開 DOI 送至 Crossref，必要時再查詢 OpenAlex。原文和筆記留在本機。「書目有差異」表示至少一個可比欄位不同。「書目資料不完整」表示有欄位缺值，已知資料未見衝突。「DOI、篇名與年份相符」不會更改來源身分或判讀狀態。
+- **準備原文。** `review-demo` 的文獻起初只有書目資料。要練習判讀，請到「文獻 → 新增來源與進階工具 → 加入現有文字」，貼上有權使用的摘要，選擇「這份內容是摘要」後儲存，再到「證據」將這筆來源連結到工作區主張。
+
+要[記錄人工判讀](claim-review.md)，請先停止示範，用 `research-hub open --root ./workspace-demo --human-approvals` 重新開啟同一個資料夾，並在終端機確認。只想閱讀時不必啟用這項功能。
+
+1. 在「證據」找到主張連結的來源，展開「核對原文」。按「尋找逐字引文」，貼上不含外層引號的原句。若有多處相符，請比較前後文。若只儲存了摘要，搜尋範圍就只限這段摘要。
+2. 按「使用這段原文」或自行反白選取，核對位置後，判斷是「支持」、「部分支持」或「與主張相反」，填寫理由再按「儲存判讀」。選「證據不足」只需填寫理由。
 
 ## 連接 Zotero、Obsidian 與 NotebookLM
 
@@ -56,7 +72,7 @@ research-hub serve --workspace --root ./workspace-demo
 
 | 整合軟體 | 連接設定方式 | 連接後一鍵同步動作 |
 |---|---|---|
-| **Zotero** | 填入 `ZOTERO_LIBRARY_ID`（個人或群組）並將 `ZOTERO_API_KEY` 加密寫入本機 `config.json`（UI 設定優先覆蓋系統 `ZOTERO_*` 環境變數），再點擊 **測試 Zotero 連線** | 先執行 **預覽同步（Dry-run）**檢查 DOI／標題去重，確認後 **確認寫入 Zotero**（自動建立或重用 `[Research Hub] <專案>` Collection 並顯示直達網址） |
+| **Zotero** | 在「設定」選擇文獻庫類型（個人或群組），輸入文獻庫 ID 與 API 金鑰，儲存後測試連線。 | 先預覽同步結果並核對目標集合，再決定是否確認寫入。 |
 | **Obsidian** | 啟動時帶入 `--obsidian-vault /vault/路徑` 或直接在設定中心儲存 Vault 路徑（單一設定即可同時做純唯讀驗證與「文獻」頁僅讀 YAML frontmatter 瀏覽；`--library-snapshot` 保留為選用靜態 JSON 模式） | 於 `.research/exports/` 產生 `.md` 文獻筆記與 `.base` 資料庫檢視，並支援 `obsidian://` 開啟 |
 | **NotebookLM** | 點擊 **檢查 NotebookLM 登入狀態**、匯入 `state.json`，或執行 `research-hub notebooklm login --auto-detect` | 封裝標明「全文／僅摘要」界線的 **NotebookLM 來源包**，並可一鍵觸發 **`☁ 上傳至 NotebookLM`**（產生筆記本網址與 `upload_receipt.json`） |
 | **上下文檢視欄與鍵盤篩選（`]`／`?`）** | 按下 **`]`**（或點擊頂部列 **檢視欄**）並按 **`?`** 查看快捷鍵 | 在焦點文獻、**引用釘選籃** 與 **盲點與脈動** 間即時檢視；於文獻頁使用 `j`/`k`/`i`/`x`/`p`/`c` 快速整理（附 5 秒復原）；外部 AI 代理可透過 [MCP](ai-integrations.md) 操作 |
@@ -103,7 +119,7 @@ Workspace 來源，不需此選項。驗收涵蓋乾淨 build 後可讀取選定
 |---|---|---|
 | 研究總覽 | 追蹤四階段進度條、年份與覆蓋率圖表，並檢視**證據風險與研究盲點雷達**。 | 決定研究問題、範圍與主張穩健度標準。 |
 | 文獻 | 點擊 `+ 新增文獻`、整理 `#domain:*`／`#method:*`／`#risk:*` 標籤、切換 **閱讀／總表／矩陣**，並複製 APA／BibTeX／RIS。 | 閱讀來源原文，確認身分、版本與相關性。 |
-| 證據 | 記錄主張、勾選支撐來源，並一鍵跳回閱讀區補齊僅摘要主張的證據盲點。 | 確認每個來源是否確實支持該項具體主張。 |
+| 證據 | 將來源連結到主張，逐一核對原文。 | 判斷每段原文支持或反駁什麼，還有哪些疑點。 |
 | 設計與結果 | 記錄問題、方法、結果與限制；登錄分析檔案。 | 在文字工作者之外，執行並驗證實際研究。 |
 | 稿件 | 登錄 Word、LaTeX 或 Markdown 檔案、綁定寫作狀態、準備提案並執行稽核。 | 處理科學問題並編輯原始文件。 |
 | 審查與交付 | 檢視任務、決定是否接受提案，準備交付檔案。 | 針對確切版本作出接受與交付決定。 |
@@ -114,7 +130,9 @@ Workspace 來源，不需此選項。驗收涵蓋乾淨 build 後可讀取選定
 
 首次交接時，在「證據」展開「匯入研究檔案」，一次選取 `claims.yml`、可選的 `figures.yml` 和引用的附件。支援範例的 `*-claims.yml` 和 `*-figures.yml` 檔名。核對目標專案、檔案與版本、主張數與第一個缺口，再按「確認匯入」。預覽在本機進行，取消不會寫入專案。若連線中斷，先重新整理確認結果。
 
-此方式適用於還沒有 `.paper/` 的專案，最多 24 個檔案、合計 1 MiB。附件須以檔名直接引用，可用 BIB、TXT、MD、CSV、TSV、PNG、JPG、JPEG 或 PDF。匯入會將原始 YAML 存入該專案 `.paper/originals/`，附件存入 `.paper/evidence/`，並在工作副本調整路徑、綁定附件版本。已有資料夾、引用子目錄、內嵌圖表、生成腳本或執行紀錄的研究請保留完整專案結構，使用下方的既有檔案檢查流程。
+請選擇尚無 `.paper/` 資料夾的專案。最多可選 24 個檔案，合計 1 MiB。附件須以檔名直接引用，可用 BIB、TXT、MD、CSV、TSV、PNG、JPG、JPEG 或 PDF。已有資料夾、引用子目錄、內嵌圖表、生成腳本或執行紀錄的研究，請保留完整專案結構，使用下方的既有檔案檢查流程。
+
+確認後，在「證據」按「核對匯入檔案」，用 `.paper/import-receipt.json` 比對本機副本。原始 YAML 存放在專案的 `.paper/originals/`，附件則放在 `.paper/evidence/`。`.paper/` 下的工作副本會調整引用路徑並綁定附件版本。展開「檔案與 SHA-256」，檢查哪些副本已變更、缺少或無法讀取。較早或手動加入的檔案若無匯入紀錄，就無從比對。這項唯讀檢查無法判斷原文真偽或主張是否成立。
 
 選好專案後開啟「證據」。以 `.research/projects/study/.paper/claims.yml` 為例，「檔案主張」會與「工作區主張」分開顯示。唯讀預覽優先列出證據缺口，最多 20 條。修改檔案後請重新整理。多個專案共用工作區時，請使用各專案自己的資料夾，或明確指定要讀取的範圍。若檔案來源有歧義或已停用，系統不會改讀其他專案。
 
