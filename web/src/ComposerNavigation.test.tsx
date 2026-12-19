@@ -1,3 +1,4 @@
+import { findFormField, findTextButton, getFormField, getTextButton } from "./test-helpers/workspaceQueries";
 import { act, render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -59,7 +60,7 @@ afterEach(() => {
   window.localStorage.clear();
 });
 async function openCatalogTools(user: ReturnType<typeof userEvent.setup>) {
-  const summary = await screen.findByRole("button", { name: t("catalogAdvanced") });
+  const summary = await findTextButton(t("catalogAdvanced"));
   expect(summary).toBeVisible();
   if (summary.getAttribute("aria-expanded") !== "true") await user.click(summary);
   expect(summary).toHaveAttribute("aria-expanded", "true");
@@ -138,22 +139,18 @@ async function setup(mode: string) {
     }),
   );
   await user.selectOptions(
-    screen.getByLabelText(t("abstractChooseFile")),
+    getFormField(t("abstractChooseFile")),
     "file-a",
   );
-  await user.click(screen.getByRole("button", { name: t("abstractReadText") }));
-  await screen.findByLabelText(t("abstractText"));
-  await user.click(
-    screen.getByRole("button", { name: t("abstractSelectEntire") }),
-  );
+  await user.click(getTextButton(t("abstractReadText")));
+  await findFormField(t("abstractText"));
+  await user.click(getTextButton(t("abstractSelectEntire")));
   await user.type(
-    screen.getByLabelText(t("abstractPurpose")),
+    getFormField(t("abstractPurpose")),
     "Retain synthetic purpose A",
   );
   if (mode !== "unsent" && mode !== "durable-ready") {
-    await user.click(
-      screen.getByRole("button", { name: t("abstractPrepare") }),
-    );
+    await user.click(getTextButton(t("abstractPrepare")));
     await screen.findByText(
       t(
         mode.startsWith("durable")
@@ -161,9 +158,7 @@ async function setup(mode: string) {
           : "abstractPrepareUncertain",
       ),
     );
-    expect(
-      screen.getByRole("button", { name: t("abstractPrepare") }),
-    ).toBeDisabled();
+    expect(getTextButton(t("abstractPrepare"))).toBeDisabled();
   }
   return { user, fetch };
 }
@@ -171,8 +166,8 @@ it.each(["unsent", "legacy-unknown", "durable-unknown"])(
   "screening returns B then A preserve existing %s composer, range and lock",
   async (mode) => {
     const { user, fetch } = await setup(mode);
-    const input = screen.getByLabelText(t("abstractPurpose"));
-    const text = screen.getByLabelText(t("abstractText"));
+    const input = getFormField(t("abstractPurpose"));
+    const text = getFormField(t("abstractText"));
     const posts = fetch.mock.calls.filter(
       (c) => c[1]?.method === "POST",
     ).length;
@@ -186,18 +181,14 @@ it.each(["unsent", "legacy-unknown", "durable-unknown"])(
       await waitFor(() =>
         expect(document.getElementById("record-source-" + id)).toHaveFocus(),
       );
-      expect(screen.getByLabelText(t("abstractPurpose"))).toBe(input);
+      expect(getFormField(t("abstractPurpose"))).toBe(input);
       expect(input).toHaveValue("Retain synthetic purpose A");
-      expect(screen.getByLabelText(t("abstractText"))).toBe(text);
+      expect(getFormField(t("abstractText"))).toBe(text);
       expect(text).toHaveValue("Selected synthetic passage file-a");
       if (mode === "unsent")
-        expect(
-          screen.getByRole("button", { name: t("abstractPrepare") }),
-        ).toBeEnabled();
+        expect(getTextButton(t("abstractPrepare"))).toBeEnabled();
       else
-        expect(
-          screen.getByRole("button", { name: t("abstractPrepare") }),
-        ).toBeDisabled();
+        expect(getTextButton(t("abstractPrepare"))).toBeDisabled();
     }
     expect(
       fetch.mock.calls.filter((c) => c[1]?.method === "POST"),
@@ -221,13 +212,11 @@ it.each(["unsent", "legacy-unknown", "durable-unknown"])(
         ),
       );
     expect(
-      screen.queryByLabelText(t("abstractPurpose")),
+      getFormField(t("abstractPurpose")),
       "original purpose must remain after explicit source roundtrip",
     ).toHaveValue("Retain synthetic purpose A");
     if (mode !== "unsent")
-      expect(
-        screen.getByRole("button", { name: t("abstractPrepare") }),
-      ).toBeDisabled();
+      expect(getTextButton(t("abstractPrepare"))).toBeDisabled();
     expect(
       fetch.mock.calls.filter((c) => c[1]?.method === "POST"),
     ).toHaveLength(mode === "unsent" ? 0 : 1);
@@ -245,24 +234,16 @@ it.each(["legacy-unknown", "durable-unknown"])(
           { name: t("abstractOpen") },
         ),
       );
-    const chooser = screen.getByLabelText(
-      t("abstractChooseFile"),
-    ) as HTMLSelectElement;
+    const chooser = getFormField(t("abstractChooseFile")) as HTMLSelectElement;
     expect(
       fetch.mock.calls.filter((c) => c[1]?.method === "POST"),
     ).toHaveLength(1);
     if (!chooser.disabled) {
       await user.selectOptions(chooser, "file-a");
-      await user.click(
-        screen.getByRole("button", { name: t("abstractReadText") }),
-      );
-      await screen.findByLabelText(t("abstractText"));
-      await user.click(
-        screen.getByRole("button", { name: t("abstractSelectEntire") }),
-      );
-      const prepare = screen.getByRole("button", {
-        name: t("abstractPrepare"),
-      });
+      await user.click(getTextButton(t("abstractReadText")));
+      await findFormField(t("abstractText"));
+      await user.click(getTextButton(t("abstractSelectEntire")));
+      const prepare = getTextButton(t("abstractPrepare"));
       expect(
         prepare,
         "lost-response same source must not become eligible again",
@@ -306,10 +287,10 @@ it.each(["unsent", "legacy-unknown", "durable-unknown"])(
         name: t("abstractOpen"),
       }),
     );
-    expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+    expect(getFormField(t("abstractPurpose"))).toHaveValue(
       "Retain synthetic purpose A",
     );
-    expect(screen.getByRole("button", { name: t("abstractPrepare") }))[
+    expect(getTextButton(t("abstractPrepare")))[
       mode === "unsent" ? "toBeEnabled" : "toBeDisabled"
     ]();
     expect(
@@ -332,20 +313,20 @@ it("late keyless completion updates original A without navigating or replacing n
         })
       : original(input, options),
   );
-  await user.click(screen.getByRole("button", { name: t("abstractPrepare") }));
+  await user.click(getTextButton(t("abstractPrepare")));
   await user.click(
     within(document.getElementById("record-source-b")!).getByRole("button", {
       name: t("abstractOpen"),
     }),
   );
   await user.selectOptions(
-    screen.getByLabelText(t("abstractChooseFile")),
+    getFormField(t("abstractChooseFile")),
     "file-b",
   );
-  await user.click(screen.getByRole("button", { name: t("abstractReadText") }));
-  await screen.findByLabelText(t("abstractText"));
+  await user.click(getTextButton(t("abstractReadText")));
+  await findFormField(t("abstractText"));
   await user.type(
-    screen.getByLabelText(t("abstractPurpose")),
+    getFormField(t("abstractPurpose")),
     "Newer B purpose",
   );
   const hash = window.location.hash;
@@ -363,7 +344,7 @@ it("late keyless completion updates original A without navigating or replacing n
     ),
   );
   expect(window.location.hash).toBe(hash);
-  expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+  expect(getFormField(t("abstractPurpose"))).toHaveValue(
     "Newer B purpose",
   );
   await user.click(
@@ -371,12 +352,10 @@ it("late keyless completion updates original A without navigating or replacing n
       name: t("abstractOpen"),
     }),
   );
-  expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+  expect(getFormField(t("abstractPurpose"))).toHaveValue(
     "Retain synthetic purpose A",
   );
-  expect(
-    screen.getByRole("button", { name: t("abstractPrepare") }),
-  ).toBeDisabled();
+  expect(getTextButton(t("abstractPrepare"))).toBeDisabled();
   expect(screen.getByText(t("abstractPreparedKnown"))).toBeVisible();
   expect(fetch.mock.calls.filter((c) => c[1]?.method === "POST")).toHaveLength(
     1,
@@ -393,7 +372,7 @@ it("explicitly dismissing a storage-denied unsent preparation releases only its 
     .mockImplementation(() => {
       throw new DOMException("Synthetic denied", "SecurityError");
     });
-  await user.click(screen.getByRole("button", { name: t("abstractPrepare") }));
+  await user.click(getTextButton(t("abstractPrepare")));
   await screen.findByText(t("prepareStorageConfirm"));
   expect(
     screen.queryByText(t("abstractPrepareUncertain")),
@@ -412,12 +391,10 @@ it("explicitly dismissing a storage-denied unsent preparation releases only its 
       name: t("abstractOpen"),
     }),
   );
-  expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+  expect(getFormField(t("abstractPurpose"))).toHaveValue(
     "Retain synthetic purpose A",
   );
-  expect(
-    screen.getByRole("button", { name: t("abstractPrepare") }),
-  ).toBeEnabled();
+  expect(getTextButton(t("abstractPrepare"))).toBeEnabled();
   expect(fetch.mock.calls.filter((c) => c[1]?.method === "POST")).toHaveLength(
     0,
   );
@@ -443,18 +420,16 @@ it("confirmed rejection of an explicit same-key retry retires that lock without 
       name: t("abstractOpen"),
     }),
   );
-  await user.click(screen.getByRole("button", { name: t("prepareRetrySame") }));
+  await user.click(getTextButton(t("prepareRetrySame")));
   await user.click(
     within(document.getElementById("record-source-a")!).getByRole("button", {
       name: t("abstractOpen"),
     }),
   );
   await waitFor(() =>
-    expect(
-      screen.getByRole("button", { name: t("abstractPrepare") }),
-    ).toBeEnabled(),
+    expect(getTextButton(t("abstractPrepare"))).toBeEnabled(),
   );
-  expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+  expect(getFormField(t("abstractPurpose"))).toHaveValue(
     "Retain synthetic purpose A",
   );
   const posts = fetch.mock.calls.filter((c) => c[1]?.method === "POST");
@@ -475,9 +450,7 @@ it.each(["screening-return", "same-source-open"])(
           })
         : original(input, options),
     );
-    await user.click(
-      screen.getByRole("button", { name: t("abstractPrepare") }),
-    );
+    await user.click(getTextButton(t("abstractPrepare")));
     if (intent === "screening-return")
       await user.click(
         within(document.getElementById("record-decision-b")!).getByRole(
@@ -512,7 +485,7 @@ it.each(["screening-return", "same-source-open"])(
       await waitFor(() =>
         expect(document.getElementById("record-source-b")).toHaveFocus(),
       );
-    expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+    expect(getFormField(t("abstractPurpose"))).toHaveValue(
       "Retain synthetic purpose A",
     );
     expect(
@@ -563,7 +536,7 @@ it.each(["successful", "failed"])(
       }
       return original(input, options);
     });
-    await user.click(screen.getByRole("button", { name: t("prepareCheck") }));
+    await user.click(getTextButton(t("prepareCheck")));
     await waitFor(() =>
       expect(
         Object.keys(localStorage).filter((key) =>
@@ -589,15 +562,11 @@ it.each(["successful", "failed"])(
       }),
     );
     expect(screen.getByText(t("abstractPreparedKnown"))).toBeVisible();
-    expect(
-      screen.getByRole("button", { name: t("abstractOpenPrepared") }),
-    ).toBeEnabled();
-    expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+    expect(getTextButton(t("abstractOpenPrepared"))).toBeEnabled();
+    expect(getFormField(t("abstractPurpose"))).toHaveValue(
       "Retain synthetic purpose A",
     );
-    expect(
-      screen.getByRole("button", { name: t("abstractPrepare") }),
-    ).toBeDisabled();
+    expect(getTextButton(t("abstractPrepare"))).toBeDisabled();
     expect(
       fetch.mock.calls.filter((c) => c[1]?.method === "POST"),
     ).toHaveLength(1);
@@ -639,7 +608,7 @@ it("positive keyed acknowledgement settles the original session before a pending
       });
     return original(input, options);
   });
-  await user.click(screen.getByRole("button", { name: t("abstractPrepare") }));
+  await user.click(getTextButton(t("abstractPrepare")));
   await waitFor(() => expect(resolveDetail).toBeTypeOf("function"));
   for (const id of ["b", "a"])
     await user.click(
@@ -653,9 +622,7 @@ it("positive keyed acknowledgement settles the original session before a pending
     expect(
       screen.queryByText(t("abstractPreparingLeave")),
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: t("abstractOpenPrepared") }),
-    ).toBeEnabled();
+    expect(getTextButton(t("abstractOpenPrepared"))).toBeEnabled();
     expect(
       fetch.mock.calls.filter((c) => c[1]?.method === "POST"),
     ).toHaveLength(1);
@@ -687,13 +654,11 @@ it("refreshing into another exact workspace namespace never displays an older na
   currentNamespace = namespace;
   await user.click(screen.getByRole("button", { name: t("refresh") }));
   await waitFor(() =>
-    expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+    expect(getFormField(t("abstractPurpose"))).toHaveValue(
       "Retain synthetic purpose A",
     ),
   );
-  expect(
-    screen.getByRole("button", { name: t("abstractPrepare") }),
-  ).toBeEnabled();
+  expect(getTextButton(t("abstractPrepare"))).toBeEnabled();
   expect(fetch.mock.calls.filter((c) => c[1]?.method === "POST")).toHaveLength(
     0,
   );

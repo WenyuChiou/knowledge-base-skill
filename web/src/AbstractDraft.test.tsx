@@ -1,3 +1,4 @@
+import { findFormField, findTextButton, getFormField, getTextButton } from "./test-helpers/workspaceQueries";
 import {
   act,
   fireEvent,
@@ -99,13 +100,11 @@ const renderComposer = (
 async function readPreview() {
   const user = userEvent.setup();
   await user.selectOptions(
-    screen.getByLabelText(t("abstractChooseFile")),
+    getFormField(t("abstractChooseFile")),
     artifact.id,
   );
-  await user.click(screen.getByRole("button", { name: t("abstractReadText") }));
-  return screen.findByLabelText(
-    t("abstractText"),
-  ) as Promise<HTMLTextAreaElement>;
+  await user.click(getTextButton(t("abstractReadText")));
+  return findFormField(t("abstractText")) as Promise<HTMLTextAreaElement>;
 }
 function selectPassage(textarea: HTMLTextAreaElement, start = 6, end = 21) {
   act(() => {
@@ -767,15 +766,11 @@ describe("newer page navigation wins over late preparation", () => {
     window.history.replaceState({}, "", "#literature");
     const user = userEvent.setup();
     render(<App />);
-    const adv = await screen.findByRole("button", { name: t("catalogAdvanced") });
+    const adv = await findTextButton(t("catalogAdvanced"));
     if (adv.getAttribute("aria-expanded") !== "true") await user.click(adv);
-    await user.click(
-      await screen.findByRole("button", { name: t("abstractOpen") }),
-    );
+    await user.click(await findTextButton(t("abstractOpen")));
     selectPassage(await readPreview());
-    await user.click(
-      screen.getByRole("button", { name: t("abstractPrepare") }),
-    );
+    await user.click(getTextButton(t("abstractPrepare")));
     await user.click(screen.getByRole("link", { name: /Manuscript/ }));
     await waitFor(() =>
       expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
@@ -807,9 +802,7 @@ describe("newer page navigation wins over late preparation", () => {
       fetch.mock.calls.filter((call) => call[1]?.method === "POST"),
     ).toHaveLength(1);
     await user.click(screen.getByRole("link", { name: /Literature/ }));
-    await user.click(
-      await screen.findByRole("button", { name: t("abstractOpenPrepared") }),
-    );
+    await user.click(await findTextButton(t("abstractOpenPrepared")));
     await waitFor(() =>
       expect(document.getElementById(`review-task-${task.id}`)).toHaveFocus(),
     );
@@ -913,7 +906,7 @@ describe("transient refresh failure preserves source inputs and uncertainty", ()
       );
       selectPassage(await readPreview());
       await user.type(
-        screen.getByLabelText(t("abstractPurpose")),
+        getFormField(t("abstractPurpose")),
         "Retain this synthetic purpose",
       );
       await user.click(
@@ -928,9 +921,9 @@ describe("transient refresh failure preserves source inputs and uncertainty", ()
         await screen.findByText("Synthetic refresh failure"),
       ).toBeVisible();
       expect(screen.getByText(t("refreshRetained"))).toBeVisible();
-      const text = screen.getByLabelText(t("abstractText"));
+      const text = getFormField(t("abstractText"));
       expect(text).toHaveValue("Title\n😀 Abstract: A.\nEnd");
-      expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+      expect(getFormField(t("abstractPurpose"))).toHaveValue(
         "Retain this synthetic purpose",
       );
       expect(
@@ -942,12 +935,12 @@ describe("transient refresh failure preserves source inputs and uncertainty", ()
           screen.queryByText("Synthetic refresh failure"),
         ).not.toBeInTheDocument(),
       );
-      expect(screen.getByLabelText(t("abstractText"))).toBe(text);
+      expect(getFormField(t("abstractText"))).toBe(text);
       expect(screen.getByText(t("abstractPrepareUncertain"))).toBeVisible();
       expect(
         screen.getByRole("button", { name: t("abstractPrepare") }),
       ).toBeDisabled();
-      expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+      expect(getFormField(t("abstractPurpose"))).toHaveValue(
         "Retain this synthetic purpose",
       );
       expect(
