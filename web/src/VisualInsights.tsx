@@ -69,6 +69,43 @@ function claimSourceIdList(claim: ResearchRecord): string[] {
   return out;
 }
 
+// A screening decision, a link and even a full-text file are not claim assessments.
+// Only explicit, current support can advance the evidence bar.
+export function claimEvidenceProgress(
+  claims: ResearchRecord[],
+  sources: ResearchRecord[],
+  staleImpact?: StaleImpactSummary | null,
+  stageGates?: StageGatesSummary | null,
+) {
+  const byId = new Map(sources.map((source) => [source.id, source]));
+  const invalid = new Set([
+    ...(staleImpact?.stale_claim_ids ?? []),
+    ...(staleImpact?.stale_nodes ?? []).filter((n) => n.kind === "claim").map((n) => n.id),
+    ...(stageGates?.claim_grounding?.violations ?? []).map((v) => v.claim_id),
+  ]);
+  let linked = 0;
+  let supported = 0;
+  let firstReviewId: string | undefined;
+  for (const claim of claims) {
+    const ids = claimSourceIdList(claim);
+    const resolved = ids.map((id) => byId.get(id)).filter((s): s is ResearchRecord => !!s);
+    if (resolved.length) linked++;
+    const hasTextScope = resolved.some((source) => {
+      const scope = readingScopeTone(source);
+      return scope === "abstract" || scope === "full";
+    });
+    if (invalid.has(claim.id) || resolved.length !== ids.length || !hasTextScope) {
+      firstReviewId ??= claim.id;
+      continue;
+    }
+    if (claim.data.verification_status === "supported" &&
+        resolved.every((source) => source.data.identity_status === "verified")) {
+      supported++;
+    }
+  }
+  return { linked, supported, firstReviewId };
+}
+
 export interface ResearchBlindSpots {
   unlinkedClaims: ResearchRecord[];
   abstractOnlyClaims: ResearchRecord[];
@@ -82,7 +119,7 @@ export interface ResearchBlindSpots {
 
 /**
  * Pure zero-fetch computation of high-leverage research synthesis blind spots:
- * 1. Abstract-only grounding risk (claims with >= 1 source where 0 sources are full-text)
+ * 1. No declared full text (including metadata-only and unknown scopes)
  * 2. Single-source fragility (claims backed by exactly 1 source)
  * 3. Uncited included cohort (sources screened as include but cited by 0 claims)
  * 4. Metadata / DOI gaps (included sources missing summary/abstract or missing DOI)
@@ -117,7 +154,7 @@ export function computeResearchBlindSpots(
       unlinkedClaims.push(claim);
       continue;
     }
-    if (ids.length === 1) {
+    if (linkedSources.length === 1) {
       singleSourceClaims.push(claim);
     }
     const hasFullText = linkedSources.some((linked) => readingScopeTone(linked) === "full");
@@ -176,7 +213,7 @@ interface VisualInsightsCopy {
   papersUnit: (n: number) => string;
   fullTextSub: (n: number) => string;
   includedRatio: (inc: number, total: number) => string;
-  claimsRatio: (grounded: number, total: number) => string;
+  claimsRatio: (linked: number, total: number) => string;
   manuscriptReady: string;
   manuscriptDraftBound: string;
   manuscriptAuthorityBound: string;
@@ -239,13 +276,13 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     stage2: "2. 篩選納入",
     stage2Sub: "納排篩選",
     stage3: "3. 證據主張",
-    stage3Sub: "證據綜合",
+    stage3Sub: "已確認支持",
     stage4: "4. 文稿交付",
     stage4Sub: "撰寫交付",
     papersUnit: (n: number) => `${n} 篇`,
     fullTextSub: (n: number) => `全文 ${n}`,
     includedRatio: (inc: number, total: number) => `納入 ${inc}/${total}`,
-    claimsRatio: (grounded: number, total: number) => `${grounded}/${total} 條`,
+    claimsRatio: (linked: number, total: number) => `已連結 ${linked}/${total}`,
     manuscriptReady: "已就緒",
     manuscriptDraftBound: "已綁定文稿",
     manuscriptAuthorityBound: "已綁定權威",
@@ -257,7 +294,7 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     yearChartTitle: "出版年份分佈",
     yearChartHint: "點擊年份柱可篩選文獻庫",
     legendFull: "全文",
-    legendPartial: "僅摘要/書目",
+    legendPartial: "未聲明全文",
     undatedBadge: (n: number) => `未標年份 ${n}`,
     noYearData: "尚無年份資料",
     yearBarAria: (year: string, total: number, full: number) =>
@@ -273,15 +310,15 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     triageExcluded: "排除",
     noSourcesYet: "尚無文獻可繪製視覺圖表",
     radarTitle: "證據風險與研究盲點雷達",
-    radarSub: "即時交叉比對閱讀深度、單一來源依賴與未引用核心文獻",
-    robustnessLabel: "證據穩健度",
+    radarSub: "檢查來源範圍、連結與書目缺漏。分數不能證明主張成立。",
+    robustnessLabel: "紀錄完整度估計",
     statusHealthy: "0 項",
     statusCaution: (n: number) => `${n} 項需留意`,
     statusHighRisk: (n: number) => `${n} 項高風險`,
     qUnlinkedTitle: "無來源支撐主張",
     qUnlinkedDesc: "主張尚未關聯任何文獻來源，缺乏可追溯證據",
-    qAbstractTitle: "僅摘要支撐主張",
-    qAbstractDesc: "主張連結之文獻皆非全文，引用具體數據風險較高",
+    qAbstractTitle: "未連結已聲明全文的來源",
+    qAbstractDesc: "連結來源僅有部分內文、書目或範圍未知。引用前請核對原文。",
     qSingleTitle: "單一文獻脆弱主張",
     qSingleDesc: "僅仰賴 1 篇文獻支撐，建議補充交叉證據",
     qUncitedTitle: "已納入卻未引用文獻",
@@ -307,13 +344,13 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     stage2: "2. 筛选纳入",
     stage2Sub: "纳排筛选",
     stage3: "3. 证据主张",
-    stage3Sub: "证据综合",
+    stage3Sub: "已确认支持",
     stage4: "4. 文稿交付",
     stage4Sub: "撰写交付",
     papersUnit: (n: number) => `${n} 篇`,
     fullTextSub: (n: number) => `全文 ${n}`,
     includedRatio: (inc: number, total: number) => `纳入 ${inc}/${total}`,
-    claimsRatio: (grounded: number, total: number) => `${grounded}/${total} 条`,
+    claimsRatio: (linked: number, total: number) => `已关联 ${linked}/${total}`,
     manuscriptReady: "已就绪",
     manuscriptDraftBound: "已绑定文稿",
     manuscriptAuthorityBound: "已绑定权威状态",
@@ -325,7 +362,7 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     yearChartTitle: "出版年份分布",
     yearChartHint: "点击年份柱可筛选文献库",
     legendFull: "全文",
-    legendPartial: "仅摘要/元数据",
+    legendPartial: "未声明全文",
     undatedBadge: (n: number) => `年份未详 ${n}`,
     noYearData: "暂无年份数据",
     yearBarAria: (year: string, total: number, full: number) =>
@@ -341,15 +378,15 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     triageExcluded: "排除",
     noSourcesYet: "暂无文献可用于绘制可视化图表",
     radarTitle: "证据风险与研究盲点雷达",
-    radarSub: "实时交叉比对阅读深度、单一来源依赖与未引用核心文献",
-    robustnessLabel: "证据稳健度",
+    radarSub: "检查来源范围、关联与书目缺漏。分数不能证明论点成立。",
+    robustnessLabel: "记录完整度估计",
     statusHealthy: "0 项",
     statusCaution: (n: number) => `${n} 项需留意`,
     statusHighRisk: (n: number) => `${n} 项高风险`,
     qUnlinkedTitle: "无来源支撑论点",
     qUnlinkedDesc: "论点尚未关联任何文献来源，缺乏可追溯证据",
-    qAbstractTitle: "仅摘要支撑主张",
-    qAbstractDesc: "主张关联的文献均非全文，引用具体数据的风险较高",
+    qAbstractTitle: "未关联已声明全文的来源",
+    qAbstractDesc: "关联来源仅有部分正文、元数据或范围未知。引用前请核对原文。",
     qSingleTitle: "单一文献脆弱主张",
     qSingleDesc: "仅依赖 1 篇文献支撑，建议补充交叉证据",
     qUncitedTitle: "已纳入却未引用文献",
@@ -375,13 +412,13 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     stage2: "2. Screening",
     stage2Sub: "Inclusion",
     stage3: "3. Evidence",
-    stage3Sub: "Grounding",
+    stage3Sub: "Supported",
     stage4: "4. Manuscript",
     stage4Sub: "Delivery",
     papersUnit: (n: number) => `${n} papers`,
     fullTextSub: (n: number) => `${n} full-text`,
     includedRatio: (inc: number, total: number) => `${inc}/${total} in`,
-    claimsRatio: (grounded: number, total: number) => `${grounded}/${total} claims`,
+    claimsRatio: (linked: number, total: number) => `${linked}/${total} linked`,
     manuscriptReady: "Ready",
     manuscriptDraftBound: "Draft bound",
     manuscriptAuthorityBound: "Authority bound",
@@ -393,7 +430,7 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     yearChartTitle: "Publication Year Distribution",
     yearChartHint: "Click any year bar to filter Literature",
     legendFull: "Full-text",
-    legendPartial: "Abstract / Meta",
+    legendPartial: "No full text declared",
     undatedBadge: (n: number) => `${n} undated`,
     noYearData: "No publication years recorded yet",
     yearBarAria: (year: string, total: number, full: number) =>
@@ -409,15 +446,15 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     triageExcluded: "Excluded",
     noSourcesYet: "Add sources to visualize year distribution and scope coverage",
     radarTitle: "Evidence Risk & Blind-Spot Radar",
-    radarSub: "Cross-checks reading depth, single-source fragility, and uncited included papers",
-    robustnessLabel: "Evidence Robustness",
+    radarSub: "Checks source scope, links and missing metadata. The score does not verify claims.",
+    robustnessLabel: "Record health estimate",
     statusHealthy: "0 items",
     statusCaution: (n: number) => `${n} caution`,
     statusHighRisk: (n: number) => `${n} high risk`,
     qUnlinkedTitle: "Unsupported Claims",
     qUnlinkedDesc: "Claims with zero linked supporting sources",
-    qAbstractTitle: "Abstract-Only Grounded Claims",
-    qAbstractDesc: "Claims backed by >= 1 source where 0 sources are full-text",
+    qAbstractTitle: "No linked full text declared",
+    qAbstractDesc: "Linked sources have partial text, metadata or unknown scope. Check the original passages before citing.",
     qSingleTitle: "Single-Source Fragility",
     qSingleDesc: "Claims relying on a single source without triangulation",
     qUncitedTitle: "Uncited Included Cohort",
@@ -450,6 +487,7 @@ export interface ResearchStageStepperProps {
   tasks?: Task[];
   staleImpact?: StaleImpactSummary | null;
   stageGates?: StageGatesSummary | null;
+  progress?: ReturnType<typeof claimEvidenceProgress>;
   currentPage?: Page;
   locale?: Locale;
   onNavigate: (page: Page) => void;
@@ -470,6 +508,7 @@ export function ResearchStageStepper({
   tasks = [],
   staleImpact = null,
   stageGates = null,
+  progress,
   currentPage,
   locale = "en",
   onNavigate,
@@ -496,7 +535,7 @@ export function ResearchStageStepper({
   const decidedCount = includedCount + excludedCount;
 
   const totalClaims = claims.length;
-  const groundedClaims = claims.filter((cl) => claimSourceIdList(cl).length > 0).length;
+  const { linked, supported } = progress ?? claimEvidenceProgress(claims, sources, staleImpact, stageGates);
 
   const hasBoundState = Boolean(manuscript && Object.keys(manuscript).length > 0);
   const authorityStale = warnings.some((w) =>
@@ -642,13 +681,13 @@ export function ResearchStageStepper({
   const stage3Led: StageLedState =
     hasClaimGateOrStale
       ? "active"
-      : totalClaims > 0 && groundedClaims === totalClaims
+      : totalClaims > 0 && supported === totalClaims
         ? "ok"
         : totalClaims > 0 || includedCount > 0
           ? "active"
           : "idle";
   const stage3Progress =
-    totalClaims === 0 ? 0 : Math.min(100, Math.round((groundedClaims / totalClaims) * 100));
+    totalClaims === 0 ? 0 : Math.min(100, Math.round((supported / totalClaims) * 100));
 
   const stage4Led: StageLedState = stage4NeedsAttention
     ? "active"
@@ -659,7 +698,7 @@ export function ResearchStageStepper({
           hasBoundState ||
           outlines.length > 0 ||
           draftTasks > 0 ||
-          groundedClaims > 0
+          supported > 0
         ? "active"
         : "idle";
   const stage4Progress = stage4NeedsAttention
@@ -730,8 +769,8 @@ export function ResearchStageStepper({
       page: "evidence",
       title: c.stage3,
       sub: c.stage3Sub,
-      pill: c.claimsRatio(groundedClaims, totalClaims),
-      detail: `${stage3Progress}%`,
+      pill: c.claimsRatio(linked, totalClaims),
+      detail: `${supported}/${totalClaims}`,
       led: stage3Led,
       progress: stage3Progress,
     },

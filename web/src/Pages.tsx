@@ -17,6 +17,7 @@ export {
 import { buildShortCiteKeyMap, formatShortCiteKey } from "./citations";
 import { applySourceCurations, buildLiteratureSummaryStats, categoryName, readingScopeTone, type ScopeTone } from "./LiteratureLibrary";
 import {
+  claimEvidenceProgress,
   EvidenceBlindSpotRadar,
   ResearchStageStepper,
 } from "./VisualInsights";
@@ -479,6 +480,14 @@ export function ProjectPages({
     };
   }, [curatedActiveSources]);
   const next = nextOperation(detail);
+  const claimProgress = useMemo(
+    () => claimEvidenceProgress(
+      detail.records.filter((r) => r.kind === "claim"), allCuratedSources,
+      detail.stale_impact, detail.stage_gates,
+    ),
+    [detail.records, allCuratedSources, detail.stale_impact, detail.stage_gates],
+  );
+  const inspectClaim = next.operation !== "frame" && claimProgress.firstReviewId;
   const pending =
     detail.tasks.find((task) => task.status === "awaiting_human") ??
     detail.tasks.find((task) => ["running", "blocked"].includes(task.status));
@@ -699,6 +708,7 @@ export function ProjectPages({
             tasks={detail.tasks}
             staleImpact={detail.stale_impact}
             stageGates={detail.stage_gates}
+            progress={claimProgress}
             currentPage={page}
             locale={locale}
             onNavigate={(targetPage) => navigate(targetPage)}
@@ -712,14 +722,14 @@ export function ProjectPages({
                 ? statusLabel(pending.status, t)
                 : needSources
                   ? t("search")
-                  : t(operationLabel(next.operation))}
+                  : inspectClaim ? t("audit") : t(operationLabel(next.operation))}
             </h2>
             <p>
               {pending
                 ? t("executionNote")
                 : needSources
                   ? t("noSources")
-                  : t(next.hint)}
+                  : inspectClaim ? t("checkClaimHint") : t(next.hint)}
             </p>
           </div>
           <div className="next-step-actions">
@@ -728,6 +738,7 @@ export function ProjectPages({
               onClick={() => {
                 if (pending) navigate("review");
                 else if (needSources) navigate("literature");
+                else if (inspectClaim) navigate("evidence", `record-${inspectClaim}`);
                 else {
                   setOperation(next.operation);
                   navigate("review");
@@ -738,7 +749,7 @@ export function ProjectPages({
                 ? t("viewReview")
                 : needSources
                   ? t("viewLiterature")
-                  : t("prepareTask")}
+                  : inspectClaim ? t("browseEvidence") : t("prepareTask")}
             </button>
           </div>
           {page === "overview" && curatedActiveSources.length === 0 && !pending && (
@@ -1394,12 +1405,12 @@ export function ProjectPages({
         {(() => {
           const claimRecords = records("claim");
           const curatedById = new Map(allCuratedSources.map((s) => [s.id, s]));
-          let linkedCount = 0;
+          const linkedCount = claimProgress.linked;
           let cautionCount = 0;
           for (const cl of claimRecords) {
             const ids = Array.isArray(cl.data.source_ids) ? cl.data.source_ids : [];
             if (ids.length > 0) {
-              linkedCount++;
+              if (!ids.some((id) => curatedById.has(String(id)))) continue;
               const hasNonFullText = ids.some((id) => {
                 const s = curatedById.get(String(id));
                 return !s || readingScopeTone(s) !== "full";

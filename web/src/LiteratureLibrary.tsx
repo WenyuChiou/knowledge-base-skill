@@ -1548,7 +1548,7 @@ export function LiteratureLibrary({ sources: rawSources, screenings, curations, 
             return (
               <details className={`catalog-disclosure catalog-health-disclosure${selectedScope ? " has-active" : ""}`}>
                 <summary className="catalog-disclosure-pill">
-                  <span>{t("catalogHealthCoverage")}</span>
+                  <span>{t("catalogHealthIncluded")}</span>
                   <span className="catalog-disclosure-meta">{summaryStats.included}/{sources.length}</span>
                 </summary>
                 <div className="catalog-health-strip">
