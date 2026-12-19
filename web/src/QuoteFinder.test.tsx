@@ -196,3 +196,22 @@ it("keeps the original 1,500-character limit across CRLF and emoji", () => {
     "Characters 1–1500",
   );
 });
+
+it("reveals the next quote inside its context without moving the page", () => {
+  render(<ClaimReview {...props} />);
+  open();
+  const field = find("benefit");
+  const mark = screen.getByText("benefit", { selector: "mark" });
+  const context = mark.parentElement!;
+  const rect = (top: number, height: number) => new DOMRect(0, top, 240, height);
+  vi.spyOn(context, "getBoundingClientRect").mockReturnValue(rect(400, 100));
+  vi.spyOn(mark, "getBoundingClientRect").mockReturnValue(rect(640, 20));
+  const scrollPage = vi.spyOn(window, "scrollTo");
+  fireEvent.click(screen.getByRole("button", { name: "Next match" }));
+  expect(context.scrollTop).toBe(200);
+  // A match taller than the preview should reveal its start.
+  vi.spyOn(mark, "getBoundingClientRect").mockReturnValue(rect(250, 200));
+  set(field, "benefit for adults");
+  expect(context.scrollTop).toBe(50);
+  expect(scrollPage).not.toHaveBeenCalled();
+});

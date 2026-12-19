@@ -1,5 +1,6 @@
 import {
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -128,6 +129,15 @@ export function QuoteFinder({
   const next = start >= 0 ? displayed.indexOf(query, start + 1) : -1;
   const multiple = previous >= 0 || next >= 0;
   const fits = start >= 0 && withinLimit(text, start, query);
+  const highlight = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    // Scroll only the preview. scrollIntoView would move the page while typing.
+    const mark = highlight.current;
+    if (!mark?.parentElement) return;
+    const hit = mark.getBoundingClientRect();
+    const box = mark.parentElement.getBoundingClientRect();
+    mark.parentElement.scrollTop += hit.top - box.top - Math.max(0, (box.height - hit.height) / 2);
+  }, [start, end]);
   // Bound the preview without cutting surrogate pairs at its outer edges.
   const before =
     start > 0
@@ -207,7 +217,7 @@ export function QuoteFinder({
             <blockquote aria-live="polite">
               {before.length < start && "…"}
               {before}
-              <mark>{displayed.slice(start, end)}</mark>
+              <mark ref={highlight}>{displayed.slice(start, end)}</mark>
               {after}
               {end + after.length < displayed.length && "…"}
             </blockquote>
