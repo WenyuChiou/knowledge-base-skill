@@ -112,7 +112,9 @@ it("shows the actual differing fields for an OpenAlex response, including opposi
   ]) {
     expect(screen.getByText(field)).toBeVisible();
   }
-  expect(screen.getByRole("status")).toHaveTextContent("OpenAlex");
+  expect(
+    screen.getByRole("status", { name: "Check DOI metadata" }),
+  ).toHaveTextContent("OpenAlex");
 });
 
 it("fences late results and clears comparisons when a selected paper changes", async () => {
@@ -127,7 +129,9 @@ it("fences late results and clears comparisons when a selected paper changes", a
   review();
   open();
   check();
-  expect(screen.getByRole("status")).toHaveTextContent("Comparing");
+  expect(
+    screen.getByRole("status", { name: "Check DOI metadata" }),
+  ).toHaveTextContent("Comparing");
   rerender(
     <ClaimReview
       {...props}
@@ -158,7 +162,9 @@ it("distinguishes provider failure from no result and allows an explicit retry",
   expect(screen.queryByText(/Private failure/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() =>
-    expect(screen.getByRole("status")).toHaveTextContent("No record returned"),
+    expect(
+      screen.getByRole("status", { name: "Check DOI metadata" }),
+    ).toHaveTextContent("No record returned"),
   );
   expect(request).toHaveBeenCalledTimes(2);
 });
@@ -237,3 +243,27 @@ it("does not offer a DOI-shaped local filename as an identifier", () => {
   review();
   expect(screen.queryByText("Check DOI metadata")).toBeNull();
 });
+
+it.each([
+  [
+    { title: "Treatment a > b" },
+    "DOI and year match. Check title capitalization.",
+  ],
+  [{ title: "Treatment a > b", year: 1991 }, "Metadata differs"],
+  [
+    { title: "Treatment a > b", provider_doi: "10.1234/other" },
+    "Metadata differs",
+  ],
+])(
+  "keeps capitalization visible without hiding other discrepancies %j",
+  async (change, label) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(lookup(change));
+    render(<ClaimReview {...props} />);
+    review();
+    open();
+    check();
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.getByText("Treatment a > b")).toBeVisible();
+    expect(screen.queryByText("DOI, title and year match")).toBeNull();
+  },
+);

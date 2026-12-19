@@ -15,6 +15,7 @@ const en = {
   empty: "No record returned. Check the DOI or try again later.",
   same: "DOI, title and year match",
   different: "Metadata differs",
+  capitalization: "DOI and year match. Check title capitalization.",
   incomplete: "Incomplete metadata",
   limit:
     "A match does not verify the claim, certify the source or change review status.",
@@ -35,6 +36,7 @@ const copy: Record<Locale, typeof en> = {
     empty: "未取得書目。請核對 DOI 或稍後再試。",
     same: "DOI、篇名與年份相符",
     different: "書目有差異",
+    capitalization: "DOI 與年份相符，請核對篇名大小寫。",
     incomplete: "書目資料不完整",
     limit: "書目相符不代表來源可靠或主張成立，也不會變更判讀狀態。",
     saved: "已儲存",
@@ -52,6 +54,7 @@ const copy: Record<Locale, typeof en> = {
     empty: "未获取书目。请核对 DOI 或稍后重试。",
     same: "DOI、标题与年份相符",
     different: "书目信息有差异",
+    capitalization: "DOI 和年份相符，请核对标题大小写。",
     incomplete: "书目信息不完整",
     limit: "书目相符不代表来源可靠或论点成立，也不会改变判断状态。",
     saved: "已保存",
@@ -184,6 +187,13 @@ function Comparison({
   const mismatch =
     record && differences.some((key) => saved[key] && record[key]);
 
+  // Case can distinguish scientific terms. Keep both titles visible for review.
+  const caseOnly =
+    record &&
+    differences.length === 1 &&
+    differences[0] === "title" &&
+    saved.title !== record.title &&
+    saved.title.toLowerCase() === record.title.toLowerCase();
   return (
     <details
       className="doi-comparison"
@@ -211,7 +221,7 @@ function Comparison({
         </button>
         {result === "error" && <div role="alert">{c.error}</div>}
         {result && result !== "error" && (
-          <div role="status">
+          <div role="status" aria-label={c.open}>
             {result === "loading" ? (
               c.loading
             ) : result === "empty" ? (
@@ -219,11 +229,13 @@ function Comparison({
             ) : (
               <>
                 <strong>
-                  {mismatch
-                    ? c.different
-                    : differences.length
-                      ? c.incomplete
-                      : c.same}
+                  {caseOnly
+                    ? c.capitalization
+                    : mismatch
+                      ? c.different
+                      : differences.length
+                        ? c.incomplete
+                        : c.same}
                 </strong>{" "}
                 · {result.provider}
               </>
