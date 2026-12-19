@@ -761,8 +761,15 @@ class Workspace:
         return items
 
     def register_artifact(self, project_id: str, *, path: str, role: str, expected_sha256: str | None = None,
-                          source_record_id: str | None = None) -> dict:
+                          source_record_id: str | None = None, previous_main_id: str | None = None,
+                          observed_sha256: str | None = None) -> dict:
         self.project(project_id)
+        # Main-file updates reuse normal streaming registration on every platform.
+        # The bounded captured-profile contract below is independent of this check.
+        if previous_main_id is not None or observed_sha256 is not None:
+            if (role != "main_manuscript" or not isinstance(previous_main_id, str) or not previous_main_id
+                    or not isinstance(observed_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", observed_sha256)):
+                raise WorkspaceError("Select a reviewed main manuscript version", "invalid_request")
         if role not in ROLES:
             raise WorkspaceError("Unsupported artifact role")
         if source_record_id is not None:
@@ -807,6 +814,8 @@ class Workspace:
             observed_hash = hashlib.sha256(captured).hexdigest()
         else:
             observed_hash = file_hash(target)
+        if observed_sha256 is not None and observed_hash != observed_sha256:
+            raise WorkspaceError("Manuscript changed since the last check", "stale_input")
         item = {"id": uuid.uuid4().hex, "path": relative, "role": role, "sha256": observed_hash, "registered_at": now()}
         selected_owner = source_record_id if source_record_id is not None else path_owner
         if selected_owner is not None:
@@ -817,6 +826,12 @@ class Workspace:
             # Hashing occurs outside the write lock. Recheck every historical
             # owner after BEGIN IMMEDIATE, including rows superseded meanwhile.
             rows = [(row[0], json.loads(row[1])) for row in db.execute("SELECT id,body FROM artifacts WHERE project=?", (project_id,))]
+            if previous_main_id is not None and not any(
+                artifact_id == previous_main_id and previous.get("path") == relative
+                and previous.get("role") == role and not previous.get("superseded_by")
+                for artifact_id, previous in rows
+            ):
+                raise WorkspaceError("Main manuscript registration changed", "revision_conflict")
             for _, previous in rows:
                 owner = previous.get("source_record_id")
                 if previous.get("path") == relative and owner is not None:
@@ -2078,10 +2093,18 @@ class Workspace:
             )
         ]
         review_fields = {}
+        snapshot_artifacts = artifacts
         if include_claim_reviews:
             review_fields["claim_reviews"] = public_reviews(
                 project_id, reviews, records, curated_sources, artifacts, stale_impact)
-        return {"ok": True, "project": project, "revision": revision, "artifacts": artifacts, "records": snapshot_records(records), "actions": actions,
+            # The web view needs the exact bytes observed at the freshness check.
+            # Keep that transient value out of storage, revision and decision inputs.
+            snapshot_artifacts = [
+                {**item, "observed_sha256": file_hashes.get(item.get("path"), (None, None))[0]}
+                if item.get("role") == "main_manuscript" else item
+                for item in artifacts
+            ]
+        return {"ok": True, "project": project, "revision": revision, "artifacts": snapshot_artifacts, "records": snapshot_records(records), "actions": actions,
                 **review_fields,
                 "tasks": tasks_out, "manuscript": state, "workflow": workflow,
                 "paper_authority": paper_authority,

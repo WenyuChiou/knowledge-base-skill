@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   ApiError,
   api,
@@ -32,6 +32,7 @@ import {
 import type {
   ApplyPassDocxMode,
   ApplyVerifiedPassResponse,
+  Artifact,
   Capability,
   DocxAuditMode,
   FigureStyleResponse,
@@ -293,6 +294,171 @@ export interface ManuscriptToolsProps {
   onSaved: (message: string) => Promise<void>;
 }
 
+function ManuscriptVersion({
+  file,
+  projectId,
+  locale,
+  t,
+  onSaved,
+}: Pick<ManuscriptToolsProps, "t" | "onSaved"> & {
+  file: Artifact;
+  projectId: string;
+  locale: Locale;
+}) {
+  const observed = file.observed_sha256;
+  const changed =
+    !file.current &&
+    typeof observed === "string" &&
+    /^[a-f0-9]{64}$/.test(observed) &&
+    observed !== file.sha256;
+  const missing = !file.current && observed === null;
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<{
+    file: Artifact;
+    stale: boolean;
+  } | null>(null);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const copy = pickLocale(locale, {
+    en: {
+      current: "Matched registered version at last check",
+      changed: "File changed since registration",
+      missing: "File missing or unreadable",
+      unknown: "Changed or unavailable",
+      registered: "Registered",
+      saved: "On disk",
+      edit: `Save in your editor, then use “${t("refresh")}” to compare versions. For a new path, use “${t("registerArtifact")}” below.`,
+      restore: `Restore the file at this path and use “${t("refresh")}”. If you moved it, use “${t("registerArtifact")}” below.`,
+      review:
+        "Check the saved version in your editor. Registration updates Hub only and does not change the file.",
+      register: "Register reviewed version",
+      done: "Manuscript version registered.",
+      stale:
+        "The file or registration changed again. Refresh and review the latest version.",
+      unknownResult:
+        "Could not confirm registration. Refresh to check the version before trying again.",
+    },
+    "zh-TW": {
+      current: "上次核對時與登錄版本相符",
+      changed: "檔案在登錄後已變更",
+      missing: "找不到或無法讀取檔案",
+      unknown: "已變更或無法讀取",
+      registered: "登錄版本",
+      saved: "檔案版本",
+      edit: `用自己的編輯器儲存後，按「${t("refresh")}」比對版本。若路徑變更，請使用下方的「${t("registerArtifact")}」。`,
+      restore: `請將檔案放回原路徑，再按「${t("refresh")}」。若已移動檔案，請使用下方的「${t("registerArtifact")}」。`,
+      review:
+        "請先在編輯器確認已儲存的版本。登錄只會更新 Hub 的紀錄，不會修改原檔。",
+      register: "登錄已確認的版本",
+      done: "已登錄論文版本。",
+      stale: "檔案或登錄紀錄已再次變更。請重新整理後確認最新版本。",
+      unknownResult:
+        "無法確認登錄結果。請先重新整理並核對版本，再決定是否重試。",
+    },
+    "zh-CN": {
+      current: "上次核对时与登记版本相符",
+      changed: "文件在登记后已更改",
+      missing: "找不到或无法读取文件",
+      unknown: "已更改或无法读取",
+      registered: "登记版本",
+      saved: "文件版本",
+      edit: `用自己的编辑器保存后，点击“${t("refresh")}”比对版本。若路径已更改，请使用下方的“${t("registerArtifact")}”。`,
+      restore: `请将文件放回原路径，再点击“${t("refresh")}”。若已移动文件，请使用下方的“${t("registerArtifact")}”。`,
+      review:
+        "请先在编辑器中确认已保存的版本。登记只会更新 Hub 的记录，不会修改原文件。",
+      register: "登记已确认的版本",
+      done: "已登记论文版本。",
+      stale: "文件或登记记录已再次更改。请刷新后确认最新版本。",
+      unknownResult: "无法确认登记结果。请先刷新并核对版本，再决定是否重试。",
+    },
+  });
+
+  async function register() {
+    if (!changed || busy || failure?.file === file) return;
+    setBusy(true);
+    try {
+      const result = await api<{ ok: boolean; artifact: Artifact }>(
+        `/projects/${segment(projectId)}/artifacts`,
+        {
+          path: file.path,
+          role: file.role,
+          previous_main_id: file.id,
+          observed_sha256: observed,
+        },
+      );
+      if (
+        !result.ok ||
+        result.artifact?.sha256 !== observed ||
+        result.artifact.role !== file.role ||
+        result.artifact.path !== file.path
+      ) {
+        throw new Error("Unconfirmed registration");
+      }
+      if (active.current) await onSaved(copy.done);
+    } catch (error) {
+      setFailure({
+        file,
+        stale:
+          error instanceof ApiError &&
+          ["stale_input", "revision_conflict"].includes(error.code),
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <div>
+        <code>{file.path}</code>
+        {" · "}
+        <strong>
+          {file.current
+            ? copy.current
+            : changed
+              ? copy.changed
+              : missing
+                ? copy.missing
+                : copy.unknown}
+        </strong>
+      </div>
+      <div>
+        {copy.registered}{" "}
+        <code title={file.sha256}>{file.sha256.slice(0, 12)}</code>
+        {changed && (
+          <>
+            {" "}
+            → {copy.saved} <code title={observed}>{observed.slice(0, 12)}</code>
+          </>
+        )}
+      </div>
+      <p>{changed ? copy.review : missing ? copy.restore : copy.edit}</p>
+      {changed && (
+        <div className="button-row">
+          <button
+            type="button"
+            className="button secondary"
+            disabled={busy || failure?.file === file}
+            onClick={() => void register()}
+          >
+            {busy ? t("saving") : copy.register}
+          </button>
+        </div>
+      )}
+      {failure?.file === file && (
+        <p role="alert" className="notice notice-error">
+          {failure.stale ? copy.stale : copy.unknownResult}
+        </p>
+      )}
+    </>
+  );
+}
+
 /** Uses the writing adapter's current state and reports; scientific rules stay there. */
 export function ManuscriptTools({
   detail,
@@ -444,37 +610,21 @@ export function ManuscriptTools({
           <section className="authority-reference" aria-label={t("main_manuscript")}>
             <SmallLabel>{t("main_manuscript")}</SmallLabel>
             {mainFiles.map((file) => (
-              <div key={file.id}>
-                <code>{file.path}</code>{" · "}
-                <strong>
-                  {file.current
-                    ? pickLocale(locale, {
-                        en: "Matched registered version at last check",
-                        "zh-TW": "上次核對時與登錄版本相符",
-                        "zh-CN": "上次核对时与登记版本相符",
-                      })
-                    : pickLocale(locale, {
-                        en: "Changed or unavailable",
-                        "zh-TW": "已變更或無法讀取",
-                        "zh-CN": "已更改或无法读取",
-                      })}
-                </strong>
-              </div>
+              <ManuscriptVersion
+                key={`${detail.project.id}:${file.id}:${file.observed_sha256}`}
+                file={file}
+                projectId={detail.project.id}
+                locale={locale}
+                t={t}
+                onSaved={onSaved}
+              />
             ))}
-            <p>
-              {pickLocale(locale, {
-                en: `Open the workspace file in your editor. After saving and reviewing your changes, use “${t("registerArtifact")}” below with the same path.`,
-                "zh-TW": `請用自己的編輯器開啟工作空間內的檔案。儲存並確認修改後，在下方「${t("registerArtifact")}」填入同一路徑。`,
-                "zh-CN": `请用自己的编辑器打开工作空间内的文件。保存并确认修改后，在下方“${t("registerArtifact")}”填入同一路径。`,
-              })}
-            </p>
           </section>
         )}
         <p>{t("writingAuthorityNote")}</p>
         {writingUnavailable && (
           <p className="notice" role="status">
             {t("writingAdapterUnavailable")}
-            {writingCapability?.message ? ` (${writingCapability.message})` : ""}
           </p>
         )}
         {detail.paper_authority && (

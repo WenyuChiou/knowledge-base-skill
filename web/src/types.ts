@@ -140,6 +140,7 @@ export interface ResearchRecord {
   data: Record<string, unknown>;
 }
 export interface Artifact {
+  observed_sha256?: string | null;
   registered_at?: string;
   project_id?: string;
   source_record_id?: string;
