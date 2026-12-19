@@ -1,3 +1,4 @@
+import { WorkspaceIcon } from "./WorkspaceIcon";
 import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, safeSourceUrl } from "./api";
 import { statusLabel, statusTone, type Translate } from "./i18n";
@@ -260,7 +261,7 @@ export function SourceLink({
       target="_blank"
       rel="noopener noreferrer"
     >
-      {title || String(locator)} <span aria-hidden="true">↗</span>
+      {title || String(locator)} <WorkspaceIcon name="external" size={15} />
     </a>
   ) : (
     <span className="muted break-word">{String(locator ?? "")}</span>

@@ -1,3 +1,4 @@
+import { searchModifier } from "./WorkspaceIcon";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { buildBibtexExport } from "./AgentHandoffModal";
@@ -964,7 +965,7 @@ export function KeyboardShortcutsModal({ open, onClose, t }: KeyboardShortcutsMo
                 <dd>{t("shortcutsInspectorDesc")}</dd>
               </div>
               <div>
-                <dt><kbd>Ctrl</kbd>+<kbd>K</kbd></dt>
+                <dt><kbd>{searchModifier()}</kbd>+<kbd>K</kbd></dt>
                 <dd>{t("shortcutsPaletteDesc")}</dd>
               </div>
               <div>

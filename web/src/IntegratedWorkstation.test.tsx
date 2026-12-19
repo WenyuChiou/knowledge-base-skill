@@ -156,6 +156,16 @@ describe("Integrated Workstation: Theme, Settings SyncSlot, Visual Overview, Mat
     // Wait for project detail to load on Overview
     expect(await screen.findByText(projectOne.goal)).toBeVisible();
 
+    const search = screen.getByRole("button", { name: "Search workspace" });
+    expect(search).toHaveAttribute("aria-keyshortcuts", "Control+k Meta+k");
+    expect(search).toHaveTextContent("Search workspace");
+    expect(search).toHaveTextContent("Ctrl+K");
+    expect(search.closest(".sidebar-footer")).toBeNull();
+    await user.click(search);
+    expect(screen.getByRole("dialog", { name: "Command Palette" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(search).toHaveFocus());
+
     // 1. Zero initial localStorage writes; deterministic light default
     expect(window.localStorage.length).toBe(0);
     expect(document.documentElement.dataset.theme).toBe("light");

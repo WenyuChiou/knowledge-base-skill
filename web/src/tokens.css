@@ -1,16 +1,16 @@
 :root {
   /* Calibrated Undermind 3-surface cool slate & iris/cobalt workstation palette (WCAG AA >= 4.5:1). */
   --navy: #121826;
-  --paper: #fcfdfe;
+  --paper: #f9fbfd;
   --surface-tint: #f9f9fb;
   --white: #ffffff;
   --sidebar-bg: #f0f0f3;
-  --sidebar-surface: #f0f0f3;
+  --sidebar-surface: #f4f7fb;
   --sidebar-ink: #1c2024;
   --sidebar-muted: #575c66;
-  --sidebar-hover: #e8e8ec;
-  --sidebar-selected: #e1e1e6;
-  --sidebar-border: #d9d9e0;
+  --sidebar-hover: #e8eef7;
+  --sidebar-selected: #e4ecf9;
+  --sidebar-border: #d7e0ec;
   --brand-primary: #004579;
   --brand-secondary: #5b5bd6;
   --cite-key-border: #5b5bd6;
