@@ -328,6 +328,11 @@ class WorkspaceService:
                 if operation == "discovery-view":
                     return view_profile(self.workspace, project_id, **values)
                 return replay_profile(self.workspace, project_id, **values)
+            if operation == "web-show":
+                return self.workspace.snapshot(project_id, include_claim_reviews=True)
+            if operation == "claim-review":
+                from .claim_reviews import save_review
+                return save_review(self.workspace, project_id, values, proof=proof)
             if operation == "show":
                 return self.workspace.snapshot(project_id)
             if operation == "blind-spots":

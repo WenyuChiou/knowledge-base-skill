@@ -216,7 +216,8 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
             if len(segments) == 4 and segments[:2] == ["api", "v1"]:
                 resource = {"projects": "project", "tasks": "task", "actions": "action"}.get(segments[2])
                 if resource:
-                    return self._result(self.server._call(resource, "show", {f"{resource}_id": segments[3]}))
+                    operation = "web-show" if resource == "project" else "show"
+                    return self._result(self.server._call(resource, operation, {f"{resource}_id": segments[3]}))
             if path in {"/", "/app", "/app/"}:
                 target = safe_path(self.server.static, "index.html", exists=True)
                 html = target.read_text(encoding="utf-8")
@@ -427,6 +428,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                         "ledger": "ledger", "triad": "triad", "scoped-pass": "scoped-pass",
                         "check": "check", "apply-pass": "apply-pass", "figure-style": "figure-style",
                         "paper-authority": "paper-authority", "delivery": "prepare",
+                        "claim-review": "claim-review",
                         "curate-batch": "curate-batch", "screen-batch": "screen-batch",
                         "submission-readiness": "submission-readiness", "submission-waiver": "submission-waiver",
                         "dependencies": "dependencies-add", "direction-review": "direction-review-check",
@@ -448,7 +450,7 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                         }
                         else "project"
                     )
-                    if operation == "submission-waiver":
+                    if operation in {"submission-waiver", "claim-review"}:
                         proof = self._require_human()
                 elif parts[2] == "tasks":
                     resource = "task"

@@ -1937,7 +1937,7 @@ class Workspace:
             "dependencies_digest": digest(deps),
         }
 
-    def snapshot(self, project_id: str) -> dict:
+    def snapshot(self, project_id: str, *, include_claim_reviews: bool = False) -> dict:
         from .tasks import TaskService
         from ._source_storage import reference as storage_reference
         from .actions import ActionService
@@ -1957,6 +1957,9 @@ class Workspace:
                 artifacts = self.artifacts(project_id, _db=db, _file_hashes=file_hashes)
                 records = self._records_from_db(db, project_id)
                 revision = self._project_revision_from_db(db, project_id)
+                if include_claim_reviews:
+                    from .claim_reviews import latest_reviews, public_reviews
+                    reviews = latest_reviews(db, project_id)
                 actions = [
                     ActionService.redact_action_for_read(json.loads(r[0]))
                     for r in db.execute("SELECT body FROM actions WHERE project=? ORDER BY rowid DESC", (project_id,))
@@ -2074,7 +2077,12 @@ class Workspace:
                 for raw_task in raw_tasks
             )
         ]
+        review_fields = {}
+        if include_claim_reviews:
+            review_fields["claim_reviews"] = public_reviews(
+                project_id, reviews, records, curated_sources, artifacts, stale_impact, stage_gates)
         return {"ok": True, "project": project, "revision": revision, "artifacts": artifacts, "records": snapshot_records(records), "actions": actions,
+                **review_fields,
                 "tasks": tasks_out, "manuscript": state, "workflow": workflow,
                 "paper_authority": paper_authority,
                 "stale_impact": stale_impact,
