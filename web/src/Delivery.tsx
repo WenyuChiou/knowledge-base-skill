@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { HumanApproveNotice } from "./HumanApproveNotice";
+import { decisionHelp, HumanApproveNotice } from "./HumanApproveNotice";
 import {
   ApiError,
   api,
@@ -360,7 +360,7 @@ export function DeliveryCard({
           ) : (
             <>
               <HumanApproveNotice workspaceRoot={workspaceRoot} className="" t={t} />
-              <pre className="cli-instruction">{`research-hub action decide ${action.id} --root <workspace> --outcome accept --actor <name> --rationale <reason>`}</pre>
+              <pre className="cli-instruction">{decisionHelp("action", action.id)}</pre>
               <button className="button secondary" disabled>
                 {t("recordDecision")}
               </button>

@@ -624,7 +624,7 @@ export function ManuscriptTools({
         <p>{t("writingAuthorityNote")}</p>
         {writingUnavailable && (
           <p className="notice" role="status">
-            {t("writingAdapterUnavailable")}
+            {t("writingAdapterUnavailable")} {t("errorCodeAdapterUnavailable")}
           </p>
         )}
         {detail.paper_authority && (

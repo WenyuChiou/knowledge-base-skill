@@ -693,7 +693,7 @@ export const en = {
     "Refresh failed. Showing the last known state of this project; it may be out of date. Pending inputs and uncertain actions are retained, not retried.",
   refreshError:
     "Your action was saved, but the view could not refresh. Refresh to see the latest state.",
-  errorMissingFile: "File not found. Check the name and path in this workspace.",
+  errorMissingFile: "File not found. Check the name, workspace path and any required registration.",
   errorHelp: "Your entries are still here. Check the message and try again.",
   errorUncertainHelp: "The outcome is not confirmed. Use the status or recovery controls for this same operation; do not submit it again as a new request.",
   saved: "Saved to this project.",
@@ -894,7 +894,7 @@ export const en = {
   cancelTask: "Cancel task",
   recordDecision: "Record decision",
   approvalUnavailable:
-    "Enable local human approval to record a decision here, or use the interactive CLI command below.",
+    "Enable local approval to record a decision here. The terminal help command lists all decision options.",
   comments: "Review comments",
   addComment: "Record review comment",
   comment: "Comment",
@@ -2120,7 +2120,7 @@ export const zhTW: Record<MessageKey, string> = {
   refreshRetained:
     "重新整理失敗。保留此專案最後已知狀態，內容可能已過時；暫存輸入及結果不確定的操作仍保留，未自動重試。",
   refreshError: "操作已儲存，但畫面更新失敗。請重新整理以查看最新狀態。",
-  errorMissingFile: "找不到檔案。請核對檔名及工作區內的路徑。",
+  errorMissingFile: "找不到檔案。請核對檔名、工作區路徑，並確認是否需要先登錄。",
   errorHelp: "您輸入的內容仍保留。請檢查訊息後再試一次。",
   errorUncertainHelp: "結果尚未確認。請使用這次操作的狀態或復原控制項；不要把它當成新請求再次送出。",
   saved: "已儲存至此專案。",
@@ -2302,7 +2302,7 @@ export const zhTW: Record<MessageKey, string> = {
   cancelTask: "取消任務",
   recordDecision: "記錄決定",
   approvalUnavailable:
-    "請啟用本機人工核准，或使用下方互動式 CLI 指令記錄決定。",
+    "請啟用本機人工核准以記錄決定。也可在終端機用下方說明指令查看所有選項。",
   comments: "審閱意見",
   addComment: "記錄審閱意見",
   comment: "意見",

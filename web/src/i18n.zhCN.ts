@@ -693,7 +693,7 @@ export const zhCN: Record<MessageKey, string> = {
     "刷新失败。当前保留此项目的上次已知状态，数据可能已过期。待处理的输入与结果不确定的操作仍保留，未自动重试。",
   refreshError:
     "您的操作已保存，但视图刷新失败。请刷新页面以查看最新状态。",
-  errorMissingFile: "找不到文件。请核对文件名和工作区中的路径。",
+  errorMissingFile: "找不到文件。请核对文件名、工作区路径，并确认是否需要先登记。",
   errorHelp: "您的输入内容仍保留。请查看提示信息后重试。",
   errorUncertainHelp: "结果尚未确认。请使用同一操作的状态或恢复控件；切勿将其作为新请求再次提交。",
   saved: "已保存至此项目。",
@@ -894,7 +894,7 @@ export const zhCN: Record<MessageKey, string> = {
   cancelTask: "取消任务",
   recordDecision: "记录决定",
   approvalUnavailable:
-    "请启用本地人工批准以在此记录决定，或使用下方交互式 CLI 命令。",
+    "请启用本地人工批准以记录决定。也可在终端中用下方帮助命令查看所有选项。",
   comments: "审阅批注",
   addComment: "记录审阅批注",
   comment: "批注",

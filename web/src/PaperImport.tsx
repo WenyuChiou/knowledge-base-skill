@@ -259,10 +259,17 @@ export function PaperImport({
             <strong>
               {title} · {project}
             </strong>
-            <p role="status">
-              {c.claims} {selection.view.total}　{c.gaps} {selection.view.gaps}
-              　{c.drafts} {selection.view.drafts}
-            </p>
+            <div role="status" className="paper-memory-title">
+              <span>
+                {c.claims} {selection.view.total}
+              </span>
+              <strong className={selection.view.gaps ? "has-gaps" : undefined}>
+                {c.gaps} {selection.view.gaps}
+              </strong>
+              <span>
+                {c.drafts} {selection.view.drafts}
+              </span>
+            </div>
             {selection.view.first_gap && <p>{selection.view.first_gap}</p>}
             <details>
               <summary>
@@ -278,7 +285,7 @@ export function PaperImport({
             <p>{c.note}</p>
             <div className="paper-import-actions">
               <button
-                className="button"
+                className="button primary"
                 type="button"
                 disabled={!!busy}
                 onClick={apply}

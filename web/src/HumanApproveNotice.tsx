@@ -7,6 +7,12 @@ export function buildHumanApproveCommand(workspaceRoot?: string): string {
   return `research-hub open --root "${escaped}" --human-approve`;
 }
 
+/** Show the CLI's own choices without proposing a human decision. */
+export function decisionHelp(kind: "task" | "action", id: string) {
+  const selected = /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id) ? " " + id : "";
+  return `research-hub ${kind} decide${selected} --help`;
+}
+
 export function HumanApproveNotice({
   workspaceRoot,
   messageKey = "approvalUnavailable",

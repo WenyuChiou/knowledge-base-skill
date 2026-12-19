@@ -264,8 +264,9 @@ describe("researcher interactions", () => {
       screen.getByRole("button", { name: "Record decision" }),
     ).toBeDisabled();
     expect(
-      screen.getByText(workspace.capabilities.approval.message),
+      screen.getByText(`research-hub task decide ${task.id} --help`),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/--outcome accept/)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("option", { name: "Accept" }),
     ).not.toBeInTheDocument();

@@ -14,7 +14,7 @@ import { AbstractDraftReview, uncertainMutation } from "./AbstractDraft";
 import type { Operation, Task, TaskPreviewResponse } from "./types";
 import { TaskWorkingSummaryEditor } from "./WorkingSummaryEditor";
 import { taskFreshnessStatus } from "./taskFreshness";
-import { HumanApproveNotice } from "./HumanApproveNotice";
+import { decisionHelp, HumanApproveNotice } from "./HumanApproveNotice";
 
 export interface TaskComposerProps {
   projectId: string;
@@ -886,7 +886,11 @@ export function TaskCard({
           ) : (
             <>
               <HumanApproveNotice workspaceRoot={workspaceRoot} className="" t={t} />
-              <pre className="cli-instruction">{approvalMessage}</pre>
+              <pre className="cli-instruction">
+                {approvalMessage.includes("research-hub task decide")
+                  ? decisionHelp("task", task.id)
+                  : approvalMessage}
+              </pre>
               <button className="button secondary" disabled>
                 {t("recordDecision")}
               </button>

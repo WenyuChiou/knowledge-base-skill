@@ -291,6 +291,7 @@ describe("local proposal delivery", () => {
     expect(
       screen.getByText(/research-hub action decide bundle-1/),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/--outcome accept/)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Create approved local ZIP" }),
     ).not.toBeInTheDocument();

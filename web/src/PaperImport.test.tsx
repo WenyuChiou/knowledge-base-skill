@@ -37,7 +37,8 @@ it("previews locally before writing once with the same selection, project and co
   const button = await screen.findByRole("button", { name: "確認匯入" });
   expect(screen.getByText(/Find primary source/)).toBeVisible();
   expect(screen.getByText(/My study/)).toBeVisible();
-  expect(screen.getByText(/證據缺口 4/)).toBeVisible();
+  expect(screen.getByText("證據缺口 4")).toBeVisible();
+  expect(screen.getByText("草稿 1")).toBeVisible();
   expect(call).toHaveBeenCalledTimes(1);
   const body = {
     workspace_instance_id: "ws",
