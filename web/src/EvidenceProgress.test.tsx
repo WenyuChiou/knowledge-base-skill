@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import * as client from "./api";
+import * as identity from "./libraryIdentity";
 import { translator } from "./i18n";
 import { LiteratureLibrary } from "./LiteratureLibrary";
 import { ProjectPages } from "./Pages";
@@ -271,6 +272,20 @@ describe("local human assessment and large projects", () => {
     expect(card).not.toHaveTextContent("hub-source:");
     expect(card.querySelector(".cite-key-chip")).toBeNull();
     expect(container.querySelector(".evidence-links")).toHaveTextContent("Linked sources");
+  });
+  it("reuses the library index for UI updates and refreshes it for new source data", () => {
+    const matches = vi.spyOn(identity, "identityMatches");
+    const {rerender} = render(<ProjectPages {...props} detail={demo} page="literature" />);
+    const calls = matches.mock.calls.length;
+    expect(calls).toBeGreaterThan(0);
+    rerender(<ProjectPages {...props} detail={{...demo}} page="literature" inspectorDockedOpen />);
+    expect(matches).toHaveBeenCalledTimes(calls);
+    const updated = {...demo, records: [...demo.records, {
+      id: "edit", kind: "source_curation", data: {source_id: "Goldberg", doi: "10.1234/updated"},
+    }]};
+    rerender(<ProjectPages {...props} detail={updated} page="literature" inspectorDockedOpen />);
+    expect(matches.mock.calls.length).toBeGreaterThan(calls);
+    expect(matches.mock.calls.at(-1)?.[0][0].data.doi).toBe("10.1234/updated");
   });
   it("shows a newly recorded claim immediately even after the first batch", async () => {
     const many = Array.from({length: 50}, (_, i) => ({...claim, id: "c"+i}));

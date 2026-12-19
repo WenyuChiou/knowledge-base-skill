@@ -434,23 +434,26 @@ export function ProjectPages({
   const [abstractSourceId, setAbstractSourceId] = useState<string | null>(null);
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [searchWarnings, setSearchWarnings] = useState<string[]>([]);
-  const records = (kind: string) =>
-    detail.records.filter((record) => record.kind === kind);
-  const sources = useMemo(
-    () => detail.records.filter((record) => record.kind === "source"),
-    [detail.records],
-  );
+  // Keep inputs to the library's selection, citation and search indexes
+  // stable across UI-only renders, including projects with no curations.
+  const records = useMemo(() => {
+    const groups = new Map<string, ResearchRecord[]>();
+    for (const record of detail.records) {
+      const group = groups.get(record.kind);
+      if (group) group.push(record);
+      else groups.set(record.kind, [record]);
+    }
+    const empty: ResearchRecord[] = [];
+    return (kind: string) => groups.get(kind) ?? empty;
+  }, [detail.records]);
+  const sources = records("source");
   const sourceById = useMemo(
     () => new Map(sources.map((item) => [item.id, item])),
     [sources],
   );
   const allCuratedSources = useMemo(
-    () =>
-      applySourceCurations(
-        sources,
-        detail.records.filter((record) => record.kind === "source_curation"),
-      ),
-    [sources, detail.records],
+    () => applySourceCurations(sources, records("source_curation")),
+    [sources, records],
   );
   const shortCiteKeyMap = useMemo(
     () => buildShortCiteKeyMap(allCuratedSources),
@@ -515,10 +518,10 @@ export function ProjectPages({
   }, [detail.claim_reviews]);
   const claimProgress = useMemo(
     () => claimEvidenceProgress(
-      detail.records.filter((r) => r.kind === "claim"), allCuratedSources,
+      records("claim"), allCuratedSources,
       detail.stale_impact, detail.stage_gates, reviewByLink,
     ),
-    [detail.records, allCuratedSources, detail.stale_impact, detail.stage_gates, reviewByLink],
+    [records, allCuratedSources, detail.stale_impact, detail.stage_gates, reviewByLink],
   );
   const inspectClaim = next.operation !== "frame" && claimProgress.firstReviewId;
   const pending =
