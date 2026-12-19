@@ -18,6 +18,7 @@ import { ObsidianValidationForm } from "./ObsidianValidationForm";
 import { ZoteroLibraryForm } from "./ZoteroLibraryForm";
 import { AgentConnectCard } from "./AgentConnectCard";
 import { WorkspaceHygieneCard } from "./WorkspaceHygieneCard";
+import { WorkspaceIcon } from "./WorkspaceIcon";
 import "./settings.css";
 
 export type SettingsCategory =
@@ -228,7 +229,7 @@ export function IntegrationsSetup({
       aiRuntime: "AI & Review Gate",
       privacy: "Diagnostics & Privacy",
       settingsCategories: "Settings categories",
-      railFooter: "Local-first · Zero cloud",
+      railFooter: "Local workspace · Optional sync",
       scopedReadOnly: "Scoped read-only",
       localStandby: "Local standby",
       keySaved: "Key saved",
@@ -280,7 +281,7 @@ export function IntegrationsSetup({
       aiRuntime: "AI 執行與審核",
       privacy: "安全與系統診斷",
       settingsCategories: "設定分類",
-      railFooter: "本機加密 · 零雲端追蹤",
+      railFooter: "本機工作區 · 可選擇同步",
       scopedReadOnly: "已授權唯讀",
       localStandby: "本機待命",
       keySaved: "金鑰已加密",
@@ -325,7 +326,7 @@ export function IntegrationsSetup({
       aiRuntime: "AI 运行与审阅",
       privacy: "安全与系统诊断",
       settingsCategories: "设置分类",
-      railFooter: "本地加密 · 零云端追踪",
+      railFooter: "本地工作区 · 可选择同步",
       scopedReadOnly: "已授权只读",
       localStandby: "本地待命",
       keySaved: "密钥已加密",
@@ -1034,7 +1035,7 @@ export function IntegrationsSetup({
                                 rel="noopener noreferrer"
                               >
                                 <span>{t("integrationOfficial")}</span>
-                                <span aria-hidden="true">↗</span>
+                                <WorkspaceIcon name="external" size={14} />
                               </a>
                             </p>
                             {key === "vault" && (
@@ -1076,7 +1077,7 @@ export function IntegrationsSetup({
                                         rel="noopener noreferrer"
                                       >
                                         {t("obsidianOpenApp")}{" "}
-                                        <span aria-hidden="true">↗</span>
+                                        <WorkspaceIcon name="external" size={14} />
                                       </a>
                                     ) : null;
                                   })()}
@@ -1221,7 +1222,7 @@ export function IntegrationsSetup({
                       rel="noopener noreferrer"
                     >
                       <span>{t("integrationGuide")}</span>
-                      <span aria-hidden="true">↗</span>
+                      <WorkspaceIcon name="external" size={14} />
                     </a>
                   </>
                 )}
@@ -1528,7 +1529,7 @@ export function IntegrationsSetup({
                         rel="noopener noreferrer"
                       >
                         <span>{t("integrationGuide")}</span>
-                        <span aria-hidden="true">↗</span>
+                        <WorkspaceIcon name="external" size={14} />
                       </a>
                     </div>
 

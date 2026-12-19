@@ -12,6 +12,7 @@ import {
   resolveReadingScope,
 } from "./citations";
 import { pickLocale } from "./i18n";
+import { WorkspaceIcon } from "./WorkspaceIcon";
 import { latestScreeningMap } from "./LiteratureLibrary";
 import type { IntegrationLiveState, Locale, ResearchRecord, Workspace } from "./types";
 
@@ -216,8 +217,8 @@ const LABELS: Record<Locale, SyncLabels> = {
       `✓ 已保留既有編輯檔案 ${count} 份（未覆寫）：`,
     nlmReceipt: (total: number, full: number, rest: number) =>
       `✓ ${total} 篇已封裝 · 全文 ${full} / 摘要 ${rest}`,
-    nlmOpenBtn: "開啟 NotebookLM ↗",
-    nlmOpenNotebookBtn: "開啟此筆記本 ↗",
+    nlmOpenBtn: "開啟 NotebookLM",
+    nlmOpenNotebookBtn: "開啟此筆記本",
     nlmOfflineMdBtn: "下載 .md 來源包",
     zotConnected: "已連線",
     zotConfigured: "金鑰就緒",
@@ -251,7 +252,7 @@ const LABELS: Record<Locale, SyncLabels> = {
     zotFailedReceipt: (failed: number) =>
       `✕ Zotero 同步失敗（${failed} 篇被拒絕，未寫入任何項目）`,
     zotAllDuplicates: "所選文獻皆已存在於 Zotero",
-    zotOpenCollectionBtn: "開啟 Collection ↗",
+    zotOpenCollectionBtn: "開啟 Collection",
     zotMissingCredsHint: "尚未設定 Zotero API 金鑰，可直接下載 .ris 匯入檔",
     zotRisFallbackBtn: "下載 .ris 匯入檔",
     obsVerified: "Vault 已驗證",
@@ -260,7 +261,7 @@ const LABELS: Record<Locale, SyncLabels> = {
     obsPackBtn: "產生筆記與 .base 資料庫",
     obsPacking: "產生中…",
     obsReceipt: (count: number) => `✓ 已產生 ${count} 篇筆記 + .base`,
-    obsOpenBtn: "在 Obsidian 開啟 ↗",
+    obsOpenBtn: "在 Obsidian 開啟",
     refCardTitle: "書目與寫作軟體",
     refReadyPill: "4 種格式即點即用",
     refBibBtn: "Overleaf .bib",
@@ -306,8 +307,8 @@ const LABELS: Record<Locale, SyncLabels> = {
       `✓ 已保留既有编辑文件 ${count} 份（未覆盖）：`,
     nlmReceipt: (total: number, full: number, rest: number) =>
       `✓ ${total} 篇已打包 · 全文 ${full} / 摘要 ${rest}`,
-    nlmOpenBtn: "打开 NotebookLM ↗",
-    nlmOpenNotebookBtn: "打开此笔记本 ↗",
+    nlmOpenBtn: "打开 NotebookLM",
+    nlmOpenNotebookBtn: "打开此笔记本",
     nlmOfflineMdBtn: "下载 .md 来源包",
     zotConnected: "已连接",
     zotConfigured: "密钥就绪",
@@ -341,7 +342,7 @@ const LABELS: Record<Locale, SyncLabels> = {
     zotFailedReceipt: (failed: number) =>
       `✕ Zotero 同步失败（${failed} 篇被拒绝，未写入任何条目）`,
     zotAllDuplicates: "所选文献均已存在于 Zotero",
-    zotOpenCollectionBtn: "打开 Collection ↗",
+    zotOpenCollectionBtn: "打开 Collection",
     zotMissingCredsHint: "尚未配置 Zotero API 密钥，可直接下载 .ris 导入文件",
     zotRisFallbackBtn: "下载 .ris 导入文件",
     obsVerified: "Vault 已验证",
@@ -350,7 +351,7 @@ const LABELS: Record<Locale, SyncLabels> = {
     obsPackBtn: "生成笔记与 .base 数据库",
     obsPacking: "生成中…",
     obsReceipt: (count: number) => `✓ 已生成 ${count} 篇笔记 + .base`,
-    obsOpenBtn: "在 Obsidian 打开 ↗",
+    obsOpenBtn: "在 Obsidian 打开",
     refCardTitle: "书目与写作软件",
     refReadyPill: "4 种格式即点即用",
     refBibBtn: "Overleaf .bib",
@@ -396,8 +397,8 @@ const LABELS: Record<Locale, SyncLabels> = {
       `✓ Preserved ${count} existing edited export file(s):`,
     nlmReceipt: (total: number, full: number, rest: number) =>
       `✓ ${total} packed · Full-text ${full} / Abstract ${rest}`,
-    nlmOpenBtn: "Open NotebookLM ↗",
-    nlmOpenNotebookBtn: "Open Notebook ↗",
+    nlmOpenBtn: "Open NotebookLM",
+    nlmOpenNotebookBtn: "Open Notebook",
     nlmOfflineMdBtn: "Download .md Pack",
     zotConnected: "Ready",
     zotConfigured: "API configured",
@@ -431,7 +432,7 @@ const LABELS: Record<Locale, SyncLabels> = {
     zotFailedReceipt: (failed: number) =>
       `✕ Zotero write failed (${failed} item(s) rejected; 0 created)`,
     zotAllDuplicates: "All selected items already exist in Zotero",
-    zotOpenCollectionBtn: "Open Collection ↗",
+    zotOpenCollectionBtn: "Open Collection",
     zotMissingCredsHint: "Zotero API key not configured — use 1-click .ris export",
     zotRisFallbackBtn: "Download .ris",
     obsVerified: "Vault verified",
@@ -440,7 +441,7 @@ const LABELS: Record<Locale, SyncLabels> = {
     obsPackBtn: "Generate Notes & .base",
     obsPacking: "Generating…",
     obsReceipt: (count: number) => `✓ ${count} note(s) + .base ready`,
-    obsOpenBtn: "Open in Obsidian ↗",
+    obsOpenBtn: "Open in Obsidian",
     refCardTitle: "Reference & Writing Apps",
     refReadyPill: "4 instant formats",
     refBibBtn: "Overleaf .bib",
@@ -1060,6 +1061,7 @@ export function SyncHooksPanel({
               rel="noopener noreferrer"
             >
               {nlmUploadResult?.notebook_url ? copy.nlmOpenNotebookBtn : copy.nlmOpenBtn}
+              <WorkspaceIcon name="external" size={14} />
             </a>
           </div>
 
@@ -1270,6 +1272,7 @@ export function SyncHooksPanel({
                   rel="noopener noreferrer"
                 >
                   {copy.zotOpenCollectionBtn}
+                  <WorkspaceIcon name="external" size={14} />
                 </a>
               )}
               {zotSynced.failed_items && zotSynced.failed_items.length > 0 && (
@@ -1330,6 +1333,7 @@ export function SyncHooksPanel({
               rel="noopener noreferrer"
             >
               {copy.obsOpenBtn}
+              <WorkspaceIcon name="external" size={14} />
             </a>
           </div>
 

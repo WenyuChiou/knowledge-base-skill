@@ -7,6 +7,7 @@ import {
   type SettingsThemeMode,
 } from "./IntegrationsSetup";
 import { translator } from "./i18n";
+import { SyncHooksPanel } from "./SyncHooksBar";
 import type { Locale, Workspace } from "./types";
 
 vi.mock("./api", () => ({
@@ -78,6 +79,37 @@ function assertAllLinksSafe(container: HTMLElement) {
 }
 
 describe("Categorized Modern Settings Center", () => {
+  it.each([
+    ["en", "Local workspace · Optional sync"],
+    ["zh-TW", "本機工作區 · 可選擇同步"],
+    ["zh-CN", "本地工作区 · 可选择同步"],
+  ] as const)("describes local scope and optional sync in %s", async (locale, footer) => {
+    const t = translator(locale);
+    render(<IntegrationsSetup workspace={sampleWorkspace} t={t} locale={locale} />);
+    await userEvent.click(screen.getByRole("button", { name: t("integrationsSetup") }));
+    expect(screen.getByRole("dialog").querySelector(".settings-rail-footer")).toHaveTextContent(footer);
+  });
+
+  it("uses decorative SVG arrows without changing Settings link names or destinations", async () => {
+    const t = translator("en");
+    render(
+      <IntegrationsSetup workspace={sampleWorkspace} t={t} syncSlot={
+        <SyncHooksPanel workspace={sampleWorkspace} projectId="demo" projectTitle="Demo" sources={[]} locale="en" />
+      } />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: t("integrationsSetup") }));
+    const dialog = screen.getByRole("dialog");
+    const sync = within(dialog.querySelector<HTMLElement>(".settings-sync-body")!);
+    const notebook = sync.getByRole("link", { name: "Open NotebookLM" });
+    const obsidian = sync.getByRole("link", { name: "Open in Obsidian" });
+    expect(notebook.getAttribute("href")).toMatch(/^https:\/\/notebooklm\.google\.com/);
+    expect(obsidian.getAttribute("href")).toMatch(/^obsidian:\/\//);
+    for (const link of [notebook, obsidian, dialog.querySelector(".setup-guide-link")!]) {
+      expect(link.querySelector('svg[aria-hidden="true"][focusable="false"]')).toBeInTheDocument();
+    }
+    assertAllLinksSafe(dialog);
+  });
+
   it("switches cleanly across Connections, Appearance, AI & Review, and Diagnostics while keeping all links safe", async () => {
     const user = userEvent.setup();
     const t = translator("en");
