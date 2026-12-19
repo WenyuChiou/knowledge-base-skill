@@ -25,6 +25,7 @@ import {
   impactReasonLabel,
   impactSectionLabel,
   paperAuthorityLabel,
+  pickLocale,
   projectWarningLabel,
   type Translate,
 } from "./i18n";
@@ -36,6 +37,7 @@ import type {
   FigureStyleResponse,
   LedgerAction,
   LedgerResponse,
+  Locale,
   ManuscriptCheckResponse,
   ManuscriptCheckStage,
   ProjectDetail,
@@ -285,6 +287,7 @@ function WritingToolReportView({
 
 export interface ManuscriptToolsProps {
   detail: ProjectDetail;
+  locale?: Locale;
   writingCapability?: Capability;
   t: Translate;
   onSaved: (message: string) => Promise<void>;
@@ -293,10 +296,14 @@ export interface ManuscriptToolsProps {
 /** Uses the writing adapter's current state and reports; scientific rules stay there. */
 export function ManuscriptTools({
   detail,
+  locale = "en",
   writingCapability,
   t,
   onSaved,
 }: ManuscriptToolsProps) {
+  const mainFiles = detail.artifacts.filter(
+    (file) => file.role === "main_manuscript" && file.path,
+  );
   const writingUnavailable = writingCapability?.status === "unavailable";
   const authorityStale = detail.warnings.some((w) =>
     w.startsWith("Manuscript authority needs review:"),
@@ -433,6 +440,36 @@ export function ManuscriptTools({
   return (
     <Panel title={t("writingChecks")} className="writing-tools">
       <div className="tool-intro">
+        {mainFiles.length > 0 && (
+          <section className="authority-reference" aria-label={t("main_manuscript")}>
+            <SmallLabel>{t("main_manuscript")}</SmallLabel>
+            {mainFiles.map((file) => (
+              <div key={file.id}>
+                <code>{file.path}</code>{" · "}
+                <strong>
+                  {file.current
+                    ? pickLocale(locale, {
+                        en: "Matched registered version at last check",
+                        "zh-TW": "上次核對時與登錄版本相符",
+                        "zh-CN": "上次核对时与登记版本相符",
+                      })
+                    : pickLocale(locale, {
+                        en: "Changed or unavailable",
+                        "zh-TW": "已變更或無法讀取",
+                        "zh-CN": "已更改或无法读取",
+                      })}
+                </strong>
+              </div>
+            ))}
+            <p>
+              {pickLocale(locale, {
+                en: `Open the workspace file in your editor. After saving and reviewing your changes, use “${t("registerArtifact")}” below with the same path.`,
+                "zh-TW": `請用自己的編輯器開啟工作空間內的檔案。儲存並確認修改後，在下方「${t("registerArtifact")}」填入同一路徑。`,
+                "zh-CN": `请用自己的编辑器打开工作空间内的文件。保存并确认修改后，在下方“${t("registerArtifact")}”填入同一路径。`,
+              })}
+            </p>
+          </section>
+        )}
         <p>{t("writingAuthorityNote")}</p>
         {writingUnavailable && (
           <p className="notice" role="status">
