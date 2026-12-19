@@ -12,6 +12,10 @@
 
 ## [Unreleased]
 
+### Changed
+- The workstation separates included studies and linked references from confirmed evidence. The first review points to the unsupported claim.
+- The citation CLI surfaces one priority check first. Use MCP `view="summary"` for counts and an occurrence ID without returning manuscript excerpts. The existing full result remains available.
+
 ### Fixed
 - **BREAKING:** Citation sync requires explicit `apply=True` for writes. `dry_run=True` always previews. Migrate candidate approvals from enrichment flags to `--approve-candidates` or `approve_candidates` after reviewing the preview.
 - Citation checks preserve multilingual text, units and numeric results. They ignore generated usage blocks, flag ambiguous references and reject conflicting identifiers. A supplied quote without readable local text stays unverified. Use `has_local_text` for availability. `has_local_fulltext` can now be null for unknown coverage.

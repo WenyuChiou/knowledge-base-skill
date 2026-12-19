@@ -50,6 +50,8 @@
         "uncited_references": {"type": "integer", "minimum": 0},
         "candidate_additions": {"type": "integer", "minimum": 0},
         "quarantined_items": {"type": "integer", "minimum": 0},
+        "quote_matches": {"type": "integer", "minimum": 0},
+        "quote_warnings": {"type": "integer", "minimum": 0},
         "by_category": {
           "type": "object",
           "additionalProperties": {"type": "integer", "minimum": 0}

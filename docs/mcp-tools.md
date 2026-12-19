@@ -364,7 +364,9 @@ Return an inline citation string for a paper. Styles: `apa`, `mla`, `chicago`, `
 ### `export_citation(slug: str, style: str = "bibtex")`
 Export a paper's full citation entry in the requested format.
 
-### `verify_manuscript_citations(project_root: str, manuscript: str | None = None, ...)`
+### `verify_manuscript_citations(project_root: str, manuscript: str | None = None, ..., view="full")`
+For a first pass, use `view="summary"` for counts, the first priority occurrence ID and one next action. This omits passages and paths from the tool result. It leaves backend access and requested local writes unchanged. For a standalone check, set `zotero_mode="off"`, `obsidian_mode="off"` and leave `verify_online=False`. The default full result includes manuscript excerpts and paths.
+
 Extract citations from `.md`/`.txt`/`.tex`/`.docx` manuscripts, match against companion `.bib`, in-document `References`, local Zotero, active Obsidian `raw/` notes, and `.research/`/`sources/`, run deterministic quote verification, and optionally write `.paper/citation_audit.yml`, `.paper/citation_audit.md`, and `.paper/manuscript_citations.bib` (`research-hub context verify-citations`).
 
 ### `sync_manuscript_citations(project_root: str, manuscript: str | None = None, ..., apply: bool = False, clean: bool = False)`

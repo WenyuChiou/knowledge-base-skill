@@ -119,6 +119,8 @@ Do **not** touch `journal_format.md`, `reviewer_comments.md`, or `style_override
 
 Run the interactive citation audit via `research-hub context verify-citations` / `context sync-citations` (or MCP `verify_manuscript_citations` / `sync_manuscript_citations`). It operates cleanly across **4 environment modes**: **standalone `.paper/` only** (`--zotero off --obsidian off` or `RESEARCH_HUB_NO_ZOTERO=1`), **Obsidian-only** (`--obsidian-vault` or project `raw/`/`.obsidian/`, no global vault fallback), **Zotero-only** (`--zotero auto|require`), and **Zotero + Obsidian full stack**.
 
+For a first check, use MCP `verify_manuscript_citations(view="summary")` when supported or the local CLI without `--json`. Set both connector modes to `off` for manuscript-only work. Report the most consequential issue, its occurrence ID, coverage and one next action in the researcher's language. Keep the full audit available locally. Use `view="full"` only when manuscript passages and paths may be shared with this host. A summary limits returned data, not what the selected backends read.
+
 Every in-text citation is tagged with one of **6 categories** (`background_framing`, `theory_mechanism`, `methodology_model`, `data_benchmark`, `empirical_comparison`, `limitation_counterevidence`) and **`cited_aspect`** (*which specific part/claim of the cited paper is referenced here*):
 
 1. **Read-only scan (`context verify-citations`):** extracts `.md`/`.txt`/`.tex`/`.docx` citations + `.bib`/References, checks `cited_not_in_references` & `uncited_references`, and matches local Zotero/Obsidian/workspace sources.

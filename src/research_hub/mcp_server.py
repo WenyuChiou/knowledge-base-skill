@@ -4226,13 +4226,21 @@ def verify_manuscript_citations(
     verify_online: bool = False,
     enrichment: dict[str, Any] | str | None = None,
     write_local: bool = False,
+    view: Literal["full", "summary"] = "full",
 ) -> dict[str, Any]:
-    """Extract and verify manuscript citations against Zotero, Obsidian, local sources, and optional enrichment."""
+    """Check citations. Start with view="summary" for counts and one next check without manuscript text.
+
+    The default full report includes excerpts and paths. Select authorized backends only.
+    A local quote match alone cannot establish scientific support.
+    """
+    from research_hub.citation_verifier import citation_review_summary, verify_manuscript_citations as _verify_citations
+
+    if view not in ("full", "summary"):
+        return {"ok": False, "error": "Choose summary or full for view."}
     try:
         validated_ms = _validate_mcp_args(manuscript_slug=manuscript_slug or None)["manuscript_slug"]
-        from research_hub.citation_verifier import verify_manuscript_citations as _verify_citations
 
-        return _verify_citations(
+        report = _verify_citations(
             project_root=project_root,
             manuscript=manuscript,
             bib=bib,
@@ -4244,7 +4252,10 @@ def verify_manuscript_citations(
             enrichment=enrichment,
             write_local=write_local,
         )
+        return citation_review_summary(report) if view == "summary" else report
     except Exception as exc:  # pragma: no cover - defensive boundary
+        if view == "summary":
+            return citation_review_summary({"ok": False})
         return {"ok": False, "error": str(exc)}
 
 

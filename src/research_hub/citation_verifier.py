@@ -2192,14 +2192,19 @@ def _build_bibtex_entry(ref: dict[str, Any]) -> str:
 def _render_citation_audit_md(report: dict[str, Any]) -> str:
     slug = report["manuscript_slug"]
     summary = report["summary"]
+    review = citation_review_summary(report)
+    target = f" [{review['first_occurrence']}]" if review["first_occurrence"] else ""
     lines: list[str] = [
         f"# Citation Audit — {slug}",
+        "",
+        f"**Next check{target}** — {review['next_action']}",
         "",
         f"- **Manuscript:** `{report['manuscript_path']}`",
         f"- **Generated:** `{report['generated_at']}`",
         f"- **Occurrences:** {summary['total_occurrences']} | **References:** {summary['total_references']}",
         f"- **Cited not in references:** {summary['cited_not_in_references']} | **Uncited references:** {summary['uncited_references']}",
-        f"- **Quote warnings:** {summary['quote_warnings']}",
+        f"- **Local quote matches:** {summary['quote_matches']} | **Quote warnings:** {summary['quote_warnings']}",
+        "- A match may come from a note. Check the original passage before accepting a claim.",
         "",
     ]
     if report["cited_not_in_references"]:
@@ -2231,8 +2236,8 @@ def _render_citation_audit_md(report: dict[str, Any]) -> str:
             lines.append("_None_")
             lines.append("")
             continue
-        lines.append("| Ref / Key | Section | Cited Aspect | Verdict | Quote Verified | Locator |")
-        lines.append("| --- | --- | --- | --- | --- | --- |")
+        lines.append("| Occurrence | Ref / Key | Section | Cited Aspect | Verdict | Local quote match | Locator |")
+        lines.append("| --- | --- | --- | --- | --- | --- | --- |")
         for occ in items:
             ref_label = occ.get("ref_id") or occ.get("cite_key") or occ.get("raw_citation")
             sec = str(occ.get("manuscript_section") or "").replace("|", "\\|")
@@ -2241,7 +2246,7 @@ def _render_citation_audit_md(report: dict[str, Any]) -> str:
             qv = occ.get("quote_verified")
             qv_str = "true" if qv is True else ("false" if qv is False else "n/a")
             loc = str(occ.get("section_locator") or (f"p. {occ['pdf_page']}" if occ.get("pdf_page") else occ.get("locator") or ""))
-            lines.append(f"| {ref_label} | {sec} | {aspect} | {verdict} | {qv_str} | {loc} |")
+            lines.append(f"| {occ['occurrence_id']} | {ref_label} | {sec} | {aspect} | {verdict} | {qv_str} | {loc} |")
         lines.append("")
 
     if report["candidate_additions"]:
@@ -2605,6 +2610,7 @@ def verify_manuscript_citations(
             "zotero_matched": sum(1 for r in extracted["references"] if r.get("zotero_matched")),
             "obsidian_matched": sum(1 for r in extracted["references"] if r.get("obsidian_matched")),
             "quote_warnings": quote_warnings,
+            "quote_matches": sum(o["quote_verified"] is True for o in extracted["occurrences"]),
             "candidate_additions": len(candidate_additions),
             "quarantined_items": 0,
             "by_category": by_category_counts,
@@ -3551,24 +3557,70 @@ def _resolve_cli_project_root(args: argparse.Namespace, cfg: Any) -> Path:
     return Path.cwd()
 
 
+def citation_review_summary(report: dict[str, Any]) -> dict[str, Any]:
+    """Project an audit onto counts and one actionable issue, without private strings."""
+    if not report.get("ok"):
+        return {"ok": False, "error": "Citation audit failed. Check inputs and backend settings locally."}
+
+    occurrences = report["occurrences"]
+    summary = report["summary"]
+    first = None
+    # A late contradiction takes priority over repeated warnings in earlier sections.
+    priorities = [
+        ("Review the contradictory assessment against the original source.",
+         lambda o: o["verdict"] == "contradicted"),
+        ("Resolve the missing or ambiguous reference.",
+         lambda o: not o.get("ref_id")),
+        ("Compare the disputed quote with the cited version.",
+         lambda o: o["quote_verified"] is False),
+        ("Review whether the claim needs qualification.",
+         lambda o: o["verdict"] == "nuance_needed"),
+        ("Read the cited passage before relying on this claim.",
+         lambda o: o["verdict"] == "unverified_no_fulltext"),
+    ]
+    for action, matches in priorities:
+        first = next((o["occurrence_id"] for o in occurrences if matches(o)), None)
+        if first:
+            break
+    else:
+        if not occurrences:
+            action = "No citations detected. Check the document and citation format."
+        elif summary["uncited_references"]:
+            action = "Review the uncited bibliography entries."
+        elif report["warnings"]:
+            action = "Inspect the audit warnings before using the results."
+        else:
+            action = "Confirm that the original passages support the claims in context."
+
+    return {
+        "ok": True,
+        "summary": summary,
+        "next_action": action,
+        "first_occurrence": first,
+        "warning_count": len(report["warnings"]),
+        "backends": {k: report["backends"][k]["available"] for k in ("zotero", "obsidian")},
+        "written_file_count": len(report["written_files"]),
+    }
+
+
 def _format_verify_human(report: dict[str, Any]) -> str:
     if not report.get("ok"):
         return f"[verify-citations] ERROR: {report.get('error', 'unknown error')}"
+    review = citation_review_summary(report)
     s = report["summary"]
-    b = report["backends"]
+    first = review["first_occurrence"]
+    target = f" [{first}]" if first else ""
     lines = [
-        f"[verify-citations] slug={report['manuscript_slug']} format={report['format']}",
-        f"  Backends: zotero={b['zotero']['available']} ({b['zotero']['reason']}), "
-        f"obsidian={b['obsidian']['available']} ({b['obsidian']['reason']})",
-        f"  Occurrences: {s['total_occurrences']} | References: {s['total_references']} | "
-        f"Cited-not-in-refs: {s['cited_not_in_references']} | Uncited-refs: {s['uncited_references']}",
-        f"  Matched: zotero={s['zotero_matched']} | obsidian={s['obsidian_matched']} | "
-        f"Quote warnings: {s['quote_warnings']}",
+        f"[verify-citations]{target} {review['next_action']}",
+        f"  {s['total_occurrences']} citations | {s['contradicted']} contradicted | "
+        f"{s['nuance_needed']} need qualification | {s['unverified_no_fulltext']} unverified | "
+        f"{s['supported']} assessed as supported",
+        f"  {s['quote_matches']} local quote matches | {s['quote_warnings']} unchecked or differing quotes | "
+        f"{s['cited_not_in_references']} unresolved references | {s['uncited_references']} uncited",
+        f"  {review['warning_count']} warnings. Use --json for details.",
     ]
-    for w in report.get("warnings") or []:
-        lines.append(f"  [WARN] {w}")
-    for wf in report.get("written_files") or []:
-        lines.append(f"  Wrote: {wf}")
+    if report["written_files"]:
+        lines.append(f"  Audit: {report['written_files'][1]}")
     return "\n".join(lines)
 
 
