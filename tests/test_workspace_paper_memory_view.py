@@ -117,3 +117,23 @@ def test_changed_and_oversized_claim_files_are_not_exposed(project, monkeypatch)
     write(path, [gap(8)])
     monkeypatch.setattr(core, "file_hash", lambda _: "0" * 64)
     assert read(svc) == {"ok": True, "state": "changed"}
+
+
+@pytest.mark.parametrize("replacement", ["claims: []\n", "claims: ["])
+def test_change_during_readiness_never_clears_gaps(project, monkeypatch, replacement):
+    from research_hub import paper_memory
+
+    svc, path = project
+    write(path, [gap(2)])
+    original = paper_memory.validate_claims_file
+
+    def change_after_validation(*args, **kwargs):
+        result = original(*args, **kwargs)
+        path.write_text(replacement, encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(paper_memory, "validate_claims_file", change_after_validation)
+    report = svc.dispatch("project", "submission-readiness", {"project_id": "paper"})
+    checks = {c["id"]: c for c in report["checks"]}
+    assert checks["paper_memory.validation"]["status"] == "block"
+    assert checks["paper_memory.unresolved_gaps"]["status"] != "pass"
