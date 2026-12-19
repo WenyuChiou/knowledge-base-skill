@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { ApiError } from "./api";
 import { ErrorMessage } from "./components";
 import { translator } from "./i18n";
 
@@ -128,3 +129,22 @@ it("a parked old unknown does not reclassify a newer known rejection", () => {
   expect(screen.getByText(t("errorHelp"))).toBeVisible();
   expect(screen.getByText(t("errorUncertainHelp"))).toBeVisible();
 });
+
+it.each([
+  ["zh-TW", "找不到檔案"],
+  ["zh-CN", "找不到文件"],
+] as const)(
+  "explains a missing file in %s without repeating the path",
+  (lang, label) => {
+    render(
+      <ErrorMessage
+        error={
+          new ApiError("The selected file does not exist", "missing_file", 400)
+        }
+        t={translator(lang)}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(label);
+    expect(screen.getByRole("alert")).not.toHaveTextContent("does not exist");
+  },
+);

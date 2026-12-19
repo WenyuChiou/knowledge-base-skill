@@ -693,6 +693,7 @@ export const zhCN: Record<MessageKey, string> = {
     "刷新失败。当前保留此项目的上次已知状态，数据可能已过期。待处理的输入与结果不确定的操作仍保留，未自动重试。",
   refreshError:
     "您的操作已保存，但视图刷新失败。请刷新页面以查看最新状态。",
+  errorMissingFile: "找不到文件。请核对文件名和工作区中的路径。",
   errorHelp: "您的输入内容仍保留。请查看提示信息后重试。",
   errorUncertainHelp: "结果尚未确认。请使用同一操作的状态或恢复控件；切勿将其作为新请求再次提交。",
   saved: "已保存至此项目。",

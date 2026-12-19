@@ -92,7 +92,11 @@ export function ErrorMessage({
 }) {
   return (
     <div role="alert" className="notice notice-error">
-      <strong>{error instanceof Error ? error.message : String(error)}</strong>
+      <strong>
+        {error instanceof ApiError && error.code === "missing_file"
+          ? t("errorMissingFile")
+          : error instanceof Error ? error.message : String(error)}
+      </strong>
       {error instanceof ApiError && <code>{error.code}</code>}
       <span>
         {t(guidance === "uncertain" ? "errorUncertainHelp" : "errorHelp")}
