@@ -147,6 +147,7 @@ interface SyncLabels {
   nlmOfflineMdBtn: string;
   zotConnected: string;
   zotConfigured: string;
+  zotUnknown: string;
   zotAuthFailed: string;
   zotUnconfigured: string;
   zotDryRunBtn: string;
@@ -220,6 +221,7 @@ const LABELS: Record<Locale, SyncLabels> = {
     nlmOfflineMdBtn: "下載 .md 來源包",
     zotConnected: "已連線",
     zotConfigured: "金鑰就緒",
+    zotUnknown: "API 狀態未知",
     zotAuthFailed: "驗證失敗",
     zotUnconfigured: "未設定 API",
     zotDryRunBtn: "預覽同步 (Dry-run)",
@@ -309,6 +311,7 @@ const LABELS: Record<Locale, SyncLabels> = {
     nlmOfflineMdBtn: "下载 .md 来源包",
     zotConnected: "已连接",
     zotConfigured: "密钥就绪",
+    zotUnknown: "API 状态未知",
     zotAuthFailed: "验证失败",
     zotUnconfigured: "未配置 API",
     zotDryRunBtn: "预览同步 (Dry-run)",
@@ -398,6 +401,7 @@ const LABELS: Record<Locale, SyncLabels> = {
     nlmOfflineMdBtn: "Download .md Pack",
     zotConnected: "Ready",
     zotConfigured: "API configured",
+    zotUnknown: "API status unknown",
     zotAuthFailed: "Auth error",
     zotUnconfigured: "API not set",
     zotDryRunBtn: "Preview Sync (Dry-run)",
@@ -731,7 +735,9 @@ export function SyncHooksPanel({
         ? { tone: "ok", label: copy.zotConnected }
         : zoteroExplicitlyMissing
           ? { tone: "idle", label: copy.zotUnconfigured }
-          : { tone: "configured", label: copy.zotConfigured };
+          : localCap?.zotero_configured === true
+            ? { tone: "configured", label: copy.zotConfigured }
+            : { tone: "idle", label: copy.zotUnknown };
 
   // 3. Obsidian status & URI
   const resolvedVaultName =

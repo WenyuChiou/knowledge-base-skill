@@ -70,6 +70,40 @@ describe("SyncHooksPanel", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    ["en", "API status unknown", "API configured", "API not set", "Download .ris"],
+    ["zh-TW", "API 狀態未知", "金鑰就緒", "未設定 API", "下載 .ris 匯入檔"],
+    ["zh-CN", "API 状态未知", "密钥就绪", "未配置 API", "下载 .ris 导入文件"],
+  ] as const)("requires explicit Zotero configuration before claiming it in %s", (locale, unknown, configured, missing, download) => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const view = (local_integrations?: Workspace["capabilities"]["local_integrations"]) => (
+      <SyncHooksPanel
+        projectId="proj-1"
+        projectTitle="Hydrology Agents"
+        sources={SAMPLE_SOURCES}
+        workspace={{
+          ...ENABLED_WORKSPACE,
+          capabilities: { ...ENABLED_WORKSPACE.capabilities, local_integrations },
+        }}
+        locale={locale}
+      />
+    );
+    const { rerender } = render(view());
+    expect(screen.getByText(unknown)).toBeVisible();
+    expect(screen.queryByText(configured)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: download })).toBeEnabled();
+
+    rerender(view({ version: 1, status: "available", zotero_configured: true }));
+    expect(screen.getByText(configured)).toBeVisible();
+    rerender(view({ version: 1, status: "available", config_error: true }));
+    expect(screen.getByText(unknown)).toBeVisible();
+    expect(screen.queryByText(configured)).not.toBeInTheDocument();
+    rerender(view({ version: 1, status: "available", zotero_configured: false }));
+    expect(screen.getByText(missing)).toBeVisible();
+    expect(screen.getByRole("button", { name: download })).toBeEnabled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it("renders all 4 connected destinations with zero fetch on mount and safe rel attributes", () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const { container } = render(
