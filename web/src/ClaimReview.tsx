@@ -152,7 +152,6 @@ export function ClaimReview(props: Props) {
     canReview,
     artifact?.id,
     artifact?.sha256,
-    artifact?.current,
     artifact?.path,
     artifact?.source_record_id,
     artifact?.project_id,
@@ -178,7 +177,7 @@ function ReviewSession({
   const path = "/projects/" + segment(projectId);
   const [open, setOpen] = useState(false);
   const version = JSON.stringify([revision, review?.id, review?.current]);
-  const [basis, setBasis] = useState<string>();
+  const [basis, setBasis] = useState<string | null>();
   const changed = basis !== undefined && basis !== version;
   const [attempt, setAttempt] = useState(0);
   const [preview, setPreview] = useState<string | null>();
@@ -187,6 +186,17 @@ function ReviewSession({
   const [rationale, setRationale] = useState("");
   const [verdict, setVerdict] = useState<ClaimReviewEntry["verdict"] | "">("");
   const [status, setStatus] = useState<"saving" | "saved" | "conflict" | "uncertain" | "failed">();
+  // Availability can change twice without a project revision. Invalidate the
+  // selection before rendering, keeping the reason until an explicit recheck.
+  const [current, setCurrent] = useState(artifact?.current);
+  if (current !== artifact?.current) {
+    setCurrent(artifact?.current);
+    setPreview(undefined);
+    setRange(undefined);
+    setLocator("");
+    if (basis !== undefined) setBasis(null);
+  }
+
   const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
@@ -219,7 +229,7 @@ function ReviewSession({
     void read(artifact);
     return () => controller.abort();
     // The session key binds the artifact. Polling may recreate identical objects.
-  }, [open, attempt]);
+  }, [open, attempt, artifact?.current]);
 
   const text = artifact
     ? (preview ?? "")
@@ -339,7 +349,7 @@ function ReviewSession({
         aria-expanded={open}
         aria-controls={id}
         onClick={() => {
-          if (!open && !basis) setBasis(version);
+          if (!open && basis === undefined) setBasis(version);
           setOpen(!open);
           setPreview(undefined);
         }}

@@ -217,3 +217,34 @@ it("selects a saved passage by keyboard without splitting an emoji or CRLF", () 
   fireEvent.keyDown(area, { key: "ArrowLeft", shiftKey: true });
   expect(screen.getByLabelText("Location or page")).toHaveValue("Characters 10–10");
 });
+
+it("keeps a draft when saved text becomes unavailable and requires a fresh selection after recovery", async () => {
+  const request = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response({ ok: true, preview }));
+  const { rerender } = render(<ClaimReview {...props} artifact={artifact} />);
+  expand();
+  select(await screen.findByLabelText("Saved text"), 3, 7);
+  set(screen.getByRole("combobox"), "supported");
+  set(screen.getByLabelText(/Reason/), "in progress");
+  expect(save()).toBeEnabled();
+
+  rerender(<ClaimReview {...props} artifact={{ ...artifact, current: false }} />);
+  expect(screen.getByLabelText(/Reason/)).toHaveValue("in progress");
+  expect(screen.queryByLabelText("Saved text")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Saved abstract")).not.toBeInTheDocument();
+  expect(screen.queryByText("研究結果")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Check latest version" })).toBeVisible();
+  expect(save()).toBeDisabled();
+  expect(request).toHaveBeenCalledTimes(1);
+
+  // A file can become available again without changing the workspace revision.
+  rerender(<ClaimReview {...props} artifact={artifact} />);
+  const area = await screen.findByLabelText("Saved text");
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText(/Reason/)).toHaveValue("in progress");
+  expect(screen.queryByLabelText("Location or page")).not.toBeInTheDocument();
+  expect(save()).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Check latest version" }));
+  expect(save()).toBeDisabled();
+  select(area, 3, 7);
+  expect(save()).toBeEnabled();
+});
