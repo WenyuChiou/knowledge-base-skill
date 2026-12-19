@@ -4231,6 +4231,7 @@ def verify_manuscript_citations(
 ) -> dict[str, Any]:
     """Check citations. Start with view="summary" for counts and one next check without manuscript text.
 
+    Relative manuscript, bib and enrichment file paths start at project_root.
     Set inputs_only=True to read only the named manuscript and explicit bibliography or enrichment.
     Otherwise the project and configured connectors may be consulted. Full results contain excerpts and paths.
     A local quote match alone cannot establish scientific support.

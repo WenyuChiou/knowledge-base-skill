@@ -134,3 +134,40 @@ def test_inputs_only_cli_does_not_pick_up_a_sibling_bib(tmp_path, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["summary"]["total_references"] == 0
     assert result["summary"]["cited_not_in_references"] == 1
+
+
+def test_project_relative_companions_resolve_beside_project_not_server(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "draft.md").write_text("First [@chen].", encoding="utf-8")
+    (project / "chosen.bib").write_text("@article{chen,title={Canopy},year={2022}}", encoding="utf-8")
+    packet = {"assessments": [{"occurrence_id": "occ-1", "verdict": "contradicted"}]}
+    (project / "review.json").write_text(json.dumps(packet), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "chosen.bib").write_text("@article{other,title={Different},year={2023}}", encoding="utf-8")
+    (tmp_path / "review.json").write_text("{}", encoding="utf-8")
+
+    opts = dict(project_root=str(project), manuscript="draft.md", inputs_only=True, view="summary")
+    expected = _tool()(**opts, bib=str(project / "chosen.bib"), enrichment=packet)
+    assert expected["ok"] and expected["summary"]["contradicted"] == 1
+    assert _tool()(**opts, bib="chosen.bib", enrichment=packet) == expected
+    assert _tool()(**opts, bib=str(project / "chosen.bib"), enrichment="review.json") == expected
+    assert _tool()(**opts, bib="chosen.bib", enrichment="review.json") == expected
+
+
+def test_summary_identifies_input_to_repair_without_echoing_paths(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "draft.md").write_text("First [@chen].", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "other.bib").write_text("@article{chen,title={Canopy},year={2022}}", encoding="utf-8")
+    for field, value, name in [
+        ("manuscript", "missing.md", "manuscript"),
+        ("bib", "other.bib", "bibliography"),
+        ("enrichment", "missing.json", "enrichment"),
+    ]:
+        result = _tool()(project_root=str(project), inputs_only=True, view="summary",
+                         **{"manuscript": "draft.md", field: value})
+        assert not result["ok"] and name in result["error"].lower()
+        assert str(tmp_path) not in json.dumps(result)
+        assert value not in json.dumps(result)

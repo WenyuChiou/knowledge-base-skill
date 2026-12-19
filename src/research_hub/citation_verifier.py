@@ -1490,12 +1490,12 @@ def extract_manuscript_citations(
     try:
         explicit_bib = bib_path is not None and str(bib_path).strip()
         bib_files = _discover_bib_files(ms_resolved, bib_path) if discover_bib or explicit_bib else []
+        bib_refs: list[dict[str, Any]] = []
+        for bf in bib_files:
+            bib_refs.extend(_parse_bib_file(bf))
     except Exception as exc:
-        return {"ok": False, "error": f"Failed to locate bibliography: {exc}"}
+        return {"ok": False, "error_input": "bib", "error": f"Failed to read bibliography: {exc}"}
 
-    bib_refs: list[dict[str, Any]] = []
-    for bf in bib_files:
-        bib_refs.extend(_parse_bib_file(bf))
     indoc_refs = _parse_in_doc_references(ref_lines)
     references = _merge_reference_lists(bib_refs, indoc_refs)
     for ref in references:
@@ -2302,7 +2302,8 @@ def verify_manuscript_citations(
     """Verify manuscript citations against Zotero, Obsidian, local corpus, and optional enrichment."""
     if inputs_only:
         if manuscript is None or not str(manuscript).strip():
-            return {"ok": False, "error": "Supply the manuscript to check with inputs_only."}
+            return {"ok": False, "error_input": "manuscript",
+                    "error": "Supply the manuscript to check with inputs_only."}
         if (verify_online or obsidian_vault is not None or zotero_client is not None
                 or zotero_mode not in {"auto", "off"} or obsidian_mode not in {"auto", "off"}):
             return {"ok": False, "error": "inputs_only cannot use online verification or connectors."}
@@ -2323,16 +2324,21 @@ def verify_manuscript_citations(
         }
 
     root_resolved = Path(project_root).expanduser().resolve()
+    # A stdio host can launch from any directory. Anchor each named input
+    # to this project without resolving away links before file validation.
+    if bib is not None and str(bib).strip():
+        bib = root_resolved / Path(bib).expanduser()
+    if isinstance(enrichment, (str, Path)):
+        enrichment = root_resolved / Path(enrichment).expanduser()
     ms_path: Path | None
     if manuscript is not None and str(manuscript).strip():
-        ms_path = Path(manuscript).expanduser()
-        if not ms_path.is_absolute():
-            ms_path = root_resolved / ms_path
+        ms_path = root_resolved / Path(manuscript).expanduser()
     else:
         ms_path = _discover_default_manuscript(root_resolved)
         if ms_path is None:
             return {
                 "ok": False,
+                "error_input": "manuscript",
                 "error": "No manuscript specified and could not uniquely auto-discover one under project_root.",
                 "backends": backends.to_dict(),
             }
@@ -2341,6 +2347,7 @@ def verify_manuscript_citations(
     if not extracted.get("ok"):
         return {
             "ok": False,
+            "error_input": extracted.get("error_input", "manuscript"),
             "error": extracted.get("error", "Extraction failed"),
             "backends": backends.to_dict(),
         }
@@ -2353,7 +2360,8 @@ def verify_manuscript_citations(
     try:
         packet = _load_enrichment_packet(enrichment)
     except Exception as exc:
-        return {"ok": False, "error": f"Failed to load enrichment packet: {exc}", "backends": backends.to_dict()}
+        return {"ok": False, "error_input": "enrichment",
+                "error": f"Failed to load enrichment packet: {exc}", "backends": backends.to_dict()}
 
     # Index Zotero, Obsidian, and local workspace sources
     zotero_records: list[dict[str, Any]] = []
@@ -3570,6 +3578,13 @@ def _resolve_cli_project_root(args: argparse.Namespace, cfg: Any) -> Path:
 def citation_review_summary(report: dict[str, Any]) -> dict[str, Any]:
     """Project an audit onto counts and one actionable issue, without private strings."""
     if not report.get("ok"):
+        hints = {
+            "manuscript": "Choose a readable manuscript using a project-relative or absolute path.",
+            "bib": "Check the bibliography file using a project-relative or absolute path.",
+            "enrichment": "Check the enrichment JSON or YAML and its project-relative or absolute path.",
+        }
+        if report.get("error_input") in hints:
+            return {"ok": False, "error": hints[report["error_input"]]}
         return {"ok": False, "error": "Citation audit failed. Check inputs and backend settings locally."}
 
     occurrences = report["occurrences"]
@@ -3712,13 +3727,13 @@ def context_sync_citations(args: argparse.Namespace, cfg: Any) -> int:
 def add_citation_cli_arguments(parser: argparse.ArgumentParser, *, is_sync: bool) -> None:
     """Register shared citation verifier / sync arguments on an argparse parser."""
     parser.add_argument("--project", "--vault", dest="project", default=None, help="Project root (default: current working directory)")
-    parser.add_argument("--manuscript", default=None, help="Manuscript file (.md/.txt/.tex/.docx)")
-    parser.add_argument("--bib", default=None, help="Companion .bib file")
+    parser.add_argument("--manuscript", default=None, help="Manuscript file, project-relative or absolute (.md/.txt/.tex/.docx)")
+    parser.add_argument("--bib", default=None, help="Companion .bib file, project-relative or absolute")
     parser.add_argument("--manuscript-slug", default=None, help="Explicit manuscript slug")
     parser.add_argument("--zotero", choices=["auto", "off", "require"], default="auto", help="Zotero backend mode")
     parser.add_argument("--obsidian", choices=["auto", "off", "require"], default="auto", help="Obsidian backend mode")
     parser.add_argument("--obsidian-vault", default=None, help="Explicit Obsidian vault root")
-    parser.add_argument("--enrich-from", default=None, help="Agent enrichment JSON/YAML file")
+    parser.add_argument("--enrich-from", default=None, help="Agent enrichment JSON/YAML file, project-relative or absolute")
     if not is_sync:
         parser.add_argument("--inputs-only", action="store_true", help=(
             "Read only --manuscript and explicitly supplied --bib or --enrich-from inputs. "
