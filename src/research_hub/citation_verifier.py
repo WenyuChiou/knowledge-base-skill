@@ -1015,9 +1015,10 @@ def _merge_reference_lists(
                 matched_idx = idx
                 break
             if (
-                r["title"]
+                existing["source_kind"] == "bib"
+                and r["title"]
                 and existing["title"]
-                and (not r["year"] or not existing["year"] or r["year"][:4] == existing["year"][:4])
+                and (not r["year"] or not existing["year"] or r["year"] == existing["year"])
                 and fuzz.token_set_ratio(normalize_title_unicode(r["title"]), normalize_title_unicode(existing["title"])) >= 88
             ):
                 matched_idx = idx
@@ -1323,7 +1324,7 @@ def _match_occurrence_to_ref(
             ref_year = str(ref.get("year") or "").strip().lower()
             if not ref_year:
                 continue
-            if ref_year != year_hint and ref_year[:4] != year_4:
+            if ref_year != year_hint and (len(year_hint) > 4 or ref_year[:4] != year_4):
                 continue
             ref_surnames = [_extract_surname(a) for a in (ref.get("authors") or [])]
             if ref.get("first_author_surname"):
@@ -1815,12 +1816,18 @@ def _identifier_match(ref: dict[str, Any], rec: dict[str, Any]) -> bool | None:
     """A conflicting identifier outweighs any title, file name or library key."""
     ref_doi = normalize_doi(str(ref.get("doi") or ""))
     rec_doi = normalize_doi(str(rec.get("doi") or ""))
-    if ref_doi and rec_doi:
-        return ref_doi == rec_doi
-    ref_arxiv = extract_arxiv_id(str(ref.get("arxiv_id") or ref.get("url") or ""))
-    rec_arxiv = extract_arxiv_id(str(rec.get("arxiv_id") or rec.get("url") or ""))
+    if ref_doi and rec_doi and ref_doi != rec_doi:
+        return False
+
+    def arxiv(record: dict[str, Any]) -> str:
+        url = str(record.get("url") or "")
+        return extract_arxiv_id(str(record.get("arxiv_id") or (url if "arxiv.org/" in url else "")))
+
+    ref_arxiv, rec_arxiv = arxiv(ref), arxiv(rec)
     if ref_arxiv and rec_arxiv:
         return ref_arxiv == rec_arxiv
+    if ref_doi and rec_doi:
+        return True
     return None
 
 
@@ -1966,6 +1973,11 @@ def _scan_workspace_sources(project_root: Path) -> list[dict[str, Any]]:
 def _independent_passages(text: str) -> list[str]:
     """Exclude metadata and Hub's own citation echoes, leaving the note untouched."""
     _, body = _parse_frontmatter_dict(text)
+    # _render_new_paper_note adds a bibliographic header even when no text was read.
+    body = re.sub(
+        r"\A\s*# [^\n]+\n\n\*\*Authors:\*\* [^\n]+\n\*\*Year:\*\* [^\n]+\n"
+        r"(?:\*\*DOI:\*\* [^\n]+\n)?", "", body, count=1,
+    )
     # Split instead of joining the two sides into an invented contiguous quote.
     parts = re.split(r"<!-- research-hub:citation-usage:[^:\n]+:start -->", body)
     passages = [parts[0]]
@@ -1991,7 +2003,9 @@ def _check_quote_against_sources(quote: str, source_texts: list[str]) -> bool | 
     before = r"(?<![A-Za-z0-9_])" if norm_quote[0].isascii() and norm_quote[0].isalnum() else ""
     after = r"(?![A-Za-z0-9_])" if norm_quote[-1].isascii() and norm_quote[-1].isalnum() else ""
     if norm_quote[0].isdigit():
-        before += r"(?<![+−-])(?<!\d[.,])"
+        before += r"(?<![+−.,-])(?<![+−-] )"
+    elif re.match(r"[.,]\d", norm_quote):
+        before += r"(?<![\d+−-])(?<![+−-] )"
     if norm_quote[-1].isdigit():
         after += r"(?![.,]\d|[%‰])"
     pattern = re.compile(before + re.escape(norm_quote) + after)
@@ -2444,9 +2458,17 @@ def verify_manuscript_citations(
     for occ in extracted["occurrences"]:
         ref = ref_by_id.get(occ["ref_id"]) if occ.get("ref_id") else None
         assessment = _match_assessment(occ, ref, assessments)
-        if assessment and ref and _identifier_match(assessment, ref) is False:
-            warnings.append(f"Ignored assessment with conflicting identifier for {occ['occurrence_id']}")
-            assessment = None
+        if assessment and ref:
+            valid_keys = {ref["ref_id"], ref.get("cite_key"), occ.get("cite_key")}
+            stale_key = any(
+                assessment.get(key) and str(assessment[key]).strip() not in valid_keys
+                for key in ("ref_id", "ref_key", "cite_key")
+            )
+            section = str(assessment.get("manuscript_section") or "").strip().casefold()
+            stale_section = section and section != occ["manuscript_section"].strip().casefold()
+            if stale_key or stale_section or _identifier_match(assessment, ref) is False:
+                warnings.append(f"Ignored assessment with conflicting reference or section for {occ['occurrence_id']}")
+                assessment = None
         if not ref:
             # A positional ID from an enrichment packet cannot resolve a missing citation.
             assessment = None
