@@ -1,0 +1,37 @@
+.doi-comparison {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-meta);
+  color: var(--muted);
+  line-height: var(--leading-help);
+}
+.doi-comparison > summary {
+  cursor: pointer;
+  color: var(--teal);
+  font-weight: 600;
+  padding-block: 0.35rem;
+}
+.doi-comparison-body {
+  display: grid;
+  gap: 0.45rem;
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: 0.25rem 0.45rem;
+}
+.doi-comparison-body > button {
+  justify-self: start;
+  white-space: normal;
+}
+.doi-comparison-body strong,
+.doi-comparison-body bdi {
+  color: var(--ink);
+}
+.doi-difference {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.15rem 0.55rem;
+  padding-inline-start: 0.6rem;
+  border-inline-start: 2px solid var(--line-strong);
+}
+.doi-difference > strong {
+  grid-column: 1 / -1;
+}

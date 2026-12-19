@@ -283,12 +283,16 @@ class WorkspaceService:
         )
         raw_year = getattr(paper, "year", None)
         year = raw_year if type(raw_year) is int else None
-        out_doi = normalize_doi(getattr(paper, "doi", "") or "") or norm_doi
+        # Preserve the legacy prefill, but never let an echoed request count
+        # as independent DOI evidence in a saved-record comparison.
+        provider_doi = normalize_doi(getattr(paper, "doi", "") or "") or None
+        out_doi = provider_doi or norm_doi
         formatted = {
             "source_id": out_doi,
             "title": getattr(paper, "title", "") or "",
             "locator": f"https://doi.org/{out_doi}",
             "doi": out_doi,
+            "provider_doi": provider_doi,
             "authors": authors,
             "year": year,
             "venue": venue,

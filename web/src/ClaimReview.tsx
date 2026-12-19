@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, ApiError, segment } from "./api";
 import { originalRange, uncertainMutation, type TextPreview } from "./AbstractDraft";
+import { DoiComparison } from "./DoiComparison";
 import { resolveReadingScope } from "./citations";
 import { pickLocale } from "./i18n";
 import { previewMatchesArtifact, readableArtifact } from "./sourceStorage";
@@ -423,6 +424,7 @@ function ReviewSession({
               </div>
             )}
             {source.data.identity_status !== "verified" && <span>{c.identity}</span>}
+            <DoiComparison projectId={projectId} source={source} locale={locale} />
             {artifact && (preview === undefined || preview === "retrying") ? (
               <span role="status">{c.loading}</span>
             ) : artifact && preview === "unavailable" ? (
