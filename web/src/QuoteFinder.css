@@ -1,0 +1,15 @@
+.quote-finder > summary {
+  color: var(--teal);
+  cursor: pointer;
+  font-weight: 600;
+}
+.quote-finder > :is(label, [role="status"]:not(:empty), .claim-review-actions) {
+  margin-top: 0.45rem;
+}
+.quote-finder mark {
+  color: var(--ink);
+  background: var(--selection-bg);
+  text-decoration: underline;
+  text-decoration-color: var(--teal);
+  text-underline-offset: 0.15em;
+}

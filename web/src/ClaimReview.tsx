@@ -6,6 +6,7 @@ import { resolveReadingScope } from "./citations";
 import { pickLocale } from "./i18n";
 import { previewMatchesArtifact, readableArtifact } from "./sourceStorage";
 import type { Artifact, ClaimReviewEntry, Locale, ResearchRecord } from "./types";
+import { QuoteFinder } from "./QuoteFinder";
 import "./ClaimReview.css";
 
 type Props = {
@@ -444,17 +445,17 @@ function ReviewSession({
             ) : !text.trim() ? (
               <span>{c.noText}</span>
             ) : (
-              <label>
-                {abstractOnly ? c.abstract : c.text}
-                <textarea
-                  readOnly
-                  rows={5}
-                  value={text}
-                  aria-describedby={!excluded && canReview && revision && !insufficient ? id + "-hint" : undefined}
-                  onSelect={(event) => updateSelection(event.currentTarget)}
-                  onKeyDown={moveCaret}
-                />
-              </label>
+              <QuoteFinder
+                key={version}
+                text={text}
+                label={abstractOnly ? c.abstract : c.text}
+                locale={locale}
+                abstractOnly={abstractOnly}
+                hint={!excluded && canReview && revision && !insufficient ? id + "-hint" : undefined}
+                canUse={!!revision && !excluded && canReview && !locked && !insufficient}
+                onSelect={updateSelection}
+                onKeyDown={moveCaret}
+              />
             )}
             {excluded ? (
               <span>{c.excluded}</span>
