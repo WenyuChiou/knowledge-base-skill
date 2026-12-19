@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -16,9 +17,11 @@ from research_hub.paper_memory import (
     _load_json_schema, _PaperMemoryLoader, validate_claims_file, validate_figures_file,
 )
 
-from .core import WorkspaceError, digest, resolve_project_paper_authority, safe_path
+from .core import WorkspaceError, _project_json_paper_scope, digest, encoded, resolve_project_paper_authority, safe_path
+from .library_snapshot import _safe_open_read_bounded, unique_mapping
 
 _LIMIT = 1024 * 1024
+_RECEIPT = "import-receipt.json"
 _YAML = re.compile(r"(?:.+-)?(claims|figures)\.ya?ml", re.I)
 _ATTACHMENTS = {".bib", ".txt", ".md", ".csv", ".tsv", ".png", ".jpg", ".jpeg", ".pdf"}
 
@@ -38,18 +41,12 @@ def _links_error():
     return WorkspaceError("Check selected evidence files, digests and reciprocal figure references.", "paper_links")
 
 
-def _decode(files):
-    if not isinstance(files, list) or not 1 <= len(files) <= 24:
-        raise _selection_error()
-    data, names, used = {}, {}, set()
-    size = 0
-    for item in files:
-        if not isinstance(item, dict) or set(item) != {"name", "content"}:
-            raise _selection_error()
-        name, content = item["name"], item["content"]
+def _selected_names(filenames):
+    """Use the same basename and extension rules at import and on receipt readback."""
+    names, used = {}, set()
+    for name in filenames:
         if (not isinstance(name, str) or not re.fullmatch(r"[\w][\w .()-]{0,149}", name)
-                or PureWindowsPath(name).is_reserved() or name.casefold() in used
-                or not isinstance(content, str) or len(content) > 1_400_000):
+                or PureWindowsPath(name).is_reserved() or name.casefold() in used):
             raise _selection_error()
         used.add(name.casefold())
         if match := _YAML.fullmatch(name):
@@ -59,13 +56,27 @@ def _decode(files):
             names[kind] = name
         elif Path(name).suffix.lower() not in _ATTACHMENTS:
             raise _selection_error()
+    if "claims" not in names:
+        raise _selection_error()
+    return names
+
+
+def _decode(files):
+    if (not isinstance(files, list) or not 1 <= len(files) <= 24 or
+            any(not isinstance(item, dict) or set(item) != {"name", "content"} for item in files)):
+        raise _selection_error()
+    names = _selected_names(item["name"] for item in files)
+    data = {}
+    size = 0
+    for item in files:
+        name, content = item["name"], item["content"]
+        if not isinstance(content, str) or len(content) > 1_400_000:
+            raise _selection_error()
         raw = base64.b64decode(content, validate=True)
         size += len(raw)
         if not raw or size > _LIMIT:
             raise _selection_error()
         data[name] = raw
-    if "claims" not in names:
-        raise _selection_error()
     return data, names
 
 
@@ -142,11 +153,13 @@ def _stage(root, rel, data, names):
         (folder / "evidence").mkdir()
         for name in attachments:
             (folder / "evidence" / name).write_bytes(data[name])
+    working = {}
     for kind, doc in docs.items():
         rendered = yaml.safe_dump(doc, sort_keys=False, allow_unicode=True).encode("utf-8")
         if len(rendered) > _LIMIT:
             raise _selection_error()
         (folder / f"{kind}.yml").write_bytes(rendered)
+        working[f"{kind}.yml"] = hashlib.sha256(rendered).hexdigest()
     path = folder / "claims.yml"
     companion = folder / "figures.yml" if "figures" in names else None
     checks = dict(strict=True, evidence_root=root, discover_companion=False)
@@ -156,7 +169,7 @@ def _stage(root, rel, data, names):
         raise _links_error()
     gaps = [c for c in claims if c["status"] == "gap"]
     return {"total": len(claims), "gaps": len(gaps), "drafts": sum(c["status"] == "draft" for c in claims),
-            "first_gap": gaps[0]["text"][:300] if gaps else None}
+            "first_gap": gaps[0]["text"][:300] if gaps else None}, working
 
 
 def import_paper(workspace, project_id, values, *, apply, key):
@@ -178,9 +191,13 @@ def import_paper(workspace, project_id, values, *, apply, key):
             raise WorkspaceError("Preview this exact selection again.", "revision_conflict")
         # On confirmation use the same filesystem for one directory rename.
         with tempfile.TemporaryDirectory(prefix=".paper-import-", dir=dest.parent if apply else None) as tmp:
-            result = _stage(Path(tmp), rel, data, names)
+            result, working = _stage(Path(tmp), rel, data, names)
             if not apply:
                 return {"ok": True, "preview_id": token, "destination": rel, "files": files, **result}
+            receipt = {"version": 1, "project_id": project_id, "inputs": files, "working": working}
+            # Detect accidental edits or a misplaced receipt. This is not a signature.
+            receipt["checksum"] = digest([namespace, receipt])
+            (Path(tmp) / rel / _RECEIPT).write_text(encoded(receipt), encoding="utf-8")
             if _target(workspace, project_id, namespace) != (project, dest):
                 raise WorkspaceError("Project changed. Refresh before importing.", "revision_conflict")
             os.rename(Path(tmp) / rel, dest)
@@ -191,3 +208,76 @@ def import_paper(workspace, project_id, values, *, apply, key):
         raise WorkspaceError("Check the project directory and refresh before retrying.", "paper_conflict") from exc
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError, yaml.YAMLError) as exc:
         raise WorkspaceError("Check the selected YAML and unique claim IDs.", "paper_invalid") from exc
+
+
+def _read_copy(root, path, limit):
+    """Require one regular unlinked file with stable identity during the bounded read."""
+    path = safe_path(root, path)
+    raw, opened = _safe_open_read_bounded(path, max_bytes=limit)
+    after = safe_path(root, path).lstat()
+    if len(raw) != opened.st_size or any(
+        getattr(opened, field) != getattr(after, field)
+        for field in ("st_dev", "st_ino", "st_nlink", "st_size", "st_mtime_ns")
+    ):
+        raise ValueError("Import file unavailable")
+    return raw
+
+
+def _receipt_entries(raw, project_id, namespace):
+    receipt = json.loads(raw, object_pairs_hook=unique_mapping)
+    if (not isinstance(receipt, dict) or not namespace or
+            set(receipt) != {"version", "project_id", "inputs", "working", "checksum"}):
+        raise ValueError("Invalid import receipt")
+    checksum = receipt.pop("checksum")
+    inputs, working = receipt["inputs"], receipt["working"]
+    if (type(receipt["version"]) is not int or receipt["version"] != 1 or
+            receipt["project_id"] != project_id or checksum != digest([namespace, receipt]) or
+            not isinstance(inputs, dict) or not 1 <= len(inputs) <= 24 or not isinstance(working, dict)):
+        raise ValueError("Invalid import receipt")
+    names = _selected_names(inputs)
+    if set(working) != {f"{kind}.yml" for kind in names} or any(
+        not isinstance(sha, str) or not re.fullmatch(r"[a-f0-9]{64}", sha)
+        for sha in (*inputs.values(), *working.values())
+    ):
+        raise ValueError("Incomplete import receipt")
+    # Only derived subdirectories and validated input basenames, never paths from JSON.
+    return ([("original", name, inputs[name]) for name in names.values()]
+            + [("attachment", name, sha) for name, sha in inputs.items() if name not in names.values()]
+            + [("working", name, sha) for name, sha in working.items()])
+
+
+def check_paper_import(workspace, project_id):
+    """Compare only the imported copies to their local receipt. No workspace discovery or writes."""
+    project = workspace.project(project_id)
+    unavailable = {"ok": True, "state": "unavailable", "files": []}
+    try:
+        scope = project.get("paper_dir_scope") or _project_json_paper_scope(workspace.root, project_id)
+        # Avoid resolving authority by hashing unrelated root files or scanning projects.
+        if scope not in (None, "project") or (scope is None and any(
+            safe_path(workspace.root, f".paper/{name}").is_file() for name in ("claims.yml", "figures.yml")
+        )):
+            return unavailable
+        folder = safe_path(workspace.root, workspace.project_dir(project_id) / ".paper")
+        raw = _read_copy(workspace.root, folder / _RECEIPT, 32 * 1024)
+        entries = _receipt_entries(raw, project_id, workspace.preparation_namespace())
+    except FileNotFoundError:
+        return {"ok": True, "state": "no_baseline", "files": []}
+    except (OSError, ValueError, TypeError, RecursionError):
+        return unavailable
+
+    directories = {"original": "originals", "attachment": "evidence", "working": ""}
+    rows = []
+    for kind, name, expected in entries:
+        observed = None
+        try:
+            data = _read_copy(workspace.root, folder / directories[kind] / name, _LIMIT)
+            observed = hashlib.sha256(data).hexdigest()
+            status = "match" if observed == expected else "changed"
+        except FileNotFoundError:
+            status = "missing"
+        except (OSError, ValueError):
+            status = "unavailable"
+        rows.append({"kind": kind, "name": name, "status": status,
+                     "expected_sha256": expected, "observed_sha256": observed})
+    state = "match" if all(row["status"] == "match" for row in rows) else "changed"
+    return {"ok": True, "state": state, "files": rows}

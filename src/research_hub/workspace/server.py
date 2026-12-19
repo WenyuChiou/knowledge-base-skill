@@ -150,6 +150,11 @@ class WorkspaceHandler(BaseHTTPRequestHandler):
                     {"project_id": segments[3], "source_record_id": query["source_record_id"][0]}))
 
             if (len(segments) == 5 and segments[:3] == ["api", "v1", "projects"]
+                    and segments[4] == "paper-import-check"):
+                if urlsplit(self.path).query:
+                    raise WorkspaceError("Import checks accept no query parameters", "invalid_request")
+                return self._result(self.server._call("project", "web-paper-import-check", {"project_id": segments[3]}))
+            if (len(segments) == 5 and segments[:3] == ["api", "v1", "projects"]
                     and segments[4] == "paper-memory"):
                 if urlsplit(self.path).query:
                     raise WorkspaceError("Paper memory accepts no query parameters", "invalid_request")

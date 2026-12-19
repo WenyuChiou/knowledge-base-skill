@@ -187,6 +187,12 @@ def test_loopback_preview_explicit_apply_and_no_automatic_review(project):
                 post("apply", payload)
             assert error.value.code == 400 and not dest.exists()
             assert post("apply", {**payload, "preview_id": result["preview_id"]})["ok"]
+            url = f"http://127.0.0.1:{server.server_port}/api/v1/projects/first/paper-import-check"
+            with urlopen(url, timeout=10) as response:
+                assert json.load(response)["state"] == "match"
+            with pytest.raises(HTTPError) as bad:
+                urlopen(url + "?path=other", timeout=10)
+            assert bad.value.code == 400
             assert not svc.workspace.records("first")
         finally:
             server.shutdown()
@@ -228,3 +234,137 @@ def test_unselected_run_in_figure_never_passes_preview(project):
              encoded("a.csv", b"q,2"), encoded("a.png", b"sample figure bytes")]
     result = send(files=files)
     assert not result["ok"] and result["code"] == "paper_links" and not dest.exists()
+
+
+def check_import(service, pid="first", **extra):
+    return call_workspace(service.workspace.root, "project", "web-paper-import-check",
+                          {"project_id": pid, **extra}, _service=service)
+
+
+def test_check_import_compares_the_original_bytes_after_restart(project):
+    svc, _, send, dest = project
+    preview = send()
+    assert check_import(svc) == {"ok": True, "state": "no_baseline", "files": []}
+    assert not dest.exists()
+    assert send(preview["preview_id"])["ok"]
+    receipt = dest / "import-receipt.json"
+    assert receipt.is_file()
+    (dest / "unrelated.txt").write_bytes(b"PRIVATE")
+    before = {p: p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+    check = check_import(WorkspaceService(svc.workspace.root))
+    assert check["state"] == "match" and len(check["files"]) == 5
+    for row in check["files"]:
+        folder = {"original": "originals", "attachment": "evidence", "working": ""}[row["kind"]]
+        expected = hashlib.sha256(before[dest / folder / row["name"]]).hexdigest()
+        assert row["status"] == "match" and row["observed_sha256"] == row["expected_sha256"] == expected
+        if row["kind"] != "working":
+            assert preview["files"][row["name"]] == expected
+    for private in ("Retain this note", "Source title", "Selected title", "unrelated", str(svc.workspace.root)):
+        assert private not in json.dumps(check) and private not in receipt.read_text(encoding="utf-8")
+    assert before == {p: p.read_bytes() for p in dest.rglob("*") if p.is_file()}
+    assert not check_import(svc, path="unrelated.txt")["ok"]
+    assert not svc.workspace.records("first")
+
+
+@pytest.mark.parametrize("path", ["originals/example-paper-memory-claims.yml", "evidence/study.bib",
+                                  "claims.yml", "figures.yml"])
+def test_recheck_reports_replaced_and_missing_files_without_repair(project, path):
+    svc, _, send, dest = project
+    assert send(send()["preview_id"])["ok"]
+    file = dest / path
+    original = file.read_bytes()
+    replacement = b"x" * len(original)
+    file.write_bytes(replacement)
+    result = check_import(svc)
+    assert result["state"] == "changed" and file.read_bytes() == replacement
+    [row] = [r for r in result["files"] if r["status"] != "match"]
+    assert row["name"] == file.name and row["status"] == "changed"
+    assert row["observed_sha256"] == hashlib.sha256(replacement).hexdigest()
+    file.unlink()
+    if path == "claims.yml":
+        (dest / "figures.yml").unlink()
+    missing = check_import(svc)
+    assert missing["state"] == "changed" and not file.exists()
+    [row] = [r for r in missing["files"] if r["name"] == file.name]
+    assert row["status"] == "missing" and row["observed_sha256"] is None
+
+
+def test_legacy_import_never_acquires_a_baseline_by_reading(project):
+    svc, _, _, dest = project
+    dest.mkdir()
+    (dest / "claims.yml").write_bytes(CLAIMS)
+    assert check_import(svc) == {"ok": True, "state": "no_baseline", "files": []}
+    assert list(dest.iterdir()) == [dest / "claims.yml"]
+
+
+def test_recheck_respects_authority_and_rejects_wrong_or_incomplete_receipts(project):
+    svc, _, send, dest = project
+    assert send(send()["preview_id"])["ok"]
+    receipt = dest / "import-receipt.json"
+    original = receipt.read_bytes()
+    unavailable = {"ok": True, "state": "unavailable", "files": []}
+    other = svc.workspace.project_dir("other") / ".paper"
+    other.mkdir()
+    (other / receipt.name).write_bytes(original)
+    assert check_import(svc, "other") == unavailable
+    for damaged in (b"{PRIVATE", b"{}", original.replace(b"study.bib", b"../out.bib")):
+        receipt.write_bytes(damaged)
+        assert check_import(svc) == unavailable
+    receipt.write_bytes(original)
+    root = svc.workspace.root / ".paper"
+    root.mkdir()
+    (root / "claims.yml").write_bytes(b"PRIVATE")
+    assert check_import(svc) == unavailable
+    svc.workspace.configure_project("first", paper_dir_scope="project")
+    assert check_import(svc)["state"] == "match"
+    for scope in ("root", "none"):
+        svc.workspace.configure_project("first", paper_dir_scope=scope)
+        assert check_import(svc) == unavailable
+
+
+@pytest.mark.parametrize("link", ["symlink_to", "hardlink_to"])
+def test_recheck_does_not_follow_linked_copies(project, link):
+    svc, _, send, dest = project
+    assert send(send()["preview_id"])["ok"]
+    outside = svc.workspace.project_dir("other") / "other.bib"
+    outside.write_bytes(BIB)
+    copied = dest / "evidence/study.bib"
+    copied.unlink()
+    try:
+        getattr(copied, link)(outside)
+    except OSError:
+        pytest.skip("File links unavailable")
+    result = check_import(svc)
+    assert result["state"] == "changed"
+    [row] = [r for r in result["files"] if r["kind"] == "attachment"]
+    assert row["status"] == "unavailable" and row["observed_sha256"] is None
+
+
+def test_receipt_failure_keeps_the_import_unpublished(project, monkeypatch):
+    from pathlib import Path
+
+    _, _, send, dest = project
+    preview = send()
+    original = Path.write_text
+
+    def fail_receipt(path, *args, **kwargs):
+        if path.name == "import-receipt.json":
+            raise OSError("PRIVATE")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_receipt)
+    failed = send(preview["preview_id"])
+    assert not failed["ok"] and "PRIVATE" not in str(failed)
+    assert not dest.exists() and not list(dest.parent.glob(".paper-import-*"))
+
+
+def test_same_basename_in_original_and_working_files_is_checked_separately(project):
+    svc, _, send, dest = project
+    files = [encoded("claims.yml", b"# note\nclaims: [{id: C1, status: gap, text: Ask, gap_reason: Read}]")]
+    assert send(send(files=files)["preview_id"], files=files)["ok"]
+    result = check_import(svc)
+    assert result["state"] == "match" and len(result["files"]) == 2
+    assert len({row["expected_sha256"] for row in result["files"]}) == 2
+    (dest / "originals/claims.yml").unlink()
+    statuses = {r["kind"]: r["status"] for r in check_import(svc)["files"]}
+    assert statuses == {"original": "missing", "working": "match"}

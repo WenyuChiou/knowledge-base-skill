@@ -335,6 +335,11 @@ class WorkspaceService:
             if operation == "web-paper-memory":
                 from .paper_view import paper_memory_view
                 return paper_memory_view(self.workspace, project_id, cache=self._paper_preview)
+            if operation == "web-paper-import-check":
+                from .paper_import import check_paper_import
+                if values:
+                    raise WorkspaceError("Import checks only accept the selected project.")
+                return check_paper_import(self.workspace, project_id)
             if operation in {"paper-import-preview", "paper-import-apply"}:
                 from .paper_import import import_paper
                 return import_paper(self.workspace, project_id, values,
