@@ -694,6 +694,7 @@ def test_e18_lookup_doi_http_200_malformed_json_reports_provider_unavailable(tmp
 
 
 def test_e21_e22_mcp_workspace_root_serve_exempt_open_parser_and_source_dispatch(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     ws_dir = tmp_path / "my-ws"
     ws_dir.mkdir()
 

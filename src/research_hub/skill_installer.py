@@ -13,10 +13,11 @@ still install the original two skills.
 
 from __future__ import annotations
 
+import os
 import shutil
 import stat
 import tempfile
-from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -80,10 +81,21 @@ def _discover_skill_pack() -> tuple[tuple[str, str], ...]:
 SKILL_PACK: tuple[tuple[str, str], ...] = _discover_skill_pack()
 
 
-@dataclass
+def codex_home() -> Path:
+    """Use the active Codex profile for both skills and MCP configuration."""
+    profile = os.environ.get("CODEX_HOME")
+    return Path(profile) if profile else Path.home() / ".codex"
+
+
 class PlatformConfig:
-    name: str
-    skills_root: Path
+    def __init__(self, name: str, skills_root: Path | Callable[[], Path]) -> None:
+        self.name = name
+        self._skills_root = skills_root
+
+    @property
+    def skills_root(self) -> Path:
+        # An embedded CLI can switch Codex profiles after importing this module.
+        return self._skills_root() if callable(self._skills_root) else self._skills_root
 
     def skill_dir(self, target_name: str) -> Path:
         return self.skills_root / target_name
@@ -99,7 +111,7 @@ PLATFORMS: dict[str, PlatformConfig] = {
     ),
     "codex": PlatformConfig(
         name="Codex (OpenAI)",
-        skills_root=Path.home() / ".codex" / "skills",
+        skills_root=lambda: codex_home() / "skills",
     ),
     "cursor": PlatformConfig(
         name="Cursor",

@@ -67,6 +67,41 @@ def test_install_skill_pack_writes_every_pack_member(tmp_path, monkeypatch):
         assert dest.is_file(), f"missing skill at {dest}"
 
 
+def test_codex_install_and_status_follow_selected_profile(tmp_path, monkeypatch, capsys):
+    from research_hub.cli import main
+    from research_hub.setup_command import _probe_installed_skills
+
+    home = tmp_path / "home"
+    profile = tmp_path / "research profile"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+    codex = skill_installer.PLATFORMS["codex"]
+    monkeypatch.setattr(skill_installer, "PLATFORMS", {"codex": codex})
+
+    args = ["install", "--platform", "codex"]
+    assert main([*args, "--dry-run"]) == 0
+    assert str(profile / "skills") in capsys.readouterr().out
+    assert not profile.exists()
+    assert codex.skills_root == profile / "skills"
+    assert main(args) == 0
+    assert (profile / "skills/research-hub/SKILL.md").is_file()
+    assert not (home / ".codex").exists()
+    assert main(["install", "--list"]) == 0
+    assert "[installed]" in capsys.readouterr().out
+    assert "research-hub" in _probe_installed_skills("codex")
+
+    for value in ("", None):
+        if value is None:
+            monkeypatch.delenv("CODEX_HOME")
+        else:
+            monkeypatch.setenv("CODEX_HOME", value)
+        assert codex.skills_root == home / ".codex/skills"
+        assert main(["install", "--list"]) == 0
+        assert "[not installed]" in capsys.readouterr().out
+        assert not _probe_installed_skills("codex")
+
+
 def test_install_skill_content_matches_source(tmp_path, monkeypatch):
     _patch_platform_paths(monkeypatch, tmp_path)
 

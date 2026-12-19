@@ -504,7 +504,9 @@ def _get_mcp_config_path(platform: str = "claude-desktop") -> tuple[Path, str]:
     if normalized == "antigravity":
         return Path.home() / ".gemini" / "antigravity" / "mcp_config.json", "json"
     if normalized == "codex":
-        return Path.home() / ".codex" / "config.toml", "toml"
+        from research_hub.skill_installer import codex_home
+
+        return codex_home() / "config.toml", "toml"
     raise ValueError(
         f"MCP auto-configuration is not supported for '{platform}'. "
         "Supported MCP hosts: claude-desktop, claude-code, cursor, antigravity, codex."

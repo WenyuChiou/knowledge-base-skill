@@ -54,6 +54,10 @@ research-hub install --mcp [--platform claude-desktop|claude-code|cursor|antigra
 | `--dry-run` | Preview skill paths or MCP config changes without writing to disk |
 | `--mcp-target PATH` | Explicit MCP config file path override (requires `--mcp`) |
 
+For Codex, installation and `--list` use `$CODEX_HOME/skills`. The MCP installer
+uses `$CODEX_HOME/config.toml` unless you supply `--mcp-target`. An unset or
+empty `CODEX_HOME` defaults to `~/.codex`. Use `--dry-run` to check either path.
+
 OpenClaw, Hermes, and other agents can use research-hub through MCP/REST
 or manual `SKILL.md` loading, but they are not built-in installer targets
 yet.

@@ -250,14 +250,37 @@ def test_antigravity_platform_and_host_detection(monkeypatch):
 
 def test_cross_host_mcp_config_paths(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
     assert _get_mcp_config_path("claude-code") == (tmp_path / ".claude.json", "json")
     assert _get_mcp_config_path("cursor") == (tmp_path / ".cursor" / "mcp.json", "json")
     assert _get_mcp_config_path("antigravity") == (tmp_path / ".gemini" / "antigravity" / "mcp_config.json", "json")
     assert _get_mcp_config_path("codex") == (tmp_path / ".codex" / "config.toml", "toml")
 
 
+def test_codex_mcp_profile_and_explicit_target(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    profile = tmp_path / "research profile"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(profile))
+    args = ["install", "--mcp", "--platform", "codex"]
+    config = profile / "config.toml"
+    assert cli_main([*args, "--dry-run"]) == 0
+    assert str(config) in capsys.readouterr().out
+    assert not profile.exists()
+
+    explicit = tmp_path / "explicit.toml"
+    assert cli_main([*args, "--mcp-target", str(explicit)]) == 0
+    assert "research-hub" in tomllib.loads(explicit.read_text(encoding="utf-8"))["mcp_servers"]
+    assert not config.exists()
+    assert cli_main(args) == 0
+    assert "research-hub" in tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"]
+    assert not (home / ".codex").exists()
+
+
 def test_install_mcp_dry_run_codex_toml_and_fail_closed(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("CODEX_HOME", "")
 
     # Dry-run writes nothing
     args = build_parser().parse_args(["install", "--mcp", "--platform", "antigravity", "--dry-run"])

@@ -38,7 +38,7 @@ does not establish an end-to-end research-hub smoke.
 | Host / surface | CLI | MCP | REST | `SKILL.md` installer | Manual `SKILL.md` | Current position |
 |---|---:|---:|---:|---:|---:|---|
 | Claude Code | Yes | Yes | Yes | Yes: `claude-code` | Yes | Verified core target; supports `install --mcp --platform claude-code`. |
-| Codex CLI | Yes | Yes (STDIO / Streamable HTTP) | Yes | Yes: `codex` | Yes | Verified CLI + skill target; `install --mcp --platform codex` writes `~/.codex/config.toml`; MCP integration not release-verified. |
+| Codex CLI | Yes | Yes (STDIO / Streamable HTTP) | Yes | Yes: `codex` | Yes | Verified CLI and skill target. Skills and MCP configuration follow `CODEX_HOME` (default `~/.codex`). MCP integration is not release-verified. |
 | Cursor | Partial | Yes | Yes | Yes: `cursor` | Yes | Installer writes skill files and MCP config (`~/.cursor/mcp.json`); MCP is the stronger tool path. |
 | Gemini CLI | Yes | No | Yes | Yes: `gemini` | Yes | Verified CLI + skill target. |
 | Antigravity | Yes | Yes | Yes | Yes: `antigravity` (`~/.agents/skills`) | Yes | Installer writes skill files (`~/.agents/skills`) and MCP config (`~/.gemini/antigravity/mcp_config.json`). |
@@ -108,7 +108,7 @@ research-hub install --mcp [--platform claude-desktop|claude-code|cursor|antigra
 | `claude-code` | `~/.claude.json` | JSON (`mcpServers`) |
 | `cursor` | `~/.cursor/mcp.json` | JSON (`mcpServers`) |
 | `antigravity` | `~/.gemini/antigravity/mcp_config.json` | JSON (`mcpServers`) |
-| `codex` | `~/.codex/config.toml` | TOML (`[mcp_servers.research-hub]`) |
+| `codex` | `$CODEX_HOME/config.toml` (defaults to `~/.codex/config.toml`) | TOML (`[mcp_servers.research-hub]`) |
 
 For workspace-scoped MCP sessions, start the server directly with
 `research-hub-mcp --root <path>` (or set `RESEARCH_HUB_WORKSPACE_ROOT`).
