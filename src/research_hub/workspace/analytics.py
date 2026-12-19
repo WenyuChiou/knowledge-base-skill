@@ -168,8 +168,8 @@ def compute_project_blind_spots(workspace: Workspace, project_id: str) -> dict[s
     records, revision = _read_records_and_revision(workspace, project_id)
     curated = _curated_sources(records)
     active = [r for r in curated if (r.get("data") or {}).get("archived") is not True]
-    source_by_id = {r["id"]: r for r in curated}
     screening_map = _latest_screenings(records)
+    source_by_id = {r["id"]: r for r in active if _effective_decision(r, screening_map) != "exclude"}
     claims = [r for r in records if r.get("kind") == "claim"]
 
     included = [r for r in active if _effective_decision(r, screening_map) == "include"]
@@ -186,7 +186,7 @@ def compute_project_blind_spots(workspace: Workspace, project_id: str) -> dict[s
         if not linked:
             unlinked_claims.append(claim["id"])
             continue
-        if len(ids) == 1:
+        if len(linked) == 1:
             single_source_claims.append(claim["id"])
         if not any(_scope_tone(s.get("data") or {}) == "full" for s in linked):
             abstract_only_claims.append(claim["id"])
@@ -199,20 +199,16 @@ def compute_project_blind_spots(workspace: Workspace, project_id: str) -> dict[s
     ]
 
     robustness_score = 0
-    if active or claims:
-        r_unlinked = len(unlinked_claims) / len(claims) if claims else 0.0
-        r_abstract = len(abstract_only_claims) / len(claims) if claims else 0.0
-        r_single = len(single_source_claims) / len(claims) if claims else 0.0
+    if claims:
+        # Match the web blind-spot indicator. This measures coverage, not claim validity.
+        r_unlinked = len(unlinked_claims) / len(claims)
+        r_abstract = len(abstract_only_claims) / len(claims)
+        r_single = len(single_source_claims) / len(claims)
         r_uncited = len(uncited_included) / len(included) if included else 0.0
         r_meta = len(metadata_gaps) / len(included) if included else 0.0
-        penalty = (
-            r_unlinked * 0.25
-            + r_abstract * 0.30
-            + r_single * 0.15
-            + r_uncited * 0.15
-            + r_meta * 0.15
-        )
-        robustness_score = max(0, min(100, round((1.0 - penalty) * 100)))
+        penalty = r_unlinked * 65 + r_abstract * 35 + r_single * 20 + r_uncited * 25 + r_meta * 20
+        # Round positive halves up like Math.round in computeResearchBlindSpots.
+        robustness_score = int(max(0, 100 - penalty) + 0.5)
 
     return {
         "ok": True,
@@ -222,6 +218,7 @@ def compute_project_blind_spots(workspace: Workspace, project_id: str) -> dict[s
         "included_source_count": len(included),
         "total_claims": len(claims),
         "robustness_score": robustness_score,
+        "robustness_status": "assessed" if claims else "unassessed",
         "unlinked_claims": unlinked_claims,
         "abstract_only_claims": abstract_only_claims,
         "single_source_claims": single_source_claims,

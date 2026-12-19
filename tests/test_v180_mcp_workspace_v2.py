@@ -441,3 +441,45 @@ def test_snapshot_and_analytics_read_transactions_prevent_torn_revisions(ws, mon
     recs, rev_read = _read_records_and_revision(ws, "demo")
     assert sum(1 for r in recs if r.get("kind") == "question") == 1
     assert rev_read == rev_mid
+
+
+def test_blind_spots_no_claims_is_unassessed(ws):
+    service = WorkspaceService(ws.root)
+    ws.create_project(id="starter", title="Just started")
+    ws.add_record("starter", kind="source", data={
+        "title": "One candidate", "locator": "A", "reading_scope": "metadata-only"})
+    result = service.dispatch("project", "blind-spots", {"project_id": "starter"})
+    assert result["total_claims"] == 0
+    assert result["robustness_score"] == 0
+    assert result["robustness_status"] == "unassessed"
+
+
+@pytest.mark.parametrize("ineligible", ["archive", "exclude"])
+def test_blind_spots_count_current_eligible_links_only(ws, ineligible):
+    service = WorkspaceService(ws.root)
+    full, abstract = [r["id"] for r in ws.records("demo") if r["kind"] == "source"]
+    claim = ws.add_record("demo", kind="claim", data={
+        "text": "A comparison", "source_ids": [full, abstract]})["id"]
+    before = service.dispatch("project", "blind-spots", {"project_id": "demo"})
+    assert before["single_source_claims"] == before["abstract_only_claims"] == []
+    if ineligible == "archive":
+        ws.add_record("demo", kind="source_curation", data={"source_id": full, "archived": True})
+    else:
+        ws.add_record("demo", kind="screening", data={
+            "source_id": full, "decision": "exclude", "rationale": "Wrong period."})
+    after = service.dispatch("project", "blind-spots", {"project_id": "demo"})
+    assert after["single_source_claims"] == after["abstract_only_claims"] == [claim]
+    assert after["robustness_score"] == 45
+    assert after["robustness_status"] == "assessed"
+    ws.add_record("demo", kind="source_curation", data={"source_id": abstract, "archived": True})
+    unlinked = service.dispatch("project", "blind-spots", {"project_id": "demo"})
+    assert unlinked["unlinked_claims"] == [claim]
+    assert unlinked["robustness_score"] == 35
+
+
+def test_blind_spots_score_rounds_half_up_like_web(ws):
+    ids = [r["id"] for r in ws.records("demo") if r["kind"] == "source"]
+    ws.add_record("demo", kind="claim", data={"text": "Linked", "source_ids": ids})
+    ws.add_record("demo", kind="claim", data={"text": "Abstract only", "source_ids": [ids[1]]})
+    report = WorkspaceService(ws.root).dispatch("project", "blind-spots", {"project_id": "demo"})
+    assert report["robustness_score"] == 73  # 100 - (35+20)/2 = 72.5
