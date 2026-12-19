@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { api, ApiError, segment } from "./api";
 import { originalRange, uncertainMutation, type TextPreview } from "./AbstractDraft";
+import { resolveReadingScope } from "./citations";
 import { pickLocale } from "./i18n";
 import { previewMatchesArtifact, readableArtifact } from "./sourceStorage";
 import type { Artifact, ClaimReviewEntry, Locale, ResearchRecord } from "./types";
@@ -23,6 +24,9 @@ const en = {
   review: "Review passage",
   previous: "Previous review",
   stale: "Needs review",
+  reviewAgain: "Check the current claim against the source again.",
+  abstractOnly: "Abstract only",
+  passage: "Selected passage",
   supported: "Supports",
   partial: "Partly supports",
   contradicted: "Contradicts",
@@ -39,7 +43,9 @@ const en = {
   length: "Select a shorter passage.",
   chars: "Characters",
   locator: "Location or page",
-  verdict: "How does this source relate to the claim?",
+  verdict: "How does this passage relate to the claim?",
+  abstractVerdict: "How does this abstract passage relate to the claim?",
+  finding: "Review finding",
   choose: "Choose a finding",
   why: "Reason",
   save: "Save review",
@@ -59,6 +65,9 @@ const copy: Record<Locale, typeof en> = {
     review: "核對原文",
     previous: "上次判讀",
     stale: "待複核",
+    reviewAgain: "請重新核對目前的主張與來源。",
+    abstractOnly: "僅摘要",
+    passage: "所選段落",
     supported: "支持",
     partial: "部分支持",
     contradicted: "與主張相反",
@@ -75,7 +84,9 @@ const copy: Record<Locale, typeof en> = {
     length: "請縮短選取的原文。",
     chars: "字元",
     locator: "位置或頁碼",
-    verdict: "這份來源如何回應主張？",
+    verdict: "這段原文如何回應主張？",
+    abstractVerdict: "這段摘要如何回應主張？",
+    finding: "判讀結果",
     choose: "選擇判讀結果",
     why: "理由",
     save: "儲存判讀",
@@ -92,6 +103,9 @@ const copy: Record<Locale, typeof en> = {
     review: "核对原文",
     previous: "上次判断",
     stale: "待复核",
+    reviewAgain: "请重新核对当前论点和来源。",
+    abstractOnly: "仅摘要",
+    passage: "所选段落",
     supported: "支持",
     partial: "部分支持",
     contradicted: "与论点相反",
@@ -108,7 +122,9 @@ const copy: Record<Locale, typeof en> = {
     length: "请缩短所选原文。",
     chars: "字符",
     locator: "位置或页码",
-    verdict: "这份来源如何回应论点？",
+    verdict: "这段原文如何回应论点？",
+    abstractVerdict: "这段摘要如何回应论点？",
+    finding: "判断结果",
     choose: "选择判断结果",
     why: "理由",
     save: "保存判断",
@@ -180,7 +196,8 @@ function ReviewSession({
   const [basis, setBasis] = useState<string | null>();
   const changed = basis !== undefined && basis !== version;
   const [attempt, setAttempt] = useState(0);
-  const [preview, setPreview] = useState<string | null>();
+  const [preview, setPreview] = useState<{ text: string } | "unavailable" | "retrying">();
+  const needsPreview = preview === "unavailable" || preview === "retrying";
   const [range, setRange] = useState<Range>();
   const [locator, setLocator] = useState("");
   const [rationale, setRationale] = useState("");
@@ -191,7 +208,7 @@ function ReviewSession({
   const [current, setCurrent] = useState(artifact?.current);
   if (current !== artifact?.current) {
     setCurrent(artifact?.current);
-    setPreview(undefined);
+    setPreview(artifact?.current ? "retrying" : "unavailable");
     setRange(undefined);
     setLocator("");
     if (basis !== undefined) setBasis(null);
@@ -211,7 +228,7 @@ function ReviewSession({
     const { signal } = controller;
     async function read(a: Artifact) {
       if (!a.current || !readableArtifact(a, projectId, source.id)) {
-        setPreview(null);
+        setPreview("unavailable");
         return;
       }
       try {
@@ -221,9 +238,9 @@ function ReviewSession({
           signal,
         );
         if (!signal.aborted)
-          setPreview(previewMatchesArtifact(result.preview, a) ? result.preview.text : null);
+          setPreview(previewMatchesArtifact(result.preview, a) ? { text: result.preview.text } : "unavailable");
       } catch {
-        if (!signal.aborted) setPreview(null);
+        if (!signal.aborted) setPreview("unavailable");
       }
     }
     void read(artifact);
@@ -232,11 +249,19 @@ function ReviewSession({
   }, [open, attempt, artifact?.current]);
 
   const text = artifact
-    ? (preview ?? "")
-    : typeof source.data.abstract === "string"
+    ? (typeof preview === "object" ? preview.text : "")
+    : !("intake" in source.data) && typeof source.data.abstract === "string"
       ? source.data.abstract
       : "";
-  const prior = review?.current && open ? quote(text, review) : "";
+  // A source may declare full text even when the only selectable field is its
+  // abstract. Conversely, text intake can itself contain just an abstract.
+  const abstractOnly =
+    !artifact || ["abstract", "abstract-only", "abstract-snippet"].includes(resolveReadingScope(source.data).toLowerCase());
+  const hasPassage = review?.start != null && review.end != null;
+  const canLocate = artifact ? artifact.current && !needsPreview : !!text.trim();
+  const reviewCurrent =
+    review?.current && !excluded && (hasPassage ? canLocate : review.verdict === "insufficient");
+  const prior = reviewCurrent && open ? quote(text, review) : "";
   const selected = open && !changed ? quote(text, range) : "";
   const insufficient = verdict === "insufficient";
   const whyLength = Array.from(rationale).length;
@@ -351,14 +376,20 @@ function ReviewSession({
         onClick={() => {
           if (!open && basis === undefined) setBasis(version);
           setOpen(!open);
-          setPreview(undefined);
+          // Drop private text on close. After a failed read, only a matching
+          // preview can restore a passage verdict, even across reopen or retry.
+          setPreview(needsPreview ? "retrying" : undefined);
         }}
       >
         <span aria-hidden="true">{open ? "▾" : "▸"}</span> {c.review}
         {review && (
-          <span className="claim-review-result" data-verdict={review.current ? review.verdict : "stale"}>
-            {!review.current && c.stale + " · "}
-            {c[review.verdict]}
+          <span
+            className="claim-review-result"
+            data-verdict={reviewCurrent ? review.verdict : "stale"}
+            data-scope={reviewCurrent && hasPassage && abstractOnly ? "abstract" : undefined}
+          >
+            {reviewCurrent && hasPassage && (abstractOnly ? c.abstractOnly : c.passage) + " · "}
+            <span>{reviewCurrent ? c[review.verdict] : c.stale}</span>
           </span>
         )}
       </button>
@@ -367,9 +398,11 @@ function ReviewSession({
           <div className="claim-review-panel">
             {review && (
               <div>
-                <strong>{c.previous}</strong> · {review.recorded_at.slice(0, 10)} {review.locator}
+                <strong>{c.previous}</strong>
+                {!reviewCurrent && " · " + c[review.verdict]} · {review.recorded_at.slice(0, 10)} {review.locator}
                 {prior && <blockquote>{prior}</blockquote>}
                 <div>{review.rationale}</div>
+                {!reviewCurrent && !excluded && !changed && <div>{c.reviewAgain}</div>}
               </div>
             )}
             {changed && canReview && status !== "saving" && (
@@ -390,16 +423,16 @@ function ReviewSession({
               </div>
             )}
             {source.data.identity_status !== "verified" && <span>{c.identity}</span>}
-            {artifact && preview === undefined ? (
+            {artifact && (preview === undefined || preview === "retrying") ? (
               <span role="status">{c.loading}</span>
-            ) : artifact && preview === null ? (
+            ) : artifact && preview === "unavailable" ? (
               <div role="alert">
                 {c.loadError}{" "}
                 <button
                   type="button"
                   className="button small secondary"
                   onClick={() => {
-                    setPreview(undefined);
+                    setPreview("retrying");
                     setAttempt((a) => a + 1);
                   }}
                 >
@@ -410,12 +443,12 @@ function ReviewSession({
               <span>{c.noText}</span>
             ) : (
               <label>
-                {artifact ? c.text : c.abstract}
+                {abstractOnly ? c.abstract : c.text}
                 <textarea
                   readOnly
                   rows={5}
                   value={text}
-                  aria-describedby={canReview && revision && !insufficient ? id + "-hint" : undefined}
+                  aria-describedby={!excluded && canReview && revision && !insufficient ? id + "-hint" : undefined}
                   onSelect={(event) => updateSelection(event.currentTarget)}
                   onKeyDown={moveCaret}
                 />
@@ -456,7 +489,7 @@ function ReviewSession({
                   </label>
                 )}
                 <label>
-                  {c.verdict}
+                  {!text.trim() ? c.finding : abstractOnly ? c.abstractVerdict : c.verdict}
                   <select
                     required
                     value={verdict}

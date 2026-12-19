@@ -64,6 +64,7 @@ it("reads only on expand and saves exact raw Unicode offsets, not the passage", 
     .mockResolvedValueOnce(response());
   render(<ClaimReview {...props} artifact={artifact} onSaved={onSaved} review={review} />);
   expect(screen.getByText("Partly supports")).toBeVisible();
+  expect(screen.getByRole("button")).toHaveTextContent("Selected passage · Partly supports");
   expect(request).not.toHaveBeenCalled();
   expand();
   const area = await screen.findByLabelText("Saved text");
@@ -247,4 +248,85 @@ it("keeps a draft when saved text becomes unavailable and requires a fresh selec
   expect(save()).toBeDisabled();
   select(area, 3, 7);
   expect(save()).toBeEnabled();
+});
+
+it.each([
+  ["en", "Abstract only", "Supports", "How does this abstract passage relate to the claim?"],
+  ["zh-TW", "僅摘要", "支持", "這段摘要如何回應主張？"],
+  ["zh-CN", "仅摘要", "支持", "这段摘要如何回应论点？"],
+] as const)("identifies an abstract review even when the source declares full text in %s", (locale, scope, outcome, question) => {
+  const declared = { ...source, data: { ...source.data, reading_scope: "full-text" } };
+  render(<ClaimReview {...props} locale={locale} source={declared} review={{ ...review, verdict: "supported" }} />);
+  const toggle = screen.getByRole("button");
+  expect(toggle).toHaveTextContent(scope + " · " + outcome);
+  fireEvent.click(toggle);
+  expect(screen.getByRole("combobox", { name: question })).toBeVisible();
+});
+
+it("labels an abstract saved through intake, without reading the file until expanded", async () => {
+  const request = vi.spyOn(globalThis, "fetch").mockResolvedValue(response({ ok: true, preview }));
+  const intake = { ...source, data: { reading_scope: "abstract" } };
+  render(<ClaimReview {...props} source={intake} artifact={artifact} review={review} />);
+  expect(screen.getByRole("button")).toHaveTextContent("Abstract only · Partly supports");
+  expect(request).not.toHaveBeenCalled();
+  expand();
+  expect(await screen.findByLabelText("Saved abstract")).toHaveValue("😄\n研究結果\nA");
+  expect(screen.getByText("研究結果")).toBeVisible();
+});
+
+it("keeps an invalidated finding in history without crediting it to the new source", () => {
+  const prior = { ...review, verdict: "supported" as const };
+  const { rerender } = render(<ClaimReview {...props} review={prior} />);
+  const toggle = screen.getByRole("button");
+  expect(toggle).toHaveTextContent("Supports");
+  rerender(<ClaimReview {...props} review={{...prior, current: false}} />);
+  expect(toggle).toHaveTextContent("Needs review");
+  expect(toggle).not.toHaveTextContent(/Supports|Abstract only/);
+  expand();
+  expect(screen.getByText("Previous review").parentElement).toHaveTextContent("Supports");
+  expect(screen.getByText("One group")).toBeVisible();
+  expect(screen.getByText(/Check the current claim against the source again/)).toBeVisible();
+  expect(screen.queryByRole("blockquote")).not.toBeInTheDocument();
+  expect(save()).toBeDisabled();
+});
+
+it("does not credit a previous finding to an excluded source", () => {
+  render(<ClaimReview {...props} excluded review={review} />);
+  expect(screen.getByRole("button")).not.toHaveTextContent("Partly supports");
+  expand();
+  expect(screen.queryByRole("blockquote")).not.toBeInTheDocument();
+  expect(screen.getByText(/Restore this source/)).toBeVisible();
+});
+
+it("does not imply a passage was read for an insufficient review without a selection", () => {
+  const noPassage = { ...review, verdict: "insufficient" as const, start: undefined, end: undefined, locator: "" };
+  render(<ClaimReview {...props} review={noPassage} />);
+  const toggle = screen.getByRole("button");
+  expect(toggle).toHaveTextContent("Insufficient evidence");
+  expect(toggle).not.toHaveTextContent(/Abstract only|Selected passage/);
+});
+
+it("keeps a failed preview out of the support badge across collapse until a matching read", async () => {
+  vi.spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(response({ ok: true, preview: { ...preview, sha256: "wrong" } }))
+    .mockResolvedValueOnce(response({ ok: true, preview }));
+  render(<ClaimReview {...props} artifact={artifact} review={{ ...review, verdict: "supported" }} />);
+  const toggle = screen.getByRole("button");
+  expand();
+  await screen.findByRole("alert");
+  expect(toggle).toHaveTextContent("Needs review");
+  expand();
+  expect(toggle).not.toHaveTextContent("Supports");
+  expand();
+  await screen.findByLabelText("Saved text");
+  expect(toggle).toHaveTextContent("Selected passage · Supports");
+});
+
+it("does not substitute abstract text for a missing saved file", () => {
+  const missing = { ...source, data: { ...source.data, intake: { artifact_id: "missing" } } };
+  render(<ClaimReview {...props} source={missing} review={review} />);
+  expect(screen.getByRole("button")).toHaveTextContent("Needs review");
+  expand();
+  expect(screen.queryByLabelText("Saved abstract")).not.toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Supports" })).toBeDisabled();
 });

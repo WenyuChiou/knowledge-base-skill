@@ -30,6 +30,10 @@
   background: var(--scope-full-bg);
   color: var(--scope-full-fg);
 }
+.claim-review-result[data-verdict="supported"][data-scope="abstract"] {
+  background: var(--scope-abstract-bg);
+  color: var(--scope-abstract-fg);
+}
 .claim-review-result[data-verdict="contradicted"] {
   background: var(--lbl-coral-bg);
   color: var(--lbl-coral-fg);
