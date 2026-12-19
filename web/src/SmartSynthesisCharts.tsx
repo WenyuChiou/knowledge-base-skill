@@ -11,10 +11,14 @@ import {
   recordScopeTone,
 } from "./chartHelpers";
 import { type ScopeTone } from "./LiteratureLibrary";
-import { ResearchFlowSankey } from "./ResearchFlowSankey";
+import { deferPanel } from "./deferPanel";
 import { LiteratureVisualCharts } from "./VisualInsights";
 import { YearCategoryBrickChart } from "./YearCategoryBrickChart";
 import type { Locale, Page, ResearchRecord } from "./types";
+
+const ResearchFlowSankey = deferPanel(
+  () => import("./ResearchFlowSankey").then((module) => module.ResearchFlowSankey),
+);
 
 export interface PrismaFlowDiagramProps {
   allSources: ResearchRecord[];

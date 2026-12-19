@@ -57,8 +57,7 @@ import {
   type MessageKey,
 } from "./i18n";
 import { TaskCard, TaskComposer } from "./Tasks";
-import { ManuscriptTools } from "./ManuscriptTools";
-import { DeliveryPanel, SubmissionReadinessPanel } from "./Delivery";
+import { deferPanel } from "./deferPanel";
 import { WorkspaceHygieneCard } from "./WorkspaceHygieneCard";
 import { ReturningWork } from "./ReturningWork";
 import { AbstractDraftComposer } from "./AbstractDraft";
@@ -83,6 +82,16 @@ import type {
   Workspace,
   Task,
 } from "./types";
+
+const ManuscriptTools = deferPanel(
+  () => import("./ManuscriptTools").then((module) => module.ManuscriptTools),
+);
+const SubmissionReadinessPanel = deferPanel(
+  () => import("./Delivery").then((module) => module.SubmissionReadinessPanel),
+);
+const DeliveryPanel = deferPanel(
+  () => import("./Delivery").then((module) => module.DeliveryPanel),
+);
 
 export interface RecoveredPreparation {
   task: Task;
@@ -2076,6 +2085,8 @@ export function ProjectPages({
 
       <div hidden={page !== "manuscript"} className="page-content">
         <ManuscriptTools
+          when={page === "manuscript"}
+          locale={locale}
           detail={detail}
           writingCapability={workspace.capabilities.writing}
           t={t}
@@ -2257,6 +2268,8 @@ export function ProjectPages({
         </div>
         <div id="review-submission-readiness" tabIndex={-1}>
           <SubmissionReadinessPanel
+            when={page === "review"}
+            locale={locale}
             projectId={detail.project.id}
             projectRevision={detail.revision}
             workspaceRoot={workspace.workspace_root}
@@ -2266,6 +2279,8 @@ export function ProjectPages({
         </div>
         <div id="review-local-delivery" tabIndex={-1}>
           <DeliveryPanel
+            when={page === "review"}
+            locale={locale}
             projectId={detail.project.id}
             tasks={detail.tasks}
             actions={detail.actions ?? []}

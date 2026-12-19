@@ -532,7 +532,7 @@ describe("v1.7.0 UI: Writing 1.8.0 Tools & Submission Readiness", () => {
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
 
-      expect(screen.getByText(tZh("submissionReadinessTitle"))).toBeVisible();
+      expect(await screen.findByText(tZh("submissionReadinessTitle"))).toBeVisible();
       expect(screen.getByText(tZh("waiverHumanUnavailable"))).toBeVisible();
 
       await user.click(

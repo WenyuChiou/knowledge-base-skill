@@ -291,7 +291,7 @@ describe("final workspace regressions", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("preserves server task ordering and places task review before local delivery", () => {
+  it("preserves server task ordering and places task review before local delivery", async () => {
     const orderedTasks = [
       { ...task, id: "newest-task" },
       { ...task, id: "older-task", status: "declined" },
@@ -314,7 +314,7 @@ describe("final workspace regressions", () => {
       name: "Task activity",
       level: 2,
     });
-    const deliveryHeading = screen.getByRole("heading", {
+    const deliveryHeading = await screen.findByRole("heading", {
       name: "Local proposal delivery",
       level: 2,
     });

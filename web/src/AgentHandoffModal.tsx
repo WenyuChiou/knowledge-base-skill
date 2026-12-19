@@ -9,7 +9,7 @@ import {
   RisEndnoteIcon,
 } from "./BrandIcons";
 import { acquireModalBackgroundLock } from "./CommandPalette";
-import { SyncHooksPanel } from "./SyncHooksBar";
+import { DeferredSyncHooksPanel as SyncHooksPanel } from "./deferPanel";
 import {
   buildApaBibliography,
   buildCiteKeyMap,

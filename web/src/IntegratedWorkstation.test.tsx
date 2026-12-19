@@ -169,7 +169,7 @@ describe("Integrated Workstation: Theme, Settings SyncSlot, Visual Overview, Mat
     await user.click(screen.getByRole("button", { name: "Setup" }));
     const settingsDialog = screen.getByRole("dialog", { name: "Setup" });
     expect(within(settingsDialog).getByText(/Quick Sync to Connected Apps/i)).toBeVisible();
-    expect(within(settingsDialog).getByText("Overleaf .bib")).toBeVisible();
+    expect(await within(settingsDialog).findByText("Overleaf .bib")).toBeVisible();
 
     await user.click(within(settingsDialog).getByRole("tab", { name: /Appearance/i }));
     await user.click(within(settingsDialog).getByRole("radio", { name: /繁體中文/ }));
@@ -208,7 +208,7 @@ describe("Integrated Workstation: Theme, Settings SyncSlot, Visual Overview, Mat
     await user.click(screen.getByRole("button", { name: "匯出與同步" }));
     const handoffDialog = screen.getByRole("dialog", { name: "匯出、軟體同步與交接" });
     await user.click(within(handoffDialog).getByRole("tab", { name: "同步至軟體" }));
-    expect(within(handoffDialog).getByRole("button", { name: "產生 NLM 匯入包" })).toBeEnabled();
+    expect(await within(handoffDialog).findByRole("button", { name: "產生 NLM 匯入包" })).toBeEnabled();
     expect(within(handoffDialog).getByRole("button", { name: "預覽同步 (Dry-run)" })).toBeEnabled();
     await user.keyboard("{Escape}");
 

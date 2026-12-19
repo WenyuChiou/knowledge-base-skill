@@ -482,7 +482,7 @@ describe("semantic labels, tag curation, and AI agent handoff exports", () => {
       await user.click(screen.getByRole("button", { name: tEn("handoffOpenButton") }));
       const dialog = screen.getByRole("dialog", { name: tEn("handoffModalTitle") });
       await user.click(within(dialog).getByRole("tab", { name: tEn("handoffTabSync") }));
-      await user.click(within(dialog).getByRole("button", { name: /Upload to NotebookLM/ }));
+      await user.click(await within(dialog).findByRole("button", { name: /Upload to NotebookLM/ }));
 
       await waitFor(() => {
         expect(fetchSpy).toHaveBeenCalledTimes(1);

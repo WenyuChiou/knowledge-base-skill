@@ -229,7 +229,7 @@ describe("YearCategoryBrickChart & computeResearchSankey", () => {
     expect(screen.getByRole("region", { name: "2024" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: /Evidence Flow \(Sankey\)/i }));
-    expect(document.querySelector("svg.sankey-svg")).toHaveAttribute("role", "group");
+    await waitFor(() => expect(document.querySelector("svg.sankey-svg")).toHaveAttribute("role", "group"));
 
     fireEvent.click(screen.getByRole("tab", { name: /PRISMA & Topic Matrix/i }));
     expect(screen.getByText("Evidence gap")).toBeInTheDocument();

@@ -5,7 +5,7 @@ import { discoveryRoute } from "./Discovery";
 import { ComposerSessions } from "./composerSession";
 import { IntegrationsSetup } from "./IntegrationsSetup";
 import { useCompactReadingLayout } from "./readingLayout";
-import { SyncHooksPanel } from "./SyncHooksBar";
+import { DeferredSyncHooksPanel as SyncHooksPanel } from "./deferPanel";
 import { ThemeQuickButton } from "./ThemeToggle";
 import { KeyboardShortcutsModal, WorkstationInspectorRail } from "./WorkstationInspectorRail";
 import {
