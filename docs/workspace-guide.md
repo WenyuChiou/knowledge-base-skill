@@ -116,6 +116,14 @@ test success is separate from real-vault or human acceptance.
 
 ![Concept diagram of the research lifecycle and return paths after changed inputs.](images/workspace-lifecycle.en.png)
 
+### Check a handoff from paper-memory-builder
+
+Open **Evidence** in the selected project. A file such as `.research/projects/study/.paper/claims.yml` appears separately from workspace records. The read-only preview shows the first 20 claims, gaps first. Refresh after editing the file. If more than one project uses the same workspace, keep each paper in its own project folder or explicitly select the intended scope. An ambiguous or disabled paper folder is never a reason to import a different one.
+
+Use **Go to submission checks** and **Check submission readiness** to check the referenced files, figure links and open gaps. A clean format check can coexist with unresolved gaps. A path alone cannot detect a replacement with the same name. For evidence that must stay fixed, record its SHA256 in `artifact_digests` after checking the original. Investigate mismatches before changing a digest.
+
+The file does not create source links or approve research. To record an assessment of a saved passage, use a [workspace claim linked to a source](claim-review.md). For a manuscript, edit the registered file in its editor and check the version shown in Hub before registering changes.
+
 ## Bring your own project
 
 From the `research-hub` checkout, choose `./my-study` as a workspace directory. It can contain existing research files. Every registered file must be inside that root; linked paths and parent traversal are rejected.
