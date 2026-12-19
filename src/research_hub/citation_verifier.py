@@ -30,24 +30,9 @@ except ImportError:  # pragma: no cover - rapidfuzz is a declared dependency
         def token_set_ratio(left: str, right: str) -> float:
             return SequenceMatcher(None, left, right).ratio() * 100.0
 
-        @staticmethod
-        def partial_ratio(left: str, right: str) -> float:
-            if not left or not right:
-                return 0.0
-            short, long = (left, right) if len(left) <= len(right) else (right, left)
-            if short in long:
-                return 100.0
-            best = 0.0
-            win = len(short)
-            for idx in range(0, max(1, len(long) - win + 1)):
-                score = SequenceMatcher(None, short, long[idx : idx + win]).ratio() * 100.0
-                if score > best:
-                    best = score
-            return best
-
     fuzz = _FuzzFallback()
 
-from research_hub.dedup import DedupHit, DedupIndex, normalize_title
+from research_hub.dedup import DedupHit, DedupIndex, normalize_title_unicode
 from research_hub.run_provenance import _has_any_linked_ancestor, _is_linked_node
 from research_hub.security import ValidationError, atomic_write_text, safe_join, validate_slug
 from research_hub.utils.doi import extract_arxiv_id, normalize_doi
@@ -1018,6 +1003,8 @@ def _merge_reference_lists(
     for r in indoc_refs:
         matched_idx: int | None = None
         for idx, existing in enumerate(merged):
+            if _identifier_match(r, existing) is False:
+                continue
             if r["cite_key"] and existing["cite_key"] and r["cite_key"] == existing["cite_key"]:
                 matched_idx = idx
                 break
@@ -1031,7 +1018,7 @@ def _merge_reference_lists(
                 r["title"]
                 and existing["title"]
                 and (not r["year"] or not existing["year"] or r["year"][:4] == existing["year"][:4])
-                and fuzz.token_set_ratio(normalize_title(r["title"]), normalize_title(existing["title"])) >= 88
+                and fuzz.token_set_ratio(normalize_title_unicode(r["title"]), normalize_title_unicode(existing["title"])) >= 88
             ):
                 matched_idx = idx
                 break
@@ -1307,22 +1294,24 @@ def _extract_sentence_citations(sentence: str) -> list[dict[str, Any]]:
 def _match_occurrence_to_ref(
     occ: dict[str, Any],
     references: list[dict[str, Any]],
+    warnings: list[str],
+    occ_id: str,
 ) -> dict[str, Any] | None:
+    def unique(matches: list[dict[str, Any]]) -> dict[str, Any] | None:
+        if len(matches) > 1:
+            warnings.append(f"Ambiguous reference for {occ_id}. Check the citation key or year suffix.")
+        return matches[0] if len(matches) == 1 else None
+
     ckey = occ.get("cite_key", "")
     if ckey:
-        for ref in references:
-            if ref.get("cite_key") == ckey:
-                return ref
-        ckey_low = ckey.lower()
-        for ref in references:
-            if (ref.get("cite_key") or "").lower() == ckey_low:
-                return ref
+        exact = [ref for ref in references if ref.get("cite_key") == ckey]
+        return unique(exact or [
+            ref for ref in references if (ref.get("cite_key") or "").lower() == ckey.lower()
+        ])
 
     rnum = occ.get("ref_number")
     if rnum is not None:
-        for ref in references:
-            if ref.get("ref_number") == rnum:
-                return ref
+        return unique([ref for ref in references if ref.get("ref_number") == rnum])
 
     authors_hint = occ.get("authors_hint") or []
     year_hint = (occ.get("year_hint") or "").strip().lower()
@@ -1356,8 +1345,8 @@ def _match_occurrence_to_ref(
                     if any(_extract_surname(a) == sec for a in (c.get("authors") or []))
                 ]
                 if sec_hits:
-                    return sec_hits[0]
-            return pool[0]
+                    return unique(sec_hits)
+            return unique(pool)
     return None
 
 
@@ -1512,6 +1501,7 @@ def extract_manuscript_citations(
     occurrences: list[dict[str, Any]] = []
     cited_not_in_references: list[dict[str, Any]] = []
     sections_seen: list[str] = []
+    warnings: list[str] = []
 
     for section, block_text in body_blocks:
         if section not in sections_seen:
@@ -1521,7 +1511,7 @@ def extract_manuscript_citations(
             for tok in tokens:
                 occ_id = f"occ-{len(occurrences) + 1}"
                 category, cited_aspect = classify_citation_role(sentence, section)
-                matched_ref = _match_occurrence_to_ref(tok, references)
+                matched_ref = _match_occurrence_to_ref(tok, references, warnings, occ_id)
                 occ = {
                     "occurrence_id": occ_id,
                     "manuscript_section": section,
@@ -1576,7 +1566,7 @@ def extract_manuscript_citations(
         "cited_not_in_references": cited_not_in_references,
         "uncited_references": uncited_references,
         "bib_paths": [str(p) for p in bib_files],
-        "warnings": [],
+        "warnings": warnings,
     }
 
 
@@ -1821,19 +1811,26 @@ def _extract_year_str(val: Any) -> str:
     return m.group(1) if m else ""
 
 
-def _ref_matches_record(ref: dict[str, Any], rec: dict[str, Any]) -> bool:
+def _identifier_match(ref: dict[str, Any], rec: dict[str, Any]) -> bool | None:
+    """A conflicting identifier outweighs any title, file name or library key."""
     ref_doi = normalize_doi(str(ref.get("doi") or ""))
     rec_doi = normalize_doi(str(rec.get("doi") or ""))
-    if ref_doi and rec_doi and ref_doi == rec_doi:
-        return True
+    if ref_doi and rec_doi:
+        return ref_doi == rec_doi
+    ref_arxiv = extract_arxiv_id(str(ref.get("arxiv_id") or ref.get("url") or ""))
+    rec_arxiv = extract_arxiv_id(str(rec.get("arxiv_id") or rec.get("url") or ""))
+    if ref_arxiv and rec_arxiv:
+        return ref_arxiv == rec_arxiv
+    return None
 
-    ref_arxiv = extract_arxiv_id(str(ref.get("arxiv_id") or "") or str(ref.get("url") or ""))
-    rec_arxiv = extract_arxiv_id(str(rec.get("arxiv_id") or "") or str(rec.get("url") or "") or rec_doi)
-    if ref_arxiv and rec_arxiv and ref_arxiv == rec_arxiv:
-        return True
 
-    ref_title = normalize_title(str(ref.get("title") or ""))
-    rec_title = normalize_title(str(rec.get("title") or ""))
+def _ref_matches_record(ref: dict[str, Any], rec: dict[str, Any]) -> bool:
+    match = _identifier_match(ref, rec)
+    if match is not None:
+        return match
+
+    ref_title = normalize_title_unicode(str(ref.get("title") or ""))
+    rec_title = normalize_title_unicode(str(rec.get("title") or ""))
     if ref_title and rec_title:
         ref_year = _extract_year_str(ref.get("year"))
         rec_year = _extract_year_str(rec.get("year"))
@@ -1966,30 +1963,39 @@ def _scan_workspace_sources(project_root: Path) -> list[dict[str, Any]]:
     return corpus
 
 
+def _independent_passages(text: str) -> list[str]:
+    """Exclude metadata and Hub's own citation echoes, leaving the note untouched."""
+    _, body = _parse_frontmatter_dict(text)
+    # Split instead of joining the two sides into an invented contiguous quote.
+    parts = re.split(r"<!-- research-hub:citation-usage:[^:\n]+:start -->", body)
+    passages = [parts[0]]
+    for part in parts[1:]:
+        tail = re.split(r"<!-- research-hub:citation-usage:[^:\n]+:end -->", part, maxsplit=1)
+        if len(tail) == 2:
+            passages.append(tail[1])
+    return [p for p in passages if p.strip()]
+
+
 def _normalize_quote_text(text: str) -> str:
-    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
-    folded = folded.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
-    folded = re.sub(r"[^a-zA-Z0-9]+", " ", folded.lower()).strip()
-    return re.sub(r"\s+", " ", folded)
+    # Preserve script, units, exponents, signs, case and comparison operators.
+    return " ".join(unicodedata.normalize("NFC", text).split())
 
 
 def _check_quote_against_sources(quote: str, source_texts: list[str]) -> bool | None:
-    if not quote or not quote.strip():
-        return None
-    if not source_texts:
+    if not quote or not quote.strip() or not source_texts:
         return None
     norm_quote = _normalize_quote_text(quote)
-    if not norm_quote:
+    if not any(c.isalnum() for c in norm_quote):
         return False
-    for src in source_texts:
-        norm_src = _normalize_quote_text(src)
-        if not norm_src:
-            continue
-        if norm_quote in norm_src:
-            return True
-        if float(fuzz.partial_ratio(norm_quote, norm_src)) >= 88.0:
-            return True
-    return False
+    # Avoid partial words and numeric fragments without requiring whitespace in CJK.
+    before = r"(?<![A-Za-z0-9_])" if norm_quote[0].isascii() and norm_quote[0].isalnum() else ""
+    after = r"(?![A-Za-z0-9_])" if norm_quote[-1].isascii() and norm_quote[-1].isalnum() else ""
+    if norm_quote[0].isdigit():
+        before += r"(?<![+−-])(?<!\d[.,])"
+    if norm_quote[-1].isdigit():
+        after += r"(?![.,]\d|[%‰])"
+    pattern = re.compile(before + re.escape(norm_quote) + after)
+    return any(pattern.search(_normalize_quote_text(src)) for src in source_texts)
 
 
 def _load_enrichment_packet(enrichment: dict[str, Any] | Path | str | None) -> dict[str, Any]:
@@ -2081,7 +2087,7 @@ def _assessment_matches_ref(
     ref_key_val = str(ref.get("ref_key") or ref_id).strip() if ref else ""
     ref_ckey = str(ref.get("cite_key") or "").strip() if ref else ""
     ref_doi = normalize_doi(str(ref.get("doi") or "")) if ref else ""
-    ref_title = normalize_title(str(ref.get("title") or "")) if ref else ""
+    ref_title = normalize_title_unicode(str(ref.get("title") or "")) if ref else ""
 
     item_ref_id = str(item.get("ref_id") or "").strip()
     if item_ref_id and ref_id and item_ref_id == ref_id:
@@ -2101,7 +2107,7 @@ def _assessment_matches_ref(
         return True
 
     if item.get("title") and ref_title:
-        if fuzz.token_set_ratio(normalize_title(str(item.get("title"))), ref_title) >= 88:
+        if fuzz.token_set_ratio(normalize_title_unicode(str(item.get("title"))), ref_title) >= 88:
             return True
 
     return False
@@ -2389,27 +2395,31 @@ def verify_manuscript_citations(
         # Match Obsidian
         obs_hit = next((on for on in obsidian_notes if _ref_matches_record(ref, on)), None)
         if not obs_hit and zot_hit and zot_hit["key"]:
-            obs_hit = next((on for on in obsidian_notes if on["zotero_key"] == zot_hit["key"]), None)
+            obs_hit = next((on for on in obsidian_notes if on["zotero_key"] == zot_hit["key"] and _identifier_match(ref, on) is not False), None)
         ref["obsidian_path"] = str(obs_hit["path"]) if obs_hit else ""
         ref["obsidian_slug"] = obs_hit["slug"] if obs_hit else ""
         ref["obsidian_cluster"] = obs_hit["cluster"] if obs_hit else ""
         ref["obsidian_status"] = obs_hit["status"] if obs_hit else ""
         ref["obsidian_matched"] = bool(obs_hit)
         if obs_hit and obs_hit.get("text"):
-            texts.append(obs_hit["text"])
+            texts.extend(_independent_passages(obs_hit["text"]))
 
         # Match workspace sources/.research
         for ws_src in workspace_sources:
+            if _identifier_match(ref, ws_src) is False:
+                continue
             if _ref_matches_record(ref, ws_src) or (
                 obs_hit and ws_src["slug"] == obs_hit["slug"]
             ) or (
                 ref.get("cite_key") and ref["cite_key"].lower() == ws_src["slug"].lower()
             ):
                 if ws_src.get("text"):
-                    texts.append(ws_src["text"])
+                    texts.extend(_independent_passages(ws_src["text"]))
 
         ref_local_texts[rid] = texts
-        ref["has_local_fulltext"] = bool(texts)
+        ref["has_local_text"] = bool(texts)
+        # A note, extract or attachment key alone cannot establish completeness.
+        ref["has_local_fulltext"] = None if texts else False
 
         if verify_online:
             yr_int = int(ref["year"][:4]) if ref.get("year") and ref["year"][:4].isdigit() else None
@@ -2434,6 +2444,12 @@ def verify_manuscript_citations(
     for occ in extracted["occurrences"]:
         ref = ref_by_id.get(occ["ref_id"]) if occ.get("ref_id") else None
         assessment = _match_assessment(occ, ref, assessments)
+        if assessment and ref and _identifier_match(assessment, ref) is False:
+            warnings.append(f"Ignored assessment with conflicting identifier for {occ['occurrence_id']}")
+            assessment = None
+        if not ref:
+            # A positional ID from an enrichment packet cannot resolve a missing citation.
+            assessment = None
 
         verdict = "unverified_no_fulltext"
         evidence_quote = ""
@@ -2461,10 +2477,14 @@ def verify_manuscript_citations(
             revision_note = str(assessment.get("revision_note") or "").strip()
 
             local_texts = ref_local_texts.get(ref["ref_id"], []) if ref else []
-            if evidence_quote and local_texts:
-                q_ok = _check_quote_against_sources(evidence_quote, local_texts)
-                quote_verified = bool(q_ok)
-                if not quote_verified:
+            if evidence_quote:
+                quote_verified = _check_quote_against_sources(evidence_quote, local_texts)
+                if quote_verified is None:
+                    quote_warnings += 1
+                    warnings.append(f"No local text to check the quote for {occ['occurrence_id']}")
+                    if verdict == "supported":
+                        verdict = "unverified_no_fulltext"
+                elif not quote_verified:
                     quote_warnings += 1
                     warn_msg = (
                         f"Quote verification failed for {ref['ref_id']} ({occ['occurrence_id']}): "

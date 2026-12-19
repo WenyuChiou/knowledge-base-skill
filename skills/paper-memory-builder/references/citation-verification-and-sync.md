@@ -105,7 +105,11 @@ Combine local full text (Zotero PDFs / Obsidian `raw/` notes) with host-native s
 Valid `verdict` values: `"supported"`, `"nuance_needed"`, `"contradicted"`, `"unverified_no_fulltext"`.
 
 **Deterministic Quote Verification (anti-hallucination):**
-When `evidence_quote` is supplied AND local source/full text exists for that reference, `verify-citations` checks normalized substring inclusion or `rapidfuzz.fuzz.partial_ratio >= 88`. If the quote cannot be verified against local text, the engine sets `quote_verified: false` and **automatically downgrades `"supported"` → `"nuance_needed"`** with a warning. Never invent quotes or page numbers.
+Check each proposed `evidence_quote` against the cited version. The local check requires a contiguous Unicode match after NFC and whitespace normalization. It preserves numbers, signs, case and units. Hub-generated citation usage blocks and Markdown frontmatter are excluded. A conflicting DOI takes precedence over similar titles. Resolve ambiguous author-year citations before relying on their assessments.
+
+- `quote_verified: true` indicates a match in available text, which may be a note or excerpt. Check the original passage for meaning and scope before using it.
+- A mismatch changes a proposed `supported` verdict to `nuance_needed`. No readable local text for a supplied quote leaves the check null and changes `supported` to `unverified_no_fulltext`.
+- Without a proposed quote, a supplied verdict remains an assessment. Never describe it as a checked quotation. Never invent quotes or page numbers.
 
 Write local `.paper/` artifacts with `--write-local`:
 

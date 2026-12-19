@@ -156,6 +156,8 @@
         "zotero_item_key": {"type": ["string", "null"]},
         "zotero_pdf_key": {"type": ["string", "null"]},
         "obsidian_note": {"type": ["string", "null"]},
+        "has_local_text": {"type": "boolean", "description": "Local text is available, possibly a note or excerpt."},
+        "has_local_fulltext": {"type": ["boolean", "null"], "description": "Null when the available text has unknown coverage."},
         "verified_online": {"type": ["boolean", "null"]}
       }
     },
@@ -176,7 +178,7 @@
         },
         "verdict": {"$ref": "#/$defs/citationVerdict"},
         "evidence_quote": {"type": ["string", "null"]},
-        "quote_verified": {"type": ["boolean", "null"]},
+        "quote_verified": {"type": ["boolean", "null"], "description": "Exact normalized match in local text. Null if no text or no quote. Semantic support requires separate assessment."},
         "pdf_page": {"type": ["integer", "string", "null"]},
         "section_locator": {"type": ["string", "null"]},
         "revision_note": {"type": ["string", "null"]},
