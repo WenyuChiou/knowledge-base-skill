@@ -1,3 +1,4 @@
+import { PaperImport } from "./PaperImport";
 import { PaperMemory, paperFile, paperLabels } from "./PaperMemory";
 import { ClaimReview } from "./ClaimReview";
 import { LibraryCollection } from "./LibraryCollection";
@@ -1476,6 +1477,27 @@ export function ProjectPages({
           };
           return (
             <>
+              {page === "evidence" && detail.paper_authority?.status === "absent"
+                && detail.paper_authority.warning && detail.paper_authority.configured_scope == null && (
+                  <p className="muted">{pickLocale(locale ?? "en", {
+                    en: "Shared paper files found. To use a separate folder for this project, run this from the workspace root.",
+                    "zh-TW": "找到共用的論文檔案。若要使用此專案的獨立資料夾，請在工作區根目錄執行下列指令。",
+                    "zh-CN": "找到共享的论文文件。若要使用本项目的独立文件夹，请在工作区根目录运行以下命令。",
+                  })} <code>research-hub project paper-authority --root . --project {detail.project.id} --scope project</code></p>
+                )}
+              {page === "evidence" && detail.paper_authority?.status === "absent"
+                && (detail.paper_authority.configured_scope === "project" ||
+                  (detail.paper_authority.configured_scope == null && !detail.paper_authority.warning))
+                && workspace.capabilities.prepare_reconciliation?.workspace_instance_id && (
+                  <PaperImport
+                    key={JSON.stringify([detail.project.id, workspace.capabilities.prepare_reconciliation.workspace_instance_id])}
+                    project={detail.project.id}
+                    title={detail.project.title}
+                    namespace={workspace.capabilities.prepare_reconciliation.workspace_instance_id}
+                    locale={locale}
+                    onSaved={onSaved}
+                  />
+                )}
               {page === "evidence" && file && (
                 <PaperMemory
                   key={JSON.stringify([detail.project.id, file.dir, file.hash, observationRevision])}

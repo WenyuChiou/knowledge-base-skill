@@ -1,0 +1,35 @@
+.paper-import {
+  margin-bottom: 12px;
+  padding: 10px 16px;
+  background: var(--white);
+  border: 1px solid var(--line, #d9d9e0);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.paper-import summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.paper-import-body {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  padding-top: 10px;
+}
+.paper-import-body p {
+  margin: 0;
+}
+.paper-import-body code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.paper-import-body input {
+  display: block;
+  max-width: 100%;
+  margin-top: 6px;
+}
+.paper-import-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}

@@ -280,3 +280,38 @@ it("labels archived historical links while excluding them from active counts", (
     "已排除",
   );
 });
+
+it("offers a scoped import only when project paper files can be activated", () => {
+  const ws = {
+    ...workspace,
+    capabilities: {
+      ...workspace.capabilities,
+      prepare_reconciliation: { version: 1, workspace_instance_id: "ws" },
+    },
+  };
+  const project = (scope: string | null, warning?: string) => ({
+    ...detail,
+    paper_authority: {
+      status: "absent",
+      configured_scope: scope,
+      warning,
+    },
+  });
+  const view = (scope: string | null, warning?: string) => (
+    <ProjectPages
+      {...props}
+      workspace={ws}
+      page="evidence"
+      detail={project(scope, warning)}
+    />
+  );
+  const { rerender } = render(view(null));
+  expect(screen.getByText("匯入研究檔案")).toBeVisible();
+  rerender(view(null, "Shared paper files"));
+  expect(screen.queryByText("匯入研究檔案")).toBeNull();
+  expect(screen.getByText(/共用的論文檔案/)).toBeVisible();
+  rerender(view("project", "No files yet"));
+  expect(screen.getByText("匯入研究檔案")).toBeVisible();
+  rerender(view("none"));
+  expect(screen.queryByText("匯入研究檔案")).toBeNull();
+});
