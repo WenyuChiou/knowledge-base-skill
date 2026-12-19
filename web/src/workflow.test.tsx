@@ -166,10 +166,7 @@ describe("researcher interactions", () => {
     vi.stubGlobal("fetch", fetch);
     render(<App />);
     expect(
-      await screen.findByText("Understand adaptation choices."),
-    ).toBeInTheDocument();
-    expect(
-      within(screen.getByRole("navigation")).getAllByRole("link"),
+      within(await screen.findByRole("navigation")).getAllByRole("link"),
     ).toHaveLength(6);
     for (const link of within(screen.getByRole("navigation")).getAllByRole("link"))
       expect(link).toBeVisible();
@@ -184,6 +181,7 @@ describe("researcher interactions", () => {
     expect(secondaryNavToggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("link", { name: /^Review & delivery/ })).toBeVisible();
     await user.click(screen.getByRole("link", { name: "Overview" }));
+    expect(await screen.findByText("Understand adaptation choices.")).toBeVisible();
     const questionSection = screen.getByText("Record question", {
       selector: "summary",
     });
@@ -227,8 +225,9 @@ describe("researcher interactions", () => {
         return response({ ...detail, tasks: prepared ? [task] : [] });
       });
     vi.stubGlobal("fetch", fetch);
+    window.history.replaceState({}, "", "/#overview");
     render(<App />);
-    await screen.findByText("Understand adaptation choices.");
+    expect(await screen.findByText("Understand adaptation choices.")).toBeVisible();
     await user.click(screen.getByRole("link", { name: /^Review & delivery/ }));
     await user.type(
       screen.getByLabelText(/Instructions and acceptance criteria/),

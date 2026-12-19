@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
 import { Readiness } from "./Pages";
-import { statusLabel, translator } from "./i18n";
+import { projectWarningLabel, statusLabel, translator } from "./i18n";
 import type { ProjectDetail, Workspace } from "./types";
 
 const writingWarning =
@@ -119,6 +119,9 @@ describe("localized readiness and writing-authority warning", () => {
     vi.stubGlobal("fetch", fetch);
     render(<App />);
     await screen.findByText(writingWarning, { exact: true });
+    // Both capability lists now mount when their page is first visited.
+    await user.click(screen.getByRole("link", {name: "Overview"}));
+    await user.click(screen.getByRole("link", {name: /^Review & delivery/}));
     const sidebar = screen
       .getByText("EN", { selector: "button" })
       .closest("aside");
@@ -215,4 +218,10 @@ describe("localized readiness and writing-authority warning", () => {
     await user.click(screen.getByRole("button", { name: "Load sample project" }));
     expect(await screen.findByRole("option", { name: "DEMO: floating-point reading" })).toBeInTheDocument();
   });
+});
+
+it("localizes the precise stale count without dropping unexpected diagnostics", () => {
+  const warning = "Downstream items need review: 3 affected item(s) require re-check.";
+  expect(projectWarningLabel(warning, translator("zh-TW"))).toBe("請重新核對受影響的 3 個項目。");
+  expect(projectWarningLabel(warning + " More.", translator("zh-TW"))).toBe(warning + " More.");
 });

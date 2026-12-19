@@ -146,13 +146,15 @@ describe("read polling recovery", () => {
 
   it("switching project cancels a hung read deadline without stale error", async () => {
     reads.mockImplementationOnce(() => new Promise(() => {}));
+    // Observe the project goal on its visible page, which now mounts on first visit.
+    window.history.replaceState({}, "", "/#overview");
     const view = await mount();
     await advance(3000);
     await act(async () => {
       fireEvent.change(screen.getByRole("combobox", { name: "Choose a project" }), { target: { value: "other" } });
     });
     await advance(READ_TIMEOUT_MS * 2);
-    expect(screen.getByText("Other project goal")).toBeInTheDocument();
+    expect(screen.getByText("Other project goal")).toBeVisible();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(reads).toHaveBeenCalledTimes(1);
     view.unmount();
@@ -230,6 +232,8 @@ describe("read polling recovery", () => {
             reject = no;
           }),
       );
+      // Observe the project goal on its visible page, which now mounts on first visit.
+      window.history.replaceState({}, "", "/#overview");
       const view = await mount();
       await advance(3000);
       const signal = reads.mock.calls[0][0].signal as AbortSignal;
@@ -247,7 +251,7 @@ describe("read polling recovery", () => {
           );
         else reject(new Error("late failure"));
       });
-      expect(screen.getByText("Other project goal")).toBeInTheDocument();
+      expect(screen.getByText("Other project goal")).toBeVisible();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       await advance(60000);
       expect(reads).toHaveBeenCalledTimes(1);
@@ -258,6 +262,8 @@ describe("read polling recovery", () => {
 
   it("ignores a late terminal-task detail refresh after switching projects", async () => {
     let resolve!: (value: Response) => void;
+    // Observe the project goal on its visible page, which now mounts on first visit.
+    window.history.replaceState({}, "", "/#overview");
     const view = await mount();
     reads.mockImplementation(async () =>
       response({ ok: true, task: { ...task, status: "completed" } }),
@@ -280,7 +286,7 @@ describe("read polling recovery", () => {
     await act(async () => {
       resolve(response({ ...detail, tasks: [] }));
     });
-    expect(screen.getByText("Other project goal")).toBeInTheDocument();
+    expect(screen.getByText("Other project goal")).toBeVisible();
     await advance(60000);
     expect(reads).toHaveBeenCalledTimes(1);
     view.unmount();

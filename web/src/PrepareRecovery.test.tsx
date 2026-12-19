@@ -9,6 +9,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { getFormField, findFormField } from "./test-helpers/workspaceQueries";
 import { translator } from "./i18n";
 const t = translator("en");
 const namespace = "11111111-1111-4111-8111-111111111111";
@@ -80,11 +81,11 @@ async function selectAndPrepare() {
     await screen.findByRole("button", { name: t("abstractOpen") }),
   );
   await user.selectOptions(
-    screen.getByLabelText(t("abstractChooseFile")),
+    getFormField(t("abstractChooseFile")),
     artifact.id,
   );
   await user.click(screen.getByRole("button", { name: t("abstractReadText") }));
-  const area = (await screen.findByLabelText(
+  const area = (await findFormField(
     t("abstractText"),
   )) as HTMLTextAreaElement;
   act(() => {
@@ -486,7 +487,9 @@ it("opens the exact recovered task while the bulk refresh is still pending", asy
     );
   });
   expect(targetWhilePending).not.toBeNull();
-  expect(await screen.findByText("Refreshed project goal")).toBeInTheDocument();
+  // Confirm the refreshed goal on the visible overview, not in an inactive tree.
+  await userEvent.click(document.querySelector<HTMLAnchorElement>('#workspace-navigation a[href="#overview"]')!);
+  expect(await screen.findByText("Refreshed project goal")).toBeVisible();
   expect(
     fetch.mock.calls.some((call) => String(call[0]).endsWith("/run")),
   ).toBe(false);
@@ -517,11 +520,11 @@ it("explicit separate intent is required after park; late old result cannot reta
     1,
   );
   fireEvent.click(screen.getByText(t("recoverySeparate")));
-  expect(screen.getByLabelText(t("abstractChooseFile"))).toBeEnabled();
+  expect(getFormField(t("abstractChooseFile"))).toBeEnabled();
   expect(
     screen.getByRole("button", { name: t("abstractPrepare") }),
   ).toBeDisabled();
-  fireEvent.change(screen.getByLabelText(t("abstractPurpose")), {
+  fireEvent.change(getFormField(t("abstractPurpose")), {
     target: { value: "New separate purpose" },
   });
   await userEvent.click(screen.getByRole("link", { name: "Manuscript" }));
@@ -529,7 +532,7 @@ it("explicit separate intent is required after park; late old result cannot reta
   fireEvent.click(screen.getByText(t("prepareCheck")));
   await screen.findByText(t("prepareOpenRecovered"));
   expect(location.hash).toBe("#manuscript");
-  expect(screen.getByLabelText(t("abstractPurpose"))).toHaveValue(
+  expect(getFormField(t("abstractPurpose"))).toHaveValue(
     "New separate purpose",
   );
   expect(fetch.mock.calls.filter((c) => c[1]?.method === "POST")).toHaveLength(
