@@ -1,4 +1,5 @@
 .paper-memory {
+  margin-bottom: 16px;
   padding: 16px 18px;
   border: 1px solid var(--line, #d9d9e0);
   border-radius: 12px;
@@ -42,4 +43,11 @@
 .file-claim div {
   flex-basis: 100%;
   font-size: 0.9rem;
+}
+
+.paper-memory-title .has-gaps {
+  padding: 1px 9px;
+  border-radius: 6px;
+  background: var(--lbl-amber-bg);
+  color: var(--lbl-amber-fg);
 }

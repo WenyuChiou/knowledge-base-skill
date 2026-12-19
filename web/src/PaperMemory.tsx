@@ -148,7 +148,7 @@ export function PaperMemory({
         </h3>
         {result?.state === "available" && (
           <>
-            <strong>
+            <strong className={result.counts.gap ? "has-gaps" : undefined}>
               {c.gap} {result.counts.gap}
             </strong>
             <span>
@@ -183,7 +183,7 @@ export function PaperMemory({
           <p className="small muted">{c.note}</p>
         </>
       )}
-      <code>{dir}/claims.yml</code>
+      <code>{dir}/<wbr />claims.yml</code>
     </section>
   );
 }

@@ -512,7 +512,6 @@ export interface ResearchStageStepperProps {
   onNavigate: (page: Page) => void;
 }
 
-const MANUSCRIPT_ROLES = new Set(["main_manuscript", "supplement", "reviewer_response"]);
 const STAGE4_ARTIFACT_ROLES = new Set(["main_manuscript", "supplement", "reviewer_response", "figure", "table"]);
 
 export function ResearchStageStepper({
@@ -565,13 +564,14 @@ export function ResearchStageStepper({
   );
   const authorityBound = hasBoundState && !authorityStale;
   const activeManuscriptArtifacts = artifacts
-    ? artifacts.filter((a) => MANUSCRIPT_ROLES.has(a.role) && a.current !== false).length
+    ? artifacts.filter((a) => a.role === "main_manuscript" && a.current === true).length
     : Array.isArray(manuscript?.artifacts)
       ? manuscript.artifacts.filter(
           (a) =>
             Boolean(
               a &&
                 typeof a === "object" &&
+                (a as Record<string, unknown>).role === "main_manuscript" &&
                 (a as Record<string, unknown>).status === "ACTIVE",
             ),
         ).length

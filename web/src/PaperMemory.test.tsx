@@ -23,7 +23,12 @@ const sha = "a".repeat(64);
 const dir = ".research/projects/one/.paper";
 const detail: ProjectDetail = {
   ok: true,
-  project: { id: "one", title: "Synthesis", archetype: "review", goal: "Check claims" },
+  project: {
+    id: "one",
+    title: "Synthesis",
+    archetype: "review",
+    goal: "Check claims",
+  },
   records: [],
   artifacts: [],
   tasks: [],
@@ -187,4 +192,91 @@ describe("Paper memory and workspace evidence", () => {
     expect(risk.singleSourceClaims).toEqual(claims);
     expect(risk.abstractOnlyClaims).toEqual(claims);
   });
+});
+
+it("retries an unavailable preview on project refresh with an unchanged file", async () => {
+  const read = vi
+    .spyOn(client, "api")
+    .mockRejectedValueOnce(new Error("interrupted"))
+    .mockResolvedValue(response);
+  const { container, rerender } = render(
+    <ProjectPages {...props} detail={detail} page="evidence" />,
+  );
+  await waitFor(() =>
+    expect(container.querySelector(".paper-memory [role=alert]")).toBeVisible(),
+  );
+  rerender(
+    <ProjectPages
+      {...props}
+      detail={detail}
+      page="evidence"
+      observationRevision={1}
+    />,
+  );
+  expect(await screen.findByText("能否重現？")).toBeVisible();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("does not call an auxiliary file the main draft", () => {
+  const item = {
+    id: "f",
+    role: "supplement",
+    path: "appendix.md",
+    current: true,
+    sha256: sha,
+    registered_at: "2026-01-01",
+  };
+  const { rerender } = render(
+    <ProjectPages
+      {...props}
+      page="overview"
+      detail={{ ...detail, artifacts: [item] }}
+    />,
+  );
+  expect(screen.queryByText("已登錄文稿")).toBeNull();
+  rerender(
+    <ProjectPages
+      {...props}
+      page="overview"
+      detail={{ ...detail, artifacts: [{ ...item, role: "main_manuscript" }] }}
+    />,
+  );
+  expect(screen.getByText("已登錄文稿")).toBeVisible();
+});
+
+it("labels archived historical links while excluding them from active counts", () => {
+  const records = [
+    {
+      id: "a",
+      kind: "source",
+      data: { title: "Archived title", archived: true },
+    },
+    { id: "b", kind: "source", data: { title: "Excluded title" } },
+    {
+      id: "s",
+      kind: "screening",
+      data: { source_id: "b", decision: "exclude", rationale: "out of scope" },
+    },
+    {
+      id: "q",
+      kind: "claim",
+      data: { text: "Original", source_ids: ["a", "b"] },
+    },
+  ];
+  const { container } = render(
+    <ProjectPages
+      {...props}
+      page="evidence"
+      detail={{ ...detail, paper_authority: null, records }}
+    />,
+  );
+  expect(
+    screen.getByText("無有效來源連結").nextElementSibling,
+  ).toHaveTextContent("1");
+  expect(container.querySelector(".evidence-source-list")).toHaveTextContent(
+    "已封存",
+  );
+  expect(container.querySelector(".evidence-source-list")).toHaveTextContent(
+    "已排除",
+  );
 });

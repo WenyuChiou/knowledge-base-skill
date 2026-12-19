@@ -1094,7 +1094,7 @@ export const zhCN: Record<MessageKey, string> = {
   evidenceTotalClaims: "论点总数",
   evidenceSupportedClaims: "已关联来源",
   evidenceAbstractCaution: "含未声明全文的来源",
-  evidenceUnsupportedClaims: "未关联来源",
+  evidenceUnsupportedClaims: "无有效来源关联",
   evidenceJumpToPaper: "在阅读视图中打开",
   evidenceClaimLabel: "论点",
   evidenceSelectSourcesHint: "选择相关文献，也可纳入反证。",

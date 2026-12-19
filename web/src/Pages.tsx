@@ -17,7 +17,7 @@ export {
   type QuickPasteResult,
 };
 import { buildShortCiteKeyMap, formatShortCiteKey } from "./citations";
-import { applySourceCurations, buildLiteratureSummaryStats, categoryName, latestScreeningMap, readingScopeTone, screeningDecisionFor, type ScopeTone } from "./LiteratureLibrary";
+import { applySourceCurations, buildLiteratureSummaryStats, categoryName, latestScreeningMap, readingScopeTone, type ScopeTone } from "./LiteratureLibrary";
 import {
   claimEvidenceProgress,
   eligibleClaimSources,
@@ -1478,7 +1478,7 @@ export function ProjectPages({
             <>
               {page === "evidence" && file && (
                 <PaperMemory
-                  key={JSON.stringify([detail.project.id, file.dir, file.hash])}
+                  key={JSON.stringify([detail.project.id, file.dir, file.hash, observationRevision])}
                   project={detail.project.id}
                   dir={file.dir}
                   hash={file.hash}
@@ -1600,6 +1600,13 @@ export function ProjectPages({
                                             </button>
                                           )}
                                           <div className="evidence-source-badges">
+                                            {!eligible.has(source.id) && (
+                                              <span className="badge warn">
+                                                {source.data.archived === true
+                                                  ? pickLocale(locale ?? "en", { en: "Archived", "zh-TW": "已封存", "zh-CN": "已归档" })
+                                                  : t("catalogExcludedTab")}
+                                              </span>
+                                            )}
                                             {showKey && (
                                               <button
                                                 type="button"
@@ -1644,7 +1651,7 @@ export function ProjectPages({
                                             : source}
                                           artifact={file}
                                           review={reviewByLink.get(record.id + "/" + source.id)}
-                                          excluded={source.data.archived === true || screeningDecisionFor(source, screened) === "exclude"}
+                                          excluded={!eligible.has(source.id)}
                                           canReview={workspace.capabilities.approval.status === "available"}
                                           locale={locale ?? "en"}
                                           onSaved={() => onSaved(t("saved"))}
