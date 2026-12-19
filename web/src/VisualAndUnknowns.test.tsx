@@ -548,7 +548,7 @@ describe("CommandPalette & Ctrl+K Shortcut", () => {
         m2.remove();
       }
 
-      // Archived full-text source retained in computeResearchBlindSpots preserves claim full-text grounding
+      // An archived link remains in history but cannot hide the single active abstract.
       const archivedFullSrc: ResearchRecord = {
         id: "src-arch-ft",
         kind: "source",
@@ -570,8 +570,16 @@ describe("CommandPalette & Ctrl+K Shortcut", () => {
         [mixedClaim],
       );
       expect(archivedSpot.unlinkedClaims).toHaveLength(0);
-      expect(archivedSpot.abstractOnlyClaims).toHaveLength(0);
-      expect(archivedSpot.singleSourceClaims).toHaveLength(0);
+      expect(archivedSpot.abstractOnlyClaims).toEqual([mixedClaim]);
+      expect(archivedSpot.singleSourceClaims).toEqual([mixedClaim]);
+      expect(mixedClaim.data.source_ids).toEqual(["src-arch-ft", "src-act-abs"]);
+      const restored = computeResearchBlindSpots(
+        [{...archivedFullSrc, data:{...archivedFullSrc.data, archived:false}}, activeAbsSrc],
+        [],
+        [mixedClaim],
+      );
+      expect(restored.abstractOnlyClaims).toHaveLength(0);
+      expect(restored.singleSourceClaims).toHaveLength(0);
     } finally {
       // @ts-expect-error cleanup test prototype spy
       delete HTMLElement.prototype.scrollIntoView;

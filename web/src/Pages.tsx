@@ -1,3 +1,4 @@
+import { PaperMemory, paperFile, paperLabels } from "./PaperMemory";
 import { ClaimReview } from "./ClaimReview";
 import { LibraryCollection } from "./LibraryCollection";
 import {
@@ -19,6 +20,7 @@ import { buildShortCiteKeyMap, formatShortCiteKey } from "./citations";
 import { applySourceCurations, buildLiteratureSummaryStats, categoryName, latestScreeningMap, readingScopeTone, screeningDecisionFor, type ScopeTone } from "./LiteratureLibrary";
 import {
   claimEvidenceProgress,
+  eligibleClaimSources,
   EvidenceBlindSpotRadar,
   ResearchStageStepper,
 } from "./VisualInsights";
@@ -210,6 +212,7 @@ export function ProjectPages({
   onLiteratureViewModeChange,
   requestedLiteratureView,
 }: PagesProps) {
+  const file = paperFile(detail.paper_authority);
   const [claimLimit, setClaimLimit] = useState(20);
   // A direct jump can land beyond the initial batch. Keep its editor mounted
   // even after a second jump, without rendering all intervening cards.
@@ -519,7 +522,7 @@ export function ProjectPages({
   const claimProgress = useMemo(
     () => claimEvidenceProgress(
       records("claim"), allCuratedSources,
-      detail.stale_impact, detail.stage_gates, reviewByLink,
+      detail.stale_impact, detail.stage_gates, reviewByLink, records("screening"),
     ),
     [records, allCuratedSources, detail.stale_impact, detail.stage_gates, reviewByLink],
   );
@@ -697,6 +700,9 @@ export function ProjectPages({
         onReview={(taskId) => navigate("review", `review-task-${taskId}`)}
       />
       <WorkspacePage active={page === "overview"}>{() => <>
+        {file && <button className="button secondary small" type="button" onClick={() => navigate("evidence")}>
+          {paperLabels(locale).open} · claims.yml
+        </button>}
         {page === "overview" &&
           (() => {
             const staleCount = detail.stale_impact?.stale_count ?? 0;
@@ -1447,17 +1453,14 @@ export function ProjectPages({
           const violations = new Map(detail.stage_gates?.claim_grounding?.violations?.map((v) => [v.claim_id, v]));
           const artifactsById = new Map(detail.artifacts.map((a) => [a.id, a]));
           const screened = latestScreeningMap(detail.records);
+          const eligible = eligibleClaimSources(allCuratedSources, screened);
           const remaining = claimRecords.slice(claimLimit).filter((r) => !revealed.has(r.id)).length;
           let cautionCount = 0;
           for (const cl of claimRecords) {
             const ids = Array.isArray(cl.data.source_ids) ? cl.data.source_ids : [];
-            if (ids.length > 0) {
-              if (!ids.some((id) => curatedById.has(String(id)))) continue;
-              const hasNonFullText = ids.some((id) => {
-                const s = curatedById.get(String(id));
-                return !s || readingScopeTone(s) !== "full";
-              });
-              if (hasNonFullText) cautionCount++;
+            const linked = ids.filter((id) => eligible.has(String(id)));
+            if (linked.some((id) => readingScopeTone(eligible.get(String(id))!) !== "full")) {
+              cautionCount++;
             }
           }
           const unlinkedCount = claimRecords.length - linkedCount;
@@ -1473,7 +1476,17 @@ export function ProjectPages({
           };
           return (
             <>
-              {page === "evidence" && (
+              {page === "evidence" && file && (
+                <PaperMemory
+                  key={JSON.stringify([detail.project.id, file.dir, file.hash])}
+                  project={detail.project.id}
+                  dir={file.dir}
+                  hash={file.hash}
+                  locale={locale}
+                  onCheck={() => navigate("review", "review-submission-readiness")}
+                />
+              )}
+              {page === "evidence" && (claimRecords.length > 0 || curatedActiveSources.length > 0) && (
                 <EvidenceBlindSpotRadar
                   sources={allCuratedSources}
                   screenings={records("screening")}
@@ -1487,10 +1500,10 @@ export function ProjectPages({
               )}
               <div className="page-grid">
                 <Panel
-                  title={t("claims")}
+                  title={file ? paperLabels(locale).workspace : t("claims")}
                   meta={<span className="count">{claimRecords.length}</span>}
                 >
-                  <dl className="evidence-summary-inline">
+                  {(!file || claimRecords.length > 0) && <dl className="evidence-summary-inline">
                     <div>
                       <dt>{t("evidenceTotalClaims")}</dt>
                       <dd>{claimRecords.length}</dd>
@@ -1507,7 +1520,7 @@ export function ProjectPages({
                       <dt>{t("evidenceUnsupportedClaims")}</dt>
                       <dd>{unlinkedCount}</dd>
                     </div>
-                  </dl>
+                  </dl>}
                   {claimRecords.length ? (
                     <div className="record-list evidence-claim-list">
                       {claimRecords.map((record, index) => {
@@ -1664,7 +1677,11 @@ export function ProjectPages({
                       )}
                     </div>
                   ) : (
-                    <EmptyState>{t("noClaims")}</EmptyState>
+                    <EmptyState>{file ? pickLocale(locale ?? "en", {
+                      en: "You can record separate workspace claims linked to your sources.",
+                      "zh-TW": "可另外記錄工作區主張並連結來源。",
+                      "zh-CN": "可单独记录工作区论点并关联来源。",
+                    }) : t("noClaims")}</EmptyState>
                   )}
                 </Panel>
                 <Panel title={t("addClaim")}>

@@ -78,8 +78,9 @@ export function claimEvidenceProgress(
   staleImpact?: StaleImpactSummary | null,
   stageGates?: StageGatesSummary | null,
   reviews?: ReadonlyMap<string, ClaimReviewEntry>,
+  screenings: ResearchRecord[] = [],
 ) {
-  const byId = new Map(sources.map((source) => [source.id, source]));
+  const byId = eligibleClaimSources(sources, resolveScreeningMap(screenings));
   const invalid = new Set([
     ...(staleImpact?.stale_claim_ids ?? []),
     ...(staleImpact?.stale_nodes ?? []).filter((n) => n.kind === "claim").map((n) => n.id),
@@ -123,6 +124,12 @@ export function claimEvidenceProgress(
   return { linked, supported, manualSupport, firstReviewId: conflictId ?? firstReviewId };
 }
 
+export function eligibleClaimSources(sources: ResearchRecord[], decisions: Map<string, ResearchRecord>) {
+  return new Map(sources.filter((s) =>
+    s.data.archived !== true && effectiveScreeningDecision(s, decisions) !== "exclude"
+  ).map((s) => [s.id, s]));
+}
+
 export interface ResearchBlindSpots {
   unlinkedClaims: ResearchRecord[];
   abstractOnlyClaims: ResearchRecord[];
@@ -147,8 +154,8 @@ export function computeResearchBlindSpots(
   claims: ResearchRecord[],
 ): ResearchBlindSpots {
   const activeSources = sources.filter((s) => s.data.archived !== true);
-  const sourceById = new Map(sources.map((s) => [s.id, s]));
   const screeningMap = resolveScreeningMap(screenings);
+  const sourceById = eligibleClaimSources(sources, screeningMap);
 
   const includedSources = activeSources.filter(
     (s) => effectiveScreeningDecision(s, screeningMap) === "include",
@@ -186,7 +193,7 @@ export function computeResearchBlindSpots(
   );
 
   let robustnessScore = 0;
-  if (activeSources.length > 0 || claims.length > 0) {
+  if (claims.length > 0) {
     const rUnlinked = claims.length > 0 ? unlinkedClaims.length / claims.length : 0;
     const rAbstract = claims.length > 0 ? abstractOnlyClaims.length / claims.length : 0;
     const rSingle = claims.length > 0 ? singleSourceClaims.length / claims.length : 0;
@@ -195,14 +202,9 @@ export function computeResearchBlindSpots(
     const rMeta =
       includedSources.length > 0 ? metadataGapSources.length / includedSources.length : 0;
 
-    if (claims.length === 0) {
-      const litPenalty = rUncited * 25 + rMeta * 25;
-      robustnessScore = Math.max(0, Math.min(100, Math.round(60 - litPenalty)));
-    } else {
-      const penalty =
-        rUnlinked * 65 + rAbstract * 35 + rSingle * 20 + rUncited * 25 + rMeta * 20;
-      robustnessScore = Math.max(0, Math.min(100, Math.round(100 - penalty)));
-    }
+    const penalty =
+      rUnlinked * 65 + rAbstract * 35 + rSingle * 20 + rUncited * 25 + rMeta * 20;
+    robustnessScore = Math.max(0, Math.min(100, Math.round(100 - penalty)));
   }
 
   return {
@@ -232,7 +234,7 @@ interface VisualInsightsCopy {
   includedRatio: (inc: number, total: number) => string;
   claimsRatio: (linked: number, total: number) => string;
   manuscriptReady: string;
-  manuscriptDraftBound: string;
+  manuscriptRegistered: string;
   manuscriptAuthorityBound: string;
   manuscriptNeedsReview: string;
   manuscriptStaleAfterDelivery: string;
@@ -301,7 +303,7 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     includedRatio: (inc: number, total: number) => `納入 ${inc}/${total}`,
     claimsRatio: (linked: number, total: number) => `已連結 ${linked}/${total}`,
     manuscriptReady: "已就緒",
-    manuscriptDraftBound: "已綁定文稿",
+    manuscriptRegistered: "已登錄文稿",
     manuscriptAuthorityBound: "已綁定權威",
     manuscriptNeedsReview: "權威待檢核",
     manuscriptStaleAfterDelivery: "交付後已有變更",
@@ -349,7 +351,7 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     healthyToggleHide: "收合無風險",
     compactHighRiskPill: (n: number) => `${n} 高風險`,
     compactCautionPill: (n: number) => `${n} 需留意`,
-    compactClearPill: "無風險",
+    compactClearPill: "工作區紀錄未見缺漏",
     compactDetailsShow: "展開詳情",
     compactDetailsHide: "收合",
     compactRiskDetailsLabel: "風險明細",
@@ -369,7 +371,7 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     includedRatio: (inc: number, total: number) => `纳入 ${inc}/${total}`,
     claimsRatio: (linked: number, total: number) => `已关联 ${linked}/${total}`,
     manuscriptReady: "已就绪",
-    manuscriptDraftBound: "已绑定文稿",
+    manuscriptRegistered: "已登记文稿",
     manuscriptAuthorityBound: "已绑定权威状态",
     manuscriptNeedsReview: "权威状态待核查",
     manuscriptStaleAfterDelivery: "交付后已有变更",
@@ -417,7 +419,7 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     healthyToggleHide: "收起无风险",
     compactHighRiskPill: (n: number) => `${n} 高风险`,
     compactCautionPill: (n: number) => `${n} 需留意`,
-    compactClearPill: "无风险",
+    compactClearPill: "工作区记录未见缺漏",
     compactDetailsShow: "展开详情",
     compactDetailsHide: "收起",
     compactRiskDetailsLabel: "风险明细",
@@ -437,7 +439,7 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     includedRatio: (inc: number, total: number) => `${inc}/${total} in`,
     claimsRatio: (linked: number, total: number) => `${linked}/${total} linked`,
     manuscriptReady: "Ready",
-    manuscriptDraftBound: "Draft bound",
+    manuscriptRegistered: "Draft registered",
     manuscriptAuthorityBound: "Authority bound",
     manuscriptNeedsReview: "Needs review",
     manuscriptStaleAfterDelivery: "Stale after delivery",
@@ -485,7 +487,7 @@ const COPY: Record<Locale, VisualInsightsCopy> = {
     healthyToggleHide: "Hide clear",
     compactHighRiskPill: (n: number) => `${n} high risk`,
     compactCautionPill: (n: number) => `${n} caution`,
-    compactClearPill: "All clear",
+    compactClearPill: "No workspace record gaps flagged",
     compactDetailsShow: "Details",
     compactDetailsHide: "Hide",
     compactRiskDetailsLabel: "Risk details",
@@ -552,7 +554,7 @@ export function ResearchStageStepper({
   const decidedCount = includedCount + excludedCount;
 
   const totalClaims = claims.length;
-  const { linked, supported, manualSupport } = progress ?? claimEvidenceProgress(claims, sources, staleImpact, stageGates);
+  const { linked, supported, manualSupport } = progress ?? claimEvidenceProgress(claims, sources, staleImpact, stageGates, undefined, screenings);
 
   const hasBoundState = Boolean(manuscript && Object.keys(manuscript).length > 0);
   const authorityStale = warnings.some((w) =>
@@ -744,7 +746,7 @@ export function ResearchStageStepper({
     : completedDeliveries > 0
       ? c.manuscriptReady
       : activeManuscriptArtifacts > 0
-        ? c.manuscriptDraftBound
+        ? c.manuscriptRegistered
         : authorityBound
           ? c.manuscriptAuthorityBound
           : outlines.length > 0
@@ -1162,6 +1164,12 @@ export function EvidenceBlindSpotRadar({
   const [compactExpanded, setCompactExpanded] = useState(false);
   const [showHealthyInCompact, setShowHealthyInCompact] = useState(false);
   const report = computeResearchBlindSpots(sources, screenings, claims);
+  const canScore = report.totalClaims > 0;
+  const unassessed = pickLocale(locale, {
+    en: "No workspace claims to assess",
+    "zh-TW": "尚無工作區主張可評估",
+    "zh-CN": "暂无工作区论点可评估",
+  });
   const suppressEvidenceLink = hideEvidenceLink || currentPage === "evidence";
 
   const scoreState: RiskSeverity =
@@ -1314,7 +1322,7 @@ export function EvidenceBlindSpotRadar({
                     <span>{c.compactCautionPill(cautionQuadrantCount)}</span>
                   </button>
                 )}
-                {highRiskQuadrantCount === 0 &&
+                {canScore && highRiskQuadrantCount === 0 &&
                   cautionQuadrantCount === 0 &&
                   report.unlinkedClaims.length === 0 && (
                   <button
@@ -1328,7 +1336,7 @@ export function EvidenceBlindSpotRadar({
                   </button>
                 )}
               </div>
-              <span
+              {!canScore ? <span className="small muted">{unassessed}</span> : <span
                 className={`vr-radar-score-pill is-${scoreState}`}
                 aria-label={`${c.robustnessLabel} ${report.robustnessScore}%`}
               >
@@ -1337,7 +1345,7 @@ export function EvidenceBlindSpotRadar({
                 <strong className="vr-radar-health-score">
                   {report.robustnessScore}%
                 </strong>
-              </span>
+              </span>}
               <button
                 type="button"
                 className="button secondary small vr-radar-compact-toggle"
@@ -1347,7 +1355,7 @@ export function EvidenceBlindSpotRadar({
                 {compactExpanded ? c.compactDetailsHide : c.compactDetailsShow}
               </button>
             </>
-          ) : (
+          ) : !canScore ? <span className="small muted">{unassessed}</span> : (
             <div className="vr-radar-health">
               <div className="vr-radar-health-top">
                 <span className={`vr-led is-${scoreState}`} aria-hidden="true" />
