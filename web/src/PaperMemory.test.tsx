@@ -315,3 +315,78 @@ it("offers a scoped import only when project paper files can be activated", () =
   rerender(view("none"));
   expect(screen.queryByText("匯入研究檔案")).toBeNull();
 });
+
+describe("Local import receipt", () => {
+  it("compares only on request, separates originals and working copies, and clears results on refresh", async () => {
+    const read = vi.spyOn(client, "api").mockImplementation(async (path) =>
+      path.endsWith("paper-memory")
+        ? response
+        : {
+            state: "changed",
+            files: [
+              {
+                kind: "original",
+                name: "claims.yml",
+                status: "match",
+                expected_sha256: sha,
+                observed_sha256: sha,
+              },
+              {
+                kind: "working",
+                name: "claims.yml",
+                status: "changed",
+                expected_sha256: sha,
+                observed_sha256: "b".repeat(64),
+              },
+              {
+                kind: "attachment",
+                name: "notes.bib",
+                status: "missing",
+                expected_sha256: sha,
+                observed_sha256: null,
+              },
+            ],
+          },
+    );
+    const { rerender } = render(
+      <ProjectPages {...props} detail={detail} page="evidence" />,
+    );
+    await screen.findByText("能否重現？");
+    const url = "/projects/one/paper-import-check";
+    expect(read.mock.calls.some((call) => call[0] === url)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "核對匯入檔案" }));
+    expect(await screen.findByText("有 2 份檔案需檢查")).toBeVisible();
+    expect(read).toHaveBeenCalledWith(url, undefined, expect.anything());
+    expect(screen.getByText("原始清單 · claims.yml")).toBeInTheDocument();
+    expect(screen.getByText("工作副本 · claims.yml")).toBeInTheDocument();
+    expect(screen.getByText("附件 · notes.bib")).toBeInTheDocument();
+    expect(screen.getByText("b".repeat(64))).toBeInTheDocument();
+    rerender(
+      <ProjectPages
+        {...props}
+        detail={detail}
+        page="evidence"
+        observationRevision={3}
+      />,
+    );
+    expect(screen.queryByText("有 2 份檔案需檢查")).toBeNull();
+  });
+  it("allows a recheck if claims.yml is missing and reports an absent baseline", async () => {
+    vi.spyOn(client, "api").mockResolvedValue({
+      state: "no_baseline",
+      files: [],
+    });
+    render(
+      <ProjectPages
+        {...props}
+        detail={{
+          ...detail,
+          paper_authority: { status: "active", scope: "project", files: {} },
+        }}
+        page="evidence"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "核對匯入檔案" }));
+    expect(await screen.findByText(/沒有匯入紀錄/)).toBeVisible();
+  });
+});

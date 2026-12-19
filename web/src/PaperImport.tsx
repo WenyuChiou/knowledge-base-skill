@@ -1,3 +1,4 @@
+import { ImportCheck } from "./ImportCheck";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, segment } from "./api";
 import { pickLocale } from "./i18n";
@@ -18,7 +19,7 @@ const copy = {
     gaps: "證據缺口",
     drafts: "草稿",
     files: "檔案與版本",
-    note: "保留原始檔，另建專案內的引用路徑。只核對檔案連結，不會建立工作區主張或驗證原文。",
+    note: "原始清單存入 originals/，附件存入 evidence/。只調整工作副本的引用路徑，不會驗證原文或建立工作區主張。",
     selection:
       "請只選有效的主張、圖表清單與所引用的非空附件，勿重複或加選其他檔案。附件限 BIB、TXT、MD、CSV、TSV、PNG、JPG、JPEG、PDF。",
     done: "研究檔案已匯入。",
@@ -44,7 +45,7 @@ const copy = {
     gaps: "证据缺口",
     drafts: "草稿",
     files: "文件与版本",
-    note: "保留原始文件，另建项目内的引用路径。只核对文件链接，不会创建工作区论点或验证原文。",
+    note: "原始清单存入 originals/，附件存入 evidence/。只调整工作副本的引用路径，不会验证原文或创建工作区论点。",
     selection:
       "请仅选择有效的论点、图表清单和所引用的非空附件，勿重复或加选其他文件。附件限 BIB、TXT、MD、CSV、TSV、PNG、JPG、JPEG、PDF。",
     done: "研究文件已导入。",
@@ -70,7 +71,7 @@ const copy = {
     gaps: "Evidence gaps",
     drafts: "Drafts",
     files: "Files and versions",
-    note: "Originals are kept alongside project-specific references. This checks file links only. It does not verify passages or create workspace claims.",
+    note: "Original lists go in originals/ and attachments in evidence/. Only working copies use new paths. This does not verify passages or create workspace claims.",
     selection:
       "Select only the lists and their nonempty attachments, with no duplicates. Attachments can be BIB, TXT, MD, CSV, TSV, PNG, JPG, JPEG or PDF.",
     done: "Research files imported.",
@@ -91,6 +92,7 @@ type Props = {
   project: string;
   title: string;
   namespace: string;
+  observationRevision?: number;
   locale?: Locale;
   onSaved: (message: string) => Promise<void>;
 };
@@ -131,6 +133,7 @@ export function PaperImport({
   project,
   title,
   namespace,
+  observationRevision,
   locale = "en",
   onSaved,
 }: Props) {
@@ -250,6 +253,7 @@ export function PaperImport({
                 }}
               />
             </label>
+            <ImportCheck key={observationRevision} project={project} locale={locale} />
           </>
         )}
         {busy && <p role="status">{c[busy]}</p>}

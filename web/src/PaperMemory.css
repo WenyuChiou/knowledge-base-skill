@@ -51,3 +51,25 @@
   background: var(--lbl-amber-bg);
   color: var(--lbl-amber-fg);
 }
+
+.import-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-bottom: 12px;
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+.paper-memory:has(+ .import-check) { margin-bottom: 0; border-radius: 12px 12px 0 0; }
+.paper-memory + .import-check, .workspace-evidence .import-check:not(.paper-import *) {
+  padding: 10px 18px;
+  border: 1px solid var(--line);
+  background: var(--white);
+}
+.paper-memory + .import-check { border-radius: 0 0 12px 12px; margin-top: -1px; }
+.import-check details { flex-basis: 100%; min-width: 0; }
+.import-check summary { cursor: pointer; padding-block: 5px; }
+.import-check code { white-space: normal; overflow-wrap: anywhere; }
+.import-check strong { color: var(--muted); }
+.import-check .has-gaps { color: var(--lbl-amber-fg); background: var(--lbl-amber-bg); }

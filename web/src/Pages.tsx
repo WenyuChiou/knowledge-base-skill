@@ -1,3 +1,4 @@
+import { ImportCheck } from "./ImportCheck";
 import { PaperImport } from "./PaperImport";
 import { PaperMemory, paperFile, paperLabels } from "./PaperMemory";
 import { ClaimReview } from "./ClaimReview";
@@ -1493,6 +1494,7 @@ export function ProjectPages({
                     key={JSON.stringify([detail.project.id, workspace.capabilities.prepare_reconciliation.workspace_instance_id])}
                     project={detail.project.id}
                     title={detail.project.title}
+                    observationRevision={observationRevision}
                     namespace={workspace.capabilities.prepare_reconciliation.workspace_instance_id}
                     locale={locale}
                     onSaved={onSaved}
@@ -1508,6 +1510,14 @@ export function ProjectPages({
                   onCheck={() => navigate("review", "review-submission-readiness")}
                 />
               )}
+              {page === "evidence" && detail.paper_authority?.status === "active"
+                && detail.paper_authority.scope === "project" && (
+                  <ImportCheck
+                    key={JSON.stringify(["receipt", detail.project.id, file?.dir, file?.hash, observationRevision])}
+                    project={detail.project.id}
+                    locale={locale}
+                  />
+                )}
               {page === "evidence" && (claimRecords.length > 0 || curatedActiveSources.length > 0) && (
                 <EvidenceBlindSpotRadar
                   sources={allCuratedSources}
