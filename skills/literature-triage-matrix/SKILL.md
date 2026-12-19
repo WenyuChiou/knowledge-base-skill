@@ -140,17 +140,18 @@ Only when the researcher requests BibTeX output or downstream LaTeX/Pandoc/Zoter
 
 ## Output format for the user
 
-After writing the matrix, print:
+Deliver the full matrix with the requested columns. By default lead with
+three short lines in chat. Name the strongest contrary evidence when found
+and its locator. If the evidence is missing or incomparable, say what this
+prevents deciding. Keep counts, reading limits and the matrix path visible.
+Give detailed row histories on request. This example uses synthetic rows.
 
 ```
 [literature-triage-matrix]
-  Wrote/appended: .research/literature_matrix.md
-  Papers in matrix: 12 (4 new this run)
-  Skipped (already in matrix, unchanged): 8
-  Source sections read: 1 (Smith 2024 — Methods §3 / Results §4)
-  Claims checked / total: 3 / 4 (one load-bearing claim unassessed)
-  Completion: partial; fourth source remains unchecked
-  Suggested next: review High-relevance rows in .research/literature_matrix.md
+  - We cannot rank these methods yet.
+  - A v2 (Results §4) reports lower losses. B v1 (abstract only) measures a different outcome. Review is partial, with 3/4 claims checked.
+  - Check B's outcome definition in Methods before ranking the studies.
+  .research/literature_matrix.md · 12 papers, 4 added, 8 unchanged
 ```
 
 ## What NOT to do

@@ -163,13 +163,17 @@ ground truth. Do not invent missing sources, results, approvals, or tool output.
 
 ## Completion output
 
-Return:
+By default give a short update. At a gate, use the full decision packet
+above instead of repeating the update or shortening the approval terms.
 
-1. current stage and status;
-2. completed stages and validated artifacts;
-3. human decisions and their scope;
-4. unresolved evidence gaps or blockers;
-5. exact next action, or `none` when complete.
+1. Lead with the outcome or blocker, current stage and status.
+2. Summarize completed stages, validated artifacts and human decisions and
+   their scope. Cite the relevant artifact or source passage. Include the
+   strongest contrary evidence found and unresolved evidence gaps.
+3. Give one next action, or `none` when complete.
+
+Preserve the full history in `.research/workflow_state.yml`. Deliver all
+requested outputs and expand the history on request. Omit routine tool recaps.
 
 The workflow is complete only when the `release` exit criteria pass or the user
 explicitly ends the project. A draft alone is not completion.

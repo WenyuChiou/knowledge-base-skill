@@ -63,7 +63,14 @@ future sessions, run `research-context-compressor` once."
 
 ## Output: orientation memo
 
-Single message in this exact structure:
+For a quick resume, give one short memo. Start with the research question and
+current stage, then cite the most relevant manifest field or artifact path and
+its date. Surface conflicting decisions, stale or draft records and unresolved
+questions that could change the plan. A manifest entry alone cannot verify
+a finding. Finish with one next action. Skip the file-by-file recap.
+
+Use the full memo below on request or for a context map. Include every
+requested item even in a short reply. Keep the same read-only scope.
 
 ```
 ## Project orientation: <project_name>

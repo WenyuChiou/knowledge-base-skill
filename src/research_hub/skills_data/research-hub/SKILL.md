@@ -27,6 +27,22 @@ Do **not** invent or simulate `research-hub` output if the CLI is missing. Missi
 
 Read `references/research-protocol.md` before substantive discovery and `references/source-claim-audit.md` before source-supported synthesis. Preserve the user's exact scope; map material needs to actual search paths; distinguish core/closest/classic/contrary roles; and report unresolved evidence and bounded completion. Neither a successful search nor a valid ingest certifies coverage, novelty or scientific sufficiency. Use optional source-audit sidecars only when local binding checks help; strict ResearchEvidencePacket v1 stays unchanged. For an optional portable Stage1 observation handoff and local byte-check/save, read `references/native-discovery-export.md`; native research stays useful without Hub persistence, and no Stage2 or external write is implied.
 
+## Research answer
+
+By default open with up to three short points in the user's language.
+
+- Give the answer the evidence permits, or explain why it remains unresolved.
+- Cite the strongest support and the strongest contrary evidence found, each
+  with its source version and section actually read. Flag abstract-only access,
+  uncertainty and unchecked work. If no evidence was checked, say so.
+- Give one next action that would most affect the decision, if any.
+
+Keep the required coverage record, inline references, destination outcomes
+and all requested outputs. Follow the user's format. Give deeper search logs
+on request, without repeating tool calls or hiding a consequential failure.
+Send only the minimum necessary material authorized for the selected service.
+Keep private notes and unpublished drafts local unless sharing them is authorized.
+
 ## Stage 1 Literature Track Selection (Ask Upfront When Unspecified)
 
 Select the Stage 1 discovery track so classic scholarship and fast-moving preprints do not crowd out or distort each other:

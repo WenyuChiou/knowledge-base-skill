@@ -82,6 +82,15 @@ commit or push.
 5. Append a new fix-up task rather than mutating completed task history.
 6. Primary model performs judgment, final review, and any commit/push.
 
+## Researcher handoff
+
+Give one short synthesis by default. Lead with the outcome. Say `plan only`
+when nothing ran, or `partial` when a required result is missing or unverified.
+Cite the plan or verified `result_artifact` and relevant check. Surface the
+strongest conflicting evidence and what remains uncertain. Give one next
+action if needed. Keep all requested outputs and provide per-task detail on
+request. Do not paste delegate transcripts or repeat tool logs.
+
 ## Single-LLM research-hub routing
 
 The `--llm-cli` option is a research-hub runtime feature, not a router decision:
@@ -98,6 +107,11 @@ appears in history.
 ## Guardrails
 
 - At least two delegate tasks per router plan.
+- Share only the minimum necessary material authorized for that recipient and
+  task, including files the delegate can access. If that scope cannot be
+  enforced, keep private work local and report the affected task as blocked.
+- Agent agreement cannot verify a scientific claim. Check the source version
+  and passage directly or leave the claim unresolved.
 - No fabricated citations, metadata, tool output, or completion status.
 - Antigravity receives only bounded mechanical work; it never reviews or makes
   scientific/governance decisions.

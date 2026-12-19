@@ -67,6 +67,10 @@ reconciliation:
 ## Constraints
 - Do not silently widen scope.
 - Never accept a leaf's completion claim without checking its evidence.
+- Share only the minimum necessary material authorized for that recipient and
+  task. Withhold private inputs when that scope cannot be enforced.
+- Agent agreement cannot verify a scientific claim. Preserve conflicting
+  evidence and unresolved results in the primary summary.
 
 ## Acceptance
 - <commands and observable assertions>
