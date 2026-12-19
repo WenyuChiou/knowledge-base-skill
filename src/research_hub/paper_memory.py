@@ -687,12 +687,28 @@ def check_evidence_artifacts(
     return errors
 
 
+class _PaperMemoryLoader(yaml.SafeLoader):
+    """Do not silently replace an earlier claim list or decision with a duplicate key."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key, _ in node.value:
+            if isinstance(key, yaml.ScalarNode):
+                token = (key.tag, key.value)
+                if token in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "duplicate paper memory key", key.start_mark
+                    )
+                seen.add(token)
+        return super().construct_mapping(node, deep=deep)
+
+
 def _load_yaml_doc(path: Path) -> tuple[Any, list[str]]:
     if not path.exists():
         return None, [f"{path}: file not found"]
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError) as exc:
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_PaperMemoryLoader)
+    except (OSError, ValueError, RecursionError) as exc:
         return None, [f"{path}: file is unreadable ({type(exc).__name__})"]
     except yaml.YAMLError as exc:
         from research_hub.design_brief import format_yaml_error

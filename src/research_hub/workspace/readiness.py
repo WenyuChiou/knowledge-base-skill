@@ -396,6 +396,15 @@ def assess_submission_readiness(workspace, project_id: str) -> dict[str, Any]:
                     "items": draft_ids,
                     "waivable": True,
                 })
+            elif pm_errors:
+                checks.append({
+                    "id": "paper_memory.unresolved_gaps",
+                    "category": "paper_memory",
+                    "title": "Unresolved claim gaps (status: gap)",
+                    "status": "warn",
+                    "detail": "Cannot confirm the absence of gaps until claims.yml passes validation.",
+                    "waivable": True,
+                })
             else:
                 checks.append({
                     "id": "paper_memory.unresolved_gaps",

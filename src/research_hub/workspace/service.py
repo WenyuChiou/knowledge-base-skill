@@ -328,6 +328,9 @@ class WorkspaceService:
                 if operation == "discovery-view":
                     return view_profile(self.workspace, project_id, **values)
                 return replay_profile(self.workspace, project_id, **values)
+            if operation == "web-paper-memory":
+                from .paper_view import paper_memory_view
+                return paper_memory_view(self.workspace, project_id)
             if operation == "web-show":
                 return self.workspace.snapshot(project_id, include_claim_reviews=True)
             if operation == "claim-review":
