@@ -118,11 +118,15 @@ test success is separate from real-vault or human acceptance.
 
 ### Check a handoff from paper-memory-builder
 
+For a first handoff, open **Evidence → Import research files**. Select `claims.yml`, optional `figures.yml` and referenced attachments together. The sample names `*-claims.yml` and `*-figures.yml` work too. Review the project, file versions, counts and first gap before **Confirm import**. The preview runs locally. Cancel to leave the project untouched. If the connection drops, refresh and check the project before retrying.
+
+Use a project without an existing `.paper/` folder. Select up to 24 files totaling 1 MiB. Reference attachments by filename only. Supported types include BIB, TXT, MD, CSV, TSV, PNG, JPG, JPEG and PDF. Hub keeps the original YAML in the project’s `.paper/originals/`, saves attachments in `.paper/evidence/` and adjusts paths and pins versions in working copies. For existing folders, nested references, embedded displays, generating scripts or run receipts, keep the full project structure and use the existing-file checks below.
+
 Open **Evidence** in the selected project. A file such as `.research/projects/study/.paper/claims.yml` appears separately from workspace records. The read-only preview shows the first 20 claims, gaps first. Refresh after editing the file. If more than one project uses the same workspace, keep each paper in its own project folder or explicitly select the intended scope. An ambiguous or disabled paper folder is never a reason to import a different one.
 
 Use **Go to submission checks** and **Check submission readiness** to check the referenced files, figure links and open gaps. A clean format check can coexist with unresolved gaps. A path alone cannot detect a replacement with the same name. For evidence that must stay fixed, record its SHA256 in `artifact_digests` after checking the original. Investigate mismatches before changing a digest.
 
-The file does not create source links or approve research. To record an assessment of a saved passage, use a [workspace claim linked to a source](claim-review.md). For a manuscript, edit the registered file in its editor and check the version shown in Hub before registering changes.
+The file does not create source links or approve research. To record an assessment of a saved passage, use a [workspace claim linked to a source](claim-review.md). For a manuscript, save the registered file in its editor, refresh the project, compare the registered and saved versions, then choose **Register reviewed version**. If the file changed again, refresh and review the new version first.
 
 ## Bring your own project
 
