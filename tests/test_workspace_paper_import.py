@@ -217,3 +217,14 @@ def test_restart_or_scope_change_requires_new_preview(project):
     assert result["code"] == "revision_conflict"
     svc.workspace.configure_project("first", paper_dir_scope="none")
     assert not send(token)["ok"] and not dest.exists()
+
+
+def test_unselected_run_in_figure_never_passes_preview(project):
+    _, _, send, dest = project
+    claims = b"claims: [{id: C1, status: draft, text: A, evidence_artifacts: [a.csv], figure_or_table: [F1]}]"
+    figures = (b"figures: [{id: F1, file: a.png, supports_claims: [C1], "
+               b"source_data: [a.csv], run_ids: [unobserved-run]}]")
+    files = [encoded("claims.yml", claims), encoded("figures.yml", figures),
+             encoded("a.csv", b"q,2"), encoded("a.png", b"sample figure bytes")]
+    result = send(files=files)
+    assert not result["ok"] and result["code"] == "paper_links" and not dest.exists()

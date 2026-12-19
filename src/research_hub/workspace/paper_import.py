@@ -115,6 +115,8 @@ def _stage(root, rel, data, names):
         return f"{rel}/evidence/{name}", sha
 
     for claim in claims:
+        if claim.get("run_ids"):
+            raise _links_error()
         refs = claim.get("evidence_artifacts", [])
         pins = claim.get("artifact_digests", {})
         if set(pins).difference(refs) or len(set(refs)) != len(refs):
@@ -127,7 +129,7 @@ def _stage(root, rel, data, names):
     figures = docs.get("figures", {})
     for entry in figures.get("figures", []) + figures.get("tables", []):
         # Embedded displays and executable analysis inputs need the full project workflow.
-        if "document_path" in entry or "generating_script" in entry:
+        if "document_path" in entry or "generating_script" in entry or entry.get("run_ids"):
             raise _links_error()
         entry["file"], entry["figure_sha256"] = bind(entry["file"], entry.get("figure_sha256"))
         for i, item in enumerate(entry.get("source_data", [])):
