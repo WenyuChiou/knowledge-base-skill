@@ -30,6 +30,8 @@ class WorkspaceService:
         self.workspace = Workspace(root)
         self.tasks = TaskService(self.workspace)
         self._paper_preview_key = secrets.token_bytes(32)
+        # WorkspaceServer reuses this service for its lifetime, including across request threads.
+        self._paper_preview: dict[str, tuple] = {}
 
     def _text_intake(self):
         from .text_intake import TextIntake
@@ -332,7 +334,7 @@ class WorkspaceService:
                 return replay_profile(self.workspace, project_id, **values)
             if operation == "web-paper-memory":
                 from .paper_view import paper_memory_view
-                return paper_memory_view(self.workspace, project_id)
+                return paper_memory_view(self.workspace, project_id, cache=self._paper_preview)
             if operation in {"paper-import-preview", "paper-import-apply"}:
                 from .paper_import import import_paper
                 return import_paper(self.workspace, project_id, values,

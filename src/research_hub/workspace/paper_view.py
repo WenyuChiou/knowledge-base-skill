@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from copy import deepcopy
 
 import yaml
 from jsonschema import Draft202012Validator
@@ -11,7 +12,7 @@ from research_hub.paper_memory import _load_json_schema, _PaperMemoryLoader
 from .core import resolve_project_paper_authority, safe_path
 
 
-def paper_memory_view(workspace, project_id: str) -> dict:
+def paper_memory_view(workspace, project_id: str, *, cache: dict[str, tuple] | None = None) -> dict:
     """Read file declarations only. Full evidence checks remain in submission readiness."""
     project = workspace.project(project_id)
     invalid = {"ok": True, "state": "invalid"}
@@ -33,6 +34,12 @@ def paper_memory_view(workspace, project_id: str) -> dict:
             return {"ok": True, "state": "too_large"}
         if hashlib.sha256(raw).hexdigest() != expected:
             return {"ok": True, "state": "changed"}
+        # Reuse only a verified projection, after rechecking authority and the actual bytes.
+        # Read the key and value together so another request can safely replace the slot.
+        identity = (workspace.root, project_id, authority["relative_path"], expected)
+        cached = cache.get("last") if cache is not None else None
+        if cached is not None and cached[0] == identity:
+            return deepcopy(cached[1])
         doc = yaml.load(raw.decode("utf-8"), Loader=_PaperMemoryLoader)
         if not Draft202012Validator(_load_json_schema("claims.schema.json")).is_valid(doc):
             return invalid
@@ -55,8 +62,12 @@ def paper_memory_view(workspace, project_id: str) -> dict:
                     row[key] = row[key][:600] + "…"
                 row[key].encode("utf-8")
             rows.append(row)
-        return {"ok": True, "state": "available", "sha256": expected,
+        view = {"ok": True, "state": "available", "sha256": expected,
                 "relative_path": authority["relative_path"], "total": len(claims),
                 "counts": counts, "rows": rows}
+        if cache is not None:
+            # Keep one bounded response, never raw YAML, parsed documents, or caller edits.
+            cache["last"] = (identity, deepcopy(view))
+        return view
     except (OSError, ValueError, TypeError, KeyError, RecursionError, yaml.YAMLError):
         return invalid

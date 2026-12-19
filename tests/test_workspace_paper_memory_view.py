@@ -1,6 +1,7 @@
 """The evidence page sees the chosen paper file without creating workspace claims."""
 import hashlib
 import json
+import os
 import threading
 from urllib.error import HTTPError
 from urllib.request import urlopen
@@ -117,6 +118,62 @@ def test_changed_and_oversized_claim_files_are_not_exposed(project, monkeypatch)
     write(path, [gap(8)])
     monkeypatch.setattr(core, "file_hash", lambda _: "0" * 64)
     assert read(svc) == {"ok": True, "state": "changed"}
+
+
+def test_repeat_preview_reuses_only_one_project_projection_per_service(project, monkeypatch):
+    from research_hub.workspace import paper_view
+
+    svc, path = project
+    write(path, [gap(i) for i in range(24)])
+    svc.workspace.create_project(id="second", title="Second")
+    other = svc.workspace.project_dir("second") / ".paper" / "claims.yml"
+    other.parent.mkdir(exist_ok=True)
+    other.write_bytes(path.read_bytes())
+    loads = 0
+    original = paper_view.yaml.load
+
+    def count_loads(*args, **kwargs):
+        nonlocal loads
+        loads += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(paper_view.yaml, "load", count_loads)
+    first = read(svc)
+    first["rows"][0]["text"] = "modified by caller"
+    first["counts"]["gap"] = 0
+    repeat = read(svc)
+    assert repeat["rows"][0]["text"] == "Question 0"
+    assert repeat["counts"]["gap"] == 24 and len(repeat["rows"]) == 20
+    assert loads == 1
+    assert read(WorkspaceService(svc.workspace.root)) == repeat
+    assert loads == 2
+    second = svc.dispatch("project", "web-paper-memory", {"project_id": "second"})
+    assert second["relative_path"] != repeat["relative_path"]
+    assert loads == 3
+    assert read(svc) == repeat and loads == 4
+
+
+def test_repeat_preview_checks_bytes_and_authority_before_reuse(project, monkeypatch):
+    from research_hub.workspace import core
+
+    svc, path = project
+    write(path, [gap(1)])
+    stat = path.stat()
+    first = read(svc)
+    write(path, [gap(2)])
+    assert path.stat().st_size == stat.st_size
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    # The file changed between the authority's hash and the view's read.
+    with monkeypatch.context() as patch:
+        patch.setattr(core, "file_hash", lambda _: first["sha256"])
+        assert read(svc) == {"ok": True, "state": "changed"}
+    assert read(svc)["rows"][0]["id"] == "C2"
+    path.write_text("claims: []\nclaims: []", encoding="utf-8")
+    assert read(svc) == {"ok": True, "state": "invalid"}
+    write(path, [gap(2)])
+    assert read(svc)["rows"][0]["id"] == "C2"
+    svc.workspace.configure_project("paper", paper_dir_scope="none")
+    assert read(svc) == {"ok": True, "state": "absent"}
 
 
 @pytest.mark.parametrize("replacement", ["claims: []\n", "claims: ["])
