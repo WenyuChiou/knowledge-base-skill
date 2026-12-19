@@ -1,0 +1,444 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { api, ApiError, segment } from "./api";
+import { originalRange, uncertainMutation, type TextPreview } from "./AbstractDraft";
+import { pickLocale } from "./i18n";
+import { previewMatchesArtifact, readableArtifact } from "./sourceStorage";
+import type { Artifact, ClaimReviewEntry, Locale, ResearchRecord } from "./types";
+import "./ClaimReview.css";
+
+type Props = {
+  projectId: string;
+  revision?: string;
+  claimId: string;
+  source: ResearchRecord;
+  artifact?: Artifact;
+  review?: ClaimReviewEntry;
+  canReview: boolean;
+  locale: Locale;
+  onSaved: () => Promise<void>;
+};
+
+const en = {
+  review: "Review passage",
+  previous: "Previous review",
+  stale: "Needs review",
+  supported: "Supports",
+  partial: "Partly supports",
+  contradicted: "Contradicts",
+  insufficient: "Insufficient evidence",
+  unavailable: "To record a decision, reopen this workspace with",
+  select: "Select up to 1,500 characters in the saved text with the mouse or Shift + arrows.",
+  abstract: "Saved abstract",
+  text: "Saved text",
+  loading: "Loading passage…",
+  noText: "No saved passage. You can record insufficient evidence.",
+  loadError: "Saved text unavailable. Check the source version.",
+  retry: "Retry",
+  length: "Select a shorter passage.",
+  chars: "Characters",
+  locator: "Location or page",
+  verdict: "How does this source relate to the claim?",
+  choose: "Choose a finding",
+  why: "Reason",
+  save: "Save review",
+  saving: "Saving…",
+  saved: "Review saved",
+  recheck: "Check latest version",
+  changed: "The project changed. Check the current text and last review before saving.",
+  conflict: "The project changed. Refresh and check this passage again.",
+  uncertain: "Refresh to check whether the review was saved before trying again.",
+  failed: "Review not saved. Check your entries and try again.",
+  identity: "Source identity is unverified. Reviewing a passage does not verify the source.",
+};
+
+const copy: Record<Locale, typeof en> = {
+  en,
+  "zh-TW": {
+    review: "核對原文",
+    previous: "上次判讀",
+    stale: "待複核",
+    supported: "支持",
+    partial: "部分支持",
+    contradicted: "與主張相反",
+    insufficient: "證據不足",
+    unavailable: "若要記錄判讀，請用下列指令重新開啟這個工作區",
+    select: "以滑鼠或 Shift 加方向鍵在已儲存的文字中選取原文，最多 1,500 字。",
+    abstract: "已儲存的摘要",
+    text: "已儲存的文字",
+    loading: "正在載入原文…",
+    noText: "沒有可用的原文。可先記錄「證據不足」。",
+    loadError: "無法載入已儲存的文字，請確認來源版本。",
+    retry: "重試",
+    length: "請縮短選取的原文。",
+    chars: "字元",
+    locator: "位置或頁碼",
+    verdict: "這份來源如何回應主張？",
+    choose: "選擇判讀結果",
+    why: "理由",
+    save: "儲存判讀",
+    saving: "正在儲存…",
+    saved: "判讀已儲存",
+    recheck: "核對最新版本",
+    changed: "專案已有變更。儲存前請再次核對原文與上次判讀。",
+    conflict: "專案已有變更，請重新整理後再次核對原文。",
+    uncertain: "請先重新整理，確認判讀是否已儲存，再決定是否重試。",
+    failed: "判讀未儲存，請檢查填寫內容後再試。",
+    identity: "來源身分尚未驗證。核對原文不會變更來源驗證狀態。",
+  },
+  "zh-CN": {
+    review: "核对原文",
+    previous: "上次判断",
+    stale: "待复核",
+    supported: "支持",
+    partial: "部分支持",
+    contradicted: "与论点相反",
+    insufficient: "证据不足",
+    unavailable: "如需记录判断，请用以下命令重新打开此工作区",
+    select: "用鼠标或 Shift 加方向键在已保存的文字中选择原文，最多 1,500 字。",
+    abstract: "已保存的摘要",
+    text: "已保存的文字",
+    loading: "正在加载原文…",
+    noText: "没有可用的原文。可先记录“证据不足”。",
+    loadError: "无法加载已保存的文字，请确认来源版本。",
+    retry: "重试",
+    length: "请缩短所选原文。",
+    chars: "字符",
+    locator: "位置或页码",
+    verdict: "这份来源如何回应论点？",
+    choose: "选择判断结果",
+    why: "理由",
+    save: "保存判断",
+    saving: "正在保存…",
+    saved: "判断已保存",
+    recheck: "核对最新版本",
+    changed: "项目已有更改。保存前请再次核对原文与上次判断。",
+    conflict: "项目已有更改，请刷新后重新核对原文。",
+    uncertain: "请先刷新，确认判断是否已保存，再决定是否重试。",
+    failed: "判断未保存，请检查填写内容后重试。",
+    identity: "来源身份尚未验证。核对原文不会更改来源验证状态。",
+  },
+};
+
+type Range = { start: number; end: number };
+const outcomes = ["supported", "partial", "contradicted", "insufficient"] as const;
+
+function quote(text: string, range?: Partial<Range>) {
+  const { start, end } = range ?? {};
+  if (
+    start == null ||
+    end == null ||
+    !Number.isInteger(start) ||
+    !Number.isInteger(end) ||
+    start < 0 ||
+    end <= start ||
+    end - start > 1500
+  )
+    return "";
+  const points = Array.from(text);
+  return end <= points.length ? points.slice(start, end).join("") : "";
+}
+
+export function ClaimReview(props: Props) {
+  const { projectId, claimId, source, artifact, canReview } = props;
+  // A revision change keeps the draft. A different source or saved file starts fresh.
+  const identity = JSON.stringify([
+    projectId,
+    claimId,
+    source.id,
+    canReview,
+    artifact?.id,
+    artifact?.sha256,
+    artifact?.current,
+    artifact?.path,
+    artifact?.source_record_id,
+    artifact?.project_id,
+  ]);
+  return <ReviewSession key={identity} {...props} />;
+}
+
+function ReviewSession({
+  projectId,
+  revision,
+  claimId,
+  source,
+  artifact,
+  review,
+  canReview,
+  locale,
+  onSaved,
+}: Props) {
+  const c = pickLocale(locale, copy);
+  const id = useId();
+  const path = "/projects/" + segment(projectId);
+  const [open, setOpen] = useState(false);
+  const version = JSON.stringify([revision, review?.id, review?.current]);
+  const [basis, setBasis] = useState<string>();
+  const changed = basis !== undefined && basis !== version;
+  const [attempt, setAttempt] = useState(0);
+  const [preview, setPreview] = useState<string | null>();
+  const [range, setRange] = useState<Range>();
+  const [locator, setLocator] = useState("");
+  const [rationale, setRationale] = useState("");
+  const [verdict, setVerdict] = useState<ClaimReviewEntry["verdict"] | "">("");
+  const [status, setStatus] = useState<"saving" | "saved" | "conflict" | "uncertain" | "failed">();
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || !artifact) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function read(a: Artifact) {
+      if (!a.current || !readableArtifact(a, projectId, source.id)) {
+        setPreview(null);
+        return;
+      }
+      try {
+        const result = await api<{ preview: TextPreview }>(
+          path + "/artifacts/" + segment(a.id) + "/text",
+          undefined,
+          signal,
+        );
+        if (!signal.aborted)
+          setPreview(previewMatchesArtifact(result.preview, a) ? result.preview.text : null);
+      } catch {
+        if (!signal.aborted) setPreview(null);
+      }
+    }
+    void read(artifact);
+    return () => controller.abort();
+    // The session key binds the artifact. Polling may recreate identical objects.
+  }, [open, attempt]);
+
+  const text = artifact
+    ? (preview ?? "")
+    : typeof source.data.abstract === "string"
+      ? source.data.abstract
+      : "";
+  const prior = review?.current && open ? quote(text, review) : "";
+  const selected = open && !changed ? quote(text, range) : "";
+  const insufficient = verdict === "insufficient";
+  const whyLength = Array.from(rationale).length;
+  const locked = changed || (!!status && status !== "failed");
+  // A fresh server entry confirms a save. Keep drafts from competing updates until reviewed.
+  useEffect(() => {
+    if (!changed || status !== "saved") return;
+    setOpen(false);
+    setBasis(undefined);
+    setPreview(undefined);
+    setStatus(undefined);
+    setRange(undefined);
+    setLocator("");
+    setRationale("");
+    setVerdict("");
+  }, [changed, status]);
+  const valid =
+    !!revision &&
+    canReview &&
+    !locked &&
+    !!verdict &&
+    !!rationale.trim() &&
+    whyLength <= 600 &&
+    (insufficient || (!!selected.trim() && !!locator.trim() && Array.from(locator).length <= 160));
+
+  async function save() {
+    if (!valid) return;
+    setStatus("saving");
+    try {
+      await api(path + "/claim-review", {
+        expected_revision: revision,
+        claim_id: claimId,
+        source_id: source.id,
+        previous_id: review?.id ?? null,
+        verdict,
+        rationale: rationale.trim(),
+        locator: insufficient ? "" : locator.trim(),
+        start: insufficient ? null : range?.start,
+        end: insufficient ? null : range?.end,
+      });
+    } catch (err) {
+      setStatus(
+        err instanceof ApiError && err.status === 409
+          ? "conflict"
+          : uncertainMutation(err)
+            ? "uncertain"
+            : "failed",
+      );
+      return;
+    }
+    if (!mounted.current) return;
+    setStatus("saved");
+    try {
+      await onSaved();
+    } catch {
+      setStatus("uncertain");
+    }
+  }
+
+  return (
+    <div className="claim-review">
+      <button
+        type="button"
+        className="claim-review-toggle"
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => {
+          if (!open && !basis) setBasis(version);
+          setOpen(!open);
+          setPreview(undefined);
+        }}
+      >
+        <span aria-hidden="true">{open ? "▾" : "▸"}</span> {c.review}
+        {review && (
+          <span className="claim-review-result" data-verdict={review.current ? review.verdict : "stale"}>
+            {!review.current && c.stale + " · "}
+            {c[review.verdict]}
+          </span>
+        )}
+      </button>
+      <div id={id} hidden={!open}>
+        {open && (
+          <div className="claim-review-panel">
+            {review && (
+              <div>
+                <strong>{c.previous}</strong> · {review.recorded_at.slice(0, 10)} {review.locator}
+                {prior && <blockquote>{prior}</blockquote>}
+                <div>{review.rationale}</div>
+              </div>
+            )}
+            {changed && canReview && status !== "saving" && (
+              <div role="alert">
+                {c.changed}{" "}
+                <button
+                  type="button"
+                  className="button secondary small"
+                  onClick={() => {
+                    setBasis(version);
+                    setRange(undefined);
+                    setLocator("");
+                    setStatus(undefined);
+                  }}
+                >
+                  {c.recheck}
+                </button>
+              </div>
+            )}
+            {source.data.identity_status !== "verified" && <span>{c.identity}</span>}
+            {artifact && preview === undefined ? (
+              <span role="status">{c.loading}</span>
+            ) : artifact && preview === null ? (
+              <div role="alert">
+                {c.loadError}{" "}
+                <button
+                  type="button"
+                  className="button small secondary"
+                  onClick={() => {
+                    setPreview(undefined);
+                    setAttempt((a) => a + 1);
+                  }}
+                >
+                  {c.retry}
+                </button>
+              </div>
+            ) : !text.trim() ? (
+              <span>{c.noText}</span>
+            ) : (
+              <label>
+                {artifact ? c.text : c.abstract}
+                <textarea
+                  readOnly
+                  rows={5}
+                  value={text}
+                  aria-describedby={canReview && revision && !insufficient ? id + "-hint" : undefined}
+                  onSelect={(event) => {
+                    if (!canReview || locked) return;
+                    const area = event.currentTarget;
+                    const r = originalRange(text, area.selectionStart, area.selectionEnd);
+                    setRange(r ?? undefined);
+                    setLocator(
+                      r && r.end - r.start <= 1500 ? c.chars + " " + (r.start + 1) + "–" + r.end : "",
+                    );
+                  }}
+                />
+              </label>
+            )}
+            {!canReview ? (
+              <div>
+                {c.unavailable} <code>research-hub open --human-approvals</code>
+              </div>
+            ) : !revision ? (
+              <span role="alert">{c.conflict}</span>
+            ) : (
+              <>
+                {text.trim() && !insufficient && (
+                  <div id={id + "-hint"} aria-live="polite">
+                    {range && range.end - range.start > 1500 ? (
+                      c.length
+                    ) : selected.trim() ? (
+                      <blockquote>{selected}</blockquote>
+                    ) : (
+                      c.select
+                    )}
+                  </div>
+                )}
+                {selected.trim() && !insufficient && (
+                  <label>
+                    {c.locator}
+                    {Array.from(locator).length > 160 && " · " + Array.from(locator).length + "/160"}
+                    <input
+                      value={locator}
+                      required
+                      disabled={locked}
+                      onChange={(e) => setLocator(e.target.value)}
+                      aria-invalid={Array.from(locator).length > 160}
+                    />
+                  </label>
+                )}
+                <label>
+                  {c.verdict}
+                  <select
+                    required
+                    value={verdict}
+                    disabled={locked}
+                    onChange={(e) => setVerdict(e.target.value as typeof verdict)}
+                  >
+                    <option value="">{c.choose}</option>
+                    {outcomes.map((v) => (
+                      <option key={v} value={v} disabled={v !== "insufficient" && !text.trim()}>
+                        {c[v]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  {c.why} · {whyLength}/600
+                  <textarea
+                    required
+                    rows={2}
+                    value={rationale}
+                    disabled={locked}
+                    aria-invalid={whyLength > 600}
+                    onChange={(e) => setRationale(e.target.value)}
+                  />
+                </label>
+                <div className="claim-review-actions">
+                  <button type="button" className="button small" disabled={!valid} onClick={save}>
+                    {status === "saving" ? c.saving : c.save}
+                  </button>
+                  {!changed && status && status !== "saving" && (
+                    <span role={status === "saved" ? "status" : "alert"}>{c[status]}</span>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

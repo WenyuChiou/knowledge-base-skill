@@ -1,0 +1,89 @@
+.claim-review {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: var(--text-meta);
+  overflow-wrap: anywhere;
+}
+.claim-review-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  padding: 0.2rem 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  color: var(--teal);
+  cursor: pointer;
+}
+.claim-review-toggle:hover {
+  text-decoration: underline;
+}
+.claim-review-result {
+  background: var(--meta-pill-bg);
+  color: var(--meta-pill-fg);
+  border-radius: 1rem;
+  padding: 0.1rem 0.55rem;
+}
+.claim-review-result[data-verdict="supported"] {
+  background: var(--scope-full-bg);
+  color: var(--scope-full-fg);
+}
+.claim-review-result[data-verdict="contradicted"] {
+  background: var(--lbl-coral-bg);
+  color: var(--lbl-coral-fg);
+}
+.claim-review-result[data-verdict="stale"] {
+  background: var(--lbl-amber-bg);
+  color: var(--lbl-amber-fg);
+}
+.claim-review-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.65rem;
+  background: var(--surface-tint);
+  border-radius: 0.5rem;
+  margin-top: 0.35rem;
+  padding: 0.75rem;
+  line-height: var(--leading-help);
+  color: var(--muted);
+}
+.claim-review-panel label {
+  display: grid;
+  gap: 0.2rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.claim-review-panel :is(textarea, select, input) {
+  width: 100%;
+  min-width: 0;
+  min-height: 2rem;
+  font-size: var(--text-control);
+  font-weight: normal;
+  line-height: var(--leading-help);
+}
+.claim-review-panel textarea {
+  resize: vertical;
+}
+.claim-review-panel blockquote {
+  color: var(--ink);
+  white-space: pre-wrap;
+  margin: 0.25rem 0;
+  padding-inline-start: 0.65rem;
+  border-inline-start: 2px solid var(--selection-border);
+  max-height: 7rem;
+  overflow: auto;
+}
+.claim-review-panel [aria-invalid="true"] {
+  border-color: var(--lbl-coral-fg);
+}
+.claim-review-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.claim-review-actions [role="alert"] {
+  color: var(--lbl-coral-fg);
+}
