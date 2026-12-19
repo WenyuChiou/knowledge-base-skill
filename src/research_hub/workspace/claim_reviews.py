@@ -31,7 +31,7 @@ def _source_binding(source, decision):
     data = source["data"]
     fields = {k: data.get(k) for k in (
         "title", "authors", "year", "locator", "doi", "version", "publication_version",
-        "arxiv_id", "identity_status", "abstract", "intake", "raw_sha256", "archived",
+        "arxiv_id", "identity_status", "abstract", "intake", "raw_sha256", "venue",
     )}
     return digest([source["id"], fields, resolve_reading_scope(data), decision == "exclude"])
 
@@ -51,7 +51,7 @@ def _matches_artifact(project_id, source, artifact):
             and artifact.get("sha256") == binding.get("sha256"))
 
 
-def public_reviews(project_id, entries, records, sources, artifacts, stale_impact, stage_gates):
+def public_reviews(project_id, entries, records, sources, artifacts, stale_impact):
     """Web only. Reuse current artifact checks and never re-read texts on refresh."""
     if not entries:
         return []
@@ -59,8 +59,9 @@ def public_reviews(project_id, entries, records, sources, artifacts, stale_impac
     by_id = {s["id"]: s for s in sources}
     files = {a["id"]: a for a in artifacts}
     screening = _latest_screening_decisions(records)
-    stale = set(stale_impact["stale_claim_ids"])
-    stale.update(v["claim_id"] for v in stage_gates["claim_grounding"]["violations"])
+    # A stale sibling blocks aggregate support, but must not hide counterevidence
+    # from this source when both the selected passage and claim are current.
+    stale = {n["id"] for n in stale_impact["stale_nodes"] if n["kind"] == "source"}
     source_hashes, claim_hashes = {}, {}
     result = []
     for entry in entries:
@@ -73,7 +74,7 @@ def public_reviews(project_id, entries, records, sources, artifacts, stale_impac
         if cid not in claim_hashes:
             claim_hashes[cid] = digest(claim)
         current = (entry["source_hash"] == source_hashes[sid] and entry["claim_hash"] == claim_hashes[cid]
-                   and cid not in stale and not source["data"].get("archived") and screening.get(sid) != "exclude")
+                   and sid not in stale and not source["data"].get("archived") and screening.get(sid) != "exclude")
         if entry.get("artifact_id"):
             artifact = files.get(entry["artifact_id"])
             current = bool(current and _matches_artifact(project_id, source, artifact) and artifact["current"])

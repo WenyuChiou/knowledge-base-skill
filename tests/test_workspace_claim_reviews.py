@@ -192,3 +192,60 @@ def test_web_route_requires_local_confirmation_and_returns_conflict(env):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_stale_sibling_does_not_hide_current_contradictory_passage(env):
+    ws = env.workspace
+    a, b = pair(env), pair(env)
+    claim = ws.add_record("paper", kind="claim", data={
+        "text": "Risk increased", "source_ids": [a["source_id"], b["source_id"]]})
+    ws.add_record("paper", kind="source_curation", data={"source_id": b["source_id"], "archived": True})
+    save(env, a, claim_id=claim["id"], verdict="contradicted", expected_revision=ws.project_revision("paper"))
+    snap = env.dispatch("project", "web-show", {"project_id": "paper"})
+    assert claim["id"] in snap["stale_impact"]["stale_claim_ids"]
+    assert snap["claim_reviews"][0]["current"] is True
+    assert snap["claim_reviews"][0]["verdict"] == "contradicted"
+
+
+def test_unchanged_active_flag_preserves_review_but_venue_change_invalidates(env):
+    data = pair(env)
+    save(env, data)
+    env.workspace.add_record("paper", kind="source_curation",
+                             data={"source_id": data["source_id"], "archived": False, "tags": ["read"]})
+    assert view(env)[0]["current"]
+    env.workspace.add_record("paper", kind="source_curation",
+                             data={"source_id": data["source_id"], "venue": "Corrected venue"})
+    assert not view(env)[0]["current"]
+
+
+def test_blob_review_uses_saved_bytes_and_keeps_notes_out_of_mcp_and_tasks(env):
+    from research_hub import mcp_server
+    from research_hub.workspace._sqlite_server import SQLiteWorkspaceService
+    from tests._mcp_helpers import _get_mcp_tool
+    ws = env.workspace
+    service = SQLiteWorkspaceService(ws.root)
+    saved = service.dispatch("project", "source_text", dict(project_id="paper",
+        intake_request={"version": 1, "workspace_instance_id": ws.preparation_namespace(),
+                        "key": str(uuid.uuid4())}, title="SQLite synthetic", reading_scope="abstract",
+        input_kind="file", format="md", content_base64=base64.b64encode(TEXT.encode()).decode()))
+    data = sample(ws, saved["record"])
+    save(service, data)
+    assert view(service)[0]["current"]
+    task = service.tasks.create("paper", operation="frame", mode="handoff")
+    assert NOTE not in json.dumps(task)
+    tool = _get_mcp_tool(mcp_server.mcp, "workspace_inspect")
+    inspect = getattr(tool, "fn", tool)
+    snapshot = inspect(root=str(ws.root), operation="show", data={"project_id": "paper"})
+    assert snapshot["ok"] and NOTE not in json.dumps(snapshot)
+    for operation in ("claim-review", "web-show"):
+        assert not inspect(root=str(ws.root), operation=operation, data=data)["ok"]
+
+
+def test_exclusion_or_archive_prevents_new_assessments(env):
+    data = pair(env)
+    env.workspace.add_record("paper", kind="screening", data={
+        "source_id": data["source_id"], "decision": "exclude", "rationale": "Wrong population."})
+    with pytest.raises(WorkspaceError) as exc:
+        save(env, data, expected_revision=env.workspace.project_revision("paper"))
+    assert exc.value.code == "stale_input"
+    assert not view(env)

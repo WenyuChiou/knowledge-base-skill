@@ -2080,7 +2080,7 @@ class Workspace:
         review_fields = {}
         if include_claim_reviews:
             review_fields["claim_reviews"] = public_reviews(
-                project_id, reviews, records, curated_sources, artifacts, stale_impact, stage_gates)
+                project_id, reviews, records, curated_sources, artifacts, stale_impact)
         return {"ok": True, "project": project, "revision": revision, "artifacts": artifacts, "records": snapshot_records(records), "actions": actions,
                 **review_fields,
                 "tasks": tasks_out, "manuscript": state, "workflow": workflow,
