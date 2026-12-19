@@ -4227,10 +4227,12 @@ def verify_manuscript_citations(
     enrichment: dict[str, Any] | str | None = None,
     write_local: bool = False,
     view: Literal["full", "summary"] = "full",
+    inputs_only: bool = False,
 ) -> dict[str, Any]:
     """Check citations. Start with view="summary" for counts and one next check without manuscript text.
 
-    The default full report includes excerpts and paths. Select authorized backends only.
+    Set inputs_only=True to read only the named manuscript and explicit bibliography or enrichment.
+    Otherwise the project and configured connectors may be consulted. Full results contain excerpts and paths.
     A local quote match alone cannot establish scientific support.
     """
     from research_hub.citation_verifier import citation_review_summary, verify_manuscript_citations as _verify_citations
@@ -4251,6 +4253,7 @@ def verify_manuscript_citations(
             verify_online=verify_online,
             enrichment=enrichment,
             write_local=write_local,
+            inputs_only=inputs_only,
         )
         return citation_review_summary(report) if view == "summary" else report
     except Exception as exc:  # pragma: no cover - defensive boundary

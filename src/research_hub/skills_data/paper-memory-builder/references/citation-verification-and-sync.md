@@ -41,24 +41,34 @@ Every in-text citation occurrence is classified into one of **6 functional categ
 
 ### Step 1: Read-Only Manuscript Scan & Local Grounding
 
-Run the deterministic read-only extractor first (never mutates files unless `--write-local` is passed):
+Start with a local summary. For a single manuscript, name each authorized input.
+Add `--bib <file>` if the researcher also supplied a separate bibliography.
 
 ```bash
 research-hub context verify-citations \
   --project . \
   --manuscript paper/manuscript.docx \
-  --manuscript-slug my-paper \
-  --json
-# Standalone entrypoint: research-hub-verify-citations ...
-# Or MCP: verify_manuscript_citations(...)
+  --inputs-only --zotero off --obsidian off
+# Or MCP
+# verify_manuscript_citations(project_root=".", manuscript="paper/manuscript.docx",
+#     inputs_only=True, zotero_mode="off", obsidian_mode="off", view="summary")
 ```
 
-What Step 1 does automatically:
+Use `--inputs-only` for the same scope on subsequent checks. It excludes automatic
+bibliographies, referenced LaTeX bibliographies, `sources/`, `.research/`, connectors
+and online checks. The summary option only limits the response. If the installed
+version lacks these options, use an isolated copy of the authorized inputs and
+the local CLI with both connectors off. Keep the full JSON local unless sharing
+its excerpts and paths is authorized.
+
+For an authorized project-wide check, omit `--inputs-only` and enable only
+the selected connectors. The available checks depend on that scope.
+
 - Parses `.md`, `.txt`, `.tex`, and `.docx` (reading `word/document.xml` directly and skipping `<w:del>` tracked deletions).
 - Tracks `manuscript_section` headings and extracts author-year parenthetical/narrative `(Smith, 2023; Chen & Lin, 2024, p. 7)` / `Smith et al. (2023)`, Pandoc `[@key]`, numeric `[1]`, `[2, 4-6]`, and LaTeX `\cite{...}` / `\citep{...}` / `\citet{...}` / `\parencite{...}` / `\textcite{...}`.
 - Parses companion `.bib` (`--bib` or auto-discovered `.bib` alongside the manuscript) and/or in-document `References` / `Bibliography` / `參考文獻` / `参考文献` sections (DOIs, arXiv IDs, years, authors, titles).
 - Computes bidirectional mismatches: `cited_not_in_references` and `uncited_references`.
-- Matches references against local Zotero items (normalized DOI, arXiv ID, or fuzzy title >= 88 + year; captures child PDF key `contentType == "application/pdf"`), active Obsidian `raw/**/*.md` notes, and workspace `sources/` or `.research/` metadata.
+- In project mode, matches references against authorized Zotero items (normalized DOI, arXiv ID, or fuzzy title >= 88 + year; captures child PDF key `contentType == "application/pdf"`), active Obsidian `raw/**/*.md` notes, and workspace `sources/` or `.research/` metadata.
 - Runs initial 6-category + `cited_aspect` inference. Pass `--verify-online` if online DOI/arXiv checks (`research_hub.verify`) are wanted at scan time.
 
 ### Step 2: AI Host Deep-Search & Enrichment Packet (`--enrich-from`)
@@ -111,15 +121,16 @@ Check each proposed `evidence_quote` against the cited version. The local check 
 - A mismatch changes a proposed `supported` verdict to `nuance_needed`. No readable local text for a supplied quote leaves the check null and changes `supported` to `unverified_no_fulltext`.
 - Without a proposed quote, a supplied verdict remains an assessment. Never describe it as a checked quotation. Never invent quotes or page numbers.
 
-Write local `.paper/` artifacts with `--write-local`:
+For a project-wide check, use `--write-local` to save the audit. This example
+uses the project corpus with both connectors off.
 
 ```bash
 research-hub context verify-citations \
   --project . \
   --manuscript paper/manuscript.docx \
   --enrich-from .paper/enrichment_packet.json \
-  --write-local \
-  --json
+  --zotero off --obsidian off \
+  --write-local
 ```
 
 This writes `.paper/citation_audit.yml` (schema: `references/citation_audit.schema.json`), `.paper/citation_audit.md` (categorized tables + `cited_aspect`), and `.paper/manuscript_citations.bib`.
@@ -144,7 +155,7 @@ Stop at **ONE human-approval checkpoint** and present a single concise preview c
 3. **Exact planned writes:** `.paper/` files, Obsidian `manuscripts/<slug>/` + `raw/` usage blocks (if active), and Zotero `Manuscripts/<slug>` collection / tags / audit note (if active).
 4. **Zotero backup reminder (when Zotero is active):** surface `zotero_backup_reminder` from the dry-run payload and remind the user to back up `zotero.sqlite` + `storage/` before running `--apply`.
 
-The preview lists candidates and their selection status. The packet's `approved` field carries no permission. Select only the IDs the researcher approved for this packet. Reserve `all` for explicit approval of every candidate. If selection changes the proposed writes, refresh the preview with the selected IDs and confirm the exact scope before applying. Do not run `--apply` until the researcher explicitly approves. A preview can query configured services and verify identifiers online, so use the authorized backend scope even for a dry run.
+The preview lists candidates and their selection status. The packet's `approved` field carries no permission. Select only the IDs the researcher approved for this packet. Reserve `all` for explicit approval of every candidate. If the packet or selection changes, refresh the preview with the selected IDs and confirm the exact scope before applying. Do not run `--apply` until the researcher explicitly approves. A preview can query configured services and verify identifiers online, so use the authorized backend scope even for a dry run.
 
 ### Step 4: Fail-Closed Gate & Clean Idempotent Sync (`--apply` / `--clean`)
 

@@ -14,7 +14,7 @@
 
 ### Changed
 - The workstation separates included studies and linked references from confirmed evidence. The first review points to the unsupported claim.
-- The citation CLI surfaces one priority check first. Use MCP `view="summary"` for counts and an occurrence ID without returning manuscript excerpts. The existing full result remains available.
+- The citation CLI surfaces one priority check first. Use MCP `view="summary"` for counts and an occurrence ID without returning manuscript excerpts. The existing full result remains available. Use `--inputs-only` or `inputs_only=True` to skip automatic corpus and connector reads.
 
 ### Fixed
 - **BREAKING:** Citation sync requires explicit `apply=True` for writes. `dry_run=True` always previews. Migrate candidate approvals from enrichment flags to `--approve-candidates` or `approve_candidates` after reviewing the preview.

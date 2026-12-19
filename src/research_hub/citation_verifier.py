@@ -1462,6 +1462,7 @@ def extract_manuscript_citations(
     manuscript_path: Path | str,
     *,
     bib_path: Path | str | None = None,
+    discover_bib: bool = True,
 ) -> dict[str, Any]:
     """Extract citation occurrences, bibliography entries, and bidirectional checks."""
     raw_ms = Path(manuscript_path).expanduser()
@@ -1487,7 +1488,8 @@ def extract_manuscript_citations(
         return {"ok": False, "error": f"Failed to parse manuscript {ms_resolved}: {exc}"}
 
     try:
-        bib_files = _discover_bib_files(ms_resolved, bib_path)
+        explicit_bib = bib_path is not None and str(bib_path).strip()
+        bib_files = _discover_bib_files(ms_resolved, bib_path) if discover_bib or explicit_bib else []
     except Exception as exc:
         return {"ok": False, "error": f"Failed to locate bibliography: {exc}"}
 
@@ -2293,10 +2295,18 @@ def verify_manuscript_citations(
     verify_online: bool = False,
     enrichment: dict[str, Any] | Path | str | None = None,
     write_local: bool = False,
+    inputs_only: bool = False,
     verify_fn: Callable[..., Any] | None = None,
     cfg: Any = None,
 ) -> dict[str, Any]:
     """Verify manuscript citations against Zotero, Obsidian, local corpus, and optional enrichment."""
+    if inputs_only:
+        if manuscript is None or not str(manuscript).strip():
+            return {"ok": False, "error": "Supply the manuscript to check with inputs_only."}
+        if (verify_online or obsidian_vault is not None or zotero_client is not None
+                or zotero_mode not in {"auto", "off"} or obsidian_mode not in {"auto", "off"}):
+            return {"ok": False, "error": "inputs_only cannot use online verification or connectors."}
+        zotero_mode = obsidian_mode = "off"
     backends = detect_citation_backends(
         project_root,
         zotero_mode=zotero_mode,
@@ -2327,7 +2337,7 @@ def verify_manuscript_citations(
                 "backends": backends.to_dict(),
             }
 
-    extracted = extract_manuscript_citations(ms_path, bib_path=bib)
+    extracted = extract_manuscript_citations(ms_path, bib_path=bib, discover_bib=not inputs_only)
     if not extracted.get("ok"):
         return {
             "ok": False,
@@ -2359,7 +2369,7 @@ def verify_manuscript_citations(
     if backends.obsidian.available and backends.obsidian.vault_root is not None:
         obsidian_notes = _scan_obsidian_notes(backends.obsidian.vault_root)
 
-    workspace_sources = _scan_workspace_sources(root_resolved)
+    workspace_sources = [] if inputs_only else _scan_workspace_sources(root_resolved)
 
     ref_by_id: dict[str, dict[str, Any]] = {}
     ref_local_texts: dict[str, list[str]] = {}
@@ -3658,6 +3668,7 @@ def context_verify_citations(args: argparse.Namespace, cfg: Any) -> int:
         verify_online=bool(getattr(args, "verify_online", False)),
         enrichment=getattr(args, "enrich_from", None),
         write_local=bool(getattr(args, "write_local", False)),
+        inputs_only=bool(getattr(args, "inputs_only", False)),
         cfg=cfg,
     )
     if getattr(args, "json", False):
@@ -3709,6 +3720,10 @@ def add_citation_cli_arguments(parser: argparse.ArgumentParser, *, is_sync: bool
     parser.add_argument("--obsidian-vault", default=None, help="Explicit Obsidian vault root")
     parser.add_argument("--enrich-from", default=None, help="Agent enrichment JSON/YAML file")
     if not is_sync:
+        parser.add_argument("--inputs-only", action="store_true", help=(
+            "Read only --manuscript and explicitly supplied --bib or --enrich-from inputs. "
+            "Skip automatic bibliographies, project sources, connectors and online checks."
+        ))
         parser.add_argument("--verify-online", action="store_true", help="Verify identifiers/titles online")
         parser.add_argument("--write-local", action="store_true", help="Write .paper/citation_audit.* and .bib")
     else:

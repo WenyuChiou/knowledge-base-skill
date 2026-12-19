@@ -74,3 +74,63 @@ def test_empty_scan_and_error_cannot_look_like_a_pass(tmp_path):
     assert empty["summary"]["total_occurrences"] == 0
     assert "No citations detected" in empty["next_action"]
     assert empty["first_occurrence"] is None
+
+
+def test_first_scan_uses_the_local_summary_in_both_install_paths():
+    from pathlib import Path
+
+    project = Path(__file__).resolve().parents[1]
+    for base in ("skills", "src/research_hub/skills_data"):
+        skill = project / base / "paper-memory-builder"
+        reference = (skill / "references/citation-verification-and-sync.md").read_text(encoding="utf-8")
+        first = reference.split("### Step 1", 1)[1].split("### Step 2", 1)[0]
+        snippet = first.split("```bash", 1)[1].split("```", 1)[0]
+        assert "--zotero off --obsidian off" in snippet
+        assert "--json" not in snippet and "--write-local" not in snippet
+        assert 'view="summary"' in first
+        assert 'zotero_mode="off"' in first and 'obsidian_mode="off"' in first
+
+
+def test_inputs_only_limits_reads_without_dropping_explicit_bibliography(tmp_path, monkeypatch):
+    from research_hub import citation_verifier as cv
+
+    (tmp_path / "raw").mkdir()
+    ms = tmp_path / "paper.tex"
+    ms.write_text(r"Example \cite{smith}.\bibliography{other}", encoding="utf-8")
+    other = tmp_path / "other.bib"
+    other.write_text("@article{other,title={Different article},year={2020}}", encoding="utf-8")
+    selected = tmp_path / "selected.bib"
+    selected.write_text("@article{smith,title={Selected article},year={2021}}", encoding="utf-8")
+
+    def unexpected_scan(*args, **kwargs):
+        raise AssertionError("Unexpected ambient source scan")
+
+    monkeypatch.setattr(cv, "_scan_workspace_sources", unexpected_scan)
+    monkeypatch.setattr(cv, "_scan_obsidian_notes", unexpected_scan)
+    parse_bib = cv._parse_bib_file
+
+    def selected_only(path):
+        assert path == selected
+        return parse_bib(path)
+
+    monkeypatch.setattr(cv, "_parse_bib_file", selected_only)
+    args = dict(project_root=str(tmp_path), manuscript=ms.name, inputs_only=True)
+    scan = _tool()(**args)
+    assert scan["ok"] and scan["references"] == []
+    assert not scan["backends"]["zotero"]["available"]
+    assert not scan["backends"]["obsidian"]["available"]
+    scan = _tool()(**args, bib=str(selected))
+    assert scan["ok"] and scan["references"][0]["cite_key"] == "smith"
+    assert not _tool()(project_root=str(tmp_path), inputs_only=True)["ok"]
+    for conflict in ({"verify_online": True}, {"zotero_mode": "require"}, {"obsidian_mode": "require"}):
+        assert not _tool()(**args, **conflict)["ok"]
+
+
+def test_inputs_only_cli_does_not_pick_up_a_sibling_bib(tmp_path, capsys):
+    (tmp_path / "draft.md").write_text("Text [@other].", encoding="utf-8")
+    (tmp_path / "other.bib").write_text("@article{other,title={Different article},year={2020}}", encoding="utf-8")
+    assert cli_verify_citations(["--project", str(tmp_path), "--manuscript", "draft.md",
+                                 "--inputs-only", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["summary"]["total_references"] == 0
+    assert result["summary"]["cited_not_in_references"] == 1
