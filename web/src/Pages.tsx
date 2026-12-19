@@ -1677,11 +1677,14 @@ export function ProjectPages({
                       },
                     ]}
                     onSubmit={async (data) => {
-                      await saveRecord("claim", {
+                      const created = await saveRecord("claim", {
                         text: data.get("text"),
                         source_ids: data.getAll("source_ids"),
                         uncertainty: data.get("uncertainty"),
                       });
+                      if (created?.id) {
+                        setRevealed((ids) => new Set(ids).add(created.id));
+                      }
                     }}
                   >
                     <div className="field field-wide">

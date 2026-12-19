@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import * as client from "./api";
 import { translator } from "./i18n";
 import { LiteratureLibrary } from "./LiteratureLibrary";
 import { ProjectPages } from "./Pages";
@@ -270,6 +271,32 @@ describe("local human assessment and large projects", () => {
     expect(card).not.toHaveTextContent("hub-source:");
     expect(card.querySelector(".cite-key-chip")).toBeNull();
     expect(container.querySelector(".evidence-links")).toHaveTextContent("Linked sources");
+  });
+  it("shows a newly recorded claim immediately even after the first batch", async () => {
+    const many = Array.from({length: 50}, (_, i) => ({...claim, id: "c"+i}));
+    const detail = {...demo, records: [...sources, ...screenings, ...many]};
+    const record = {...claim, id: "added", data: {...claim.data, text: "A new claim"}};
+    const onSaved = vi.fn();
+    const navigate = vi.fn();
+    const {container, rerender} = render(
+      <ProjectPages {...props} onSaved={onSaved} navigate={navigate} page="evidence" detail={detail} />,
+    );
+    const request = vi.spyOn(client, "api").mockResolvedValue({ok: true, record});
+    try {
+      const input = container.querySelector<HTMLTextAreaElement>('textarea[name="text"]')!;
+      fireEvent.change(input, {target: {value: record.data.text}});
+      fireEvent.submit(input.form!);
+      await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+      expect(request).toHaveBeenCalledWith("/projects/demo/records", expect.objectContaining({kind: "claim"}));
+      rerender(<ProjectPages {...props} onSaved={onSaved} navigate={navigate} page="evidence"
+        detail={{...detail, records: [...detail.records, record]}} />);
+      expect(container.querySelector("#record-added")).toBeVisible();
+      expect(container.querySelectorAll(".evidence-claim-card")).toHaveLength(21);
+      expect(screen.getByText("Show more claims (30 remaining)")).toBeVisible();
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      request.mockRestore();
+    }
   });
   it("keeps total counts, direct jumps and open readers when mounting in batches", () => {
     const many = Array.from({length: 50}, (_, i) => ({...claim, id: "c"+i}));
