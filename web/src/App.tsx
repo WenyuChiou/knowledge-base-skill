@@ -322,9 +322,11 @@ export default function App() {
   const compact = useCompactReadingLayout(next => {
     // Native CSS can hide a control before the matchMedia event is dispatched.
     const focused = document.activeElement === document.body ? lastReadingFocus.current : document.activeElement;
-    if (page === "literature" && !next && navigationToggle.current && navigationToggle.current === focused) sidebar.current?.querySelector<HTMLAnchorElement>(".brand")?.focus();
-    if (next && page === "literature" && sidebar.current?.contains(document.activeElement)) setNavigationOpen(true);
-  });
+    if (!next && focused && navigationToggle.current === focused) {
+      sidebar.current?.querySelector<HTMLAnchorElement>(".brand")?.focus();
+    }
+    setNavigationOpen(next && !!focused?.closest("#workspace-navigation, #workspace-tools"));
+  }, page === "literature" ? 1080 : 760);
   const [refreshCount, setRefreshCount] = useState(0);
   const [refreshSpinning, setRefreshSpinning] = useState(false);
   const refreshSpinTimer = useRef<number | null>(null);
@@ -400,6 +402,7 @@ export default function App() {
 
   useEffect(() => {
     const onHashChange = () => {
+      setNavigationOpen(false);
       navigationEpoch.current++;
       cancelHeadingFocus();
       if (window.location.hash === "#main-content") {
@@ -425,6 +428,7 @@ export default function App() {
   }, [cancelHeadingFocus, focusMain, queuePageFocus]);
   const [evidenceTarget, setEvidenceTarget] = useState<{ project: string; id: string }>();
   const navigate = (next: Page, focusId?: string) => {
+    setNavigationOpen(false);
     if (next === "evidence" && focusId?.startsWith("record-")) {
       setEvidenceTarget({ project: selectedRef.current, id: focusId.slice(7) });
     }
@@ -1175,6 +1179,13 @@ export default function App() {
     if (item === "review") return activeDetail.tasks.length;
     return 0;
   };
+  // Selecting the active page does not fire a hashchange.
+  const closeCurrentPage = (item: Page) => {
+    if (compact && navigationOpen && window.location.hash === `#${item}`) {
+      setNavigationOpen(false);
+      queuePageFocus();
+    }
+  };
   const navigationLinks = (items: Page[]) => (
     <>
       {items.map((item) => {
@@ -1187,6 +1198,7 @@ export default function App() {
             aria-label={t(item)}
             aria-describedby={count > 0 ? countId : undefined}
             onClick={() => {
+              closeCurrentPage(item);
               navigationEpoch.current++;
             }}
             aria-current={page === item ? "page" : undefined}
@@ -1209,8 +1221,9 @@ export default function App() {
     (project) => project.id === projectId,
   )?.title;
   const showCreate = newProject || workspace?.projects.length === 0;
+  const navigationHidden = compact && !navigationOpen;
   return (
-    <div className={`app-shell${page === "literature" ? " reading-desk-shell" : ""}${navigationOpen ? " navigation-open" : ""}${inspectorDocked ? " has-inspector-rail" : ""}`}
+    <div className={`app-shell${compact || page === "literature" ? " reading-desk-shell" : ""}${navigationOpen ? " navigation-open" : ""}${inspectorDocked ? " has-inspector-rail" : ""}`}
       onFocusCapture={event => { lastReadingFocus.current = event.target as Element; }}>
       <a className="skip-link" href="#main-content" onClick={focusMain}>
         {t("skip")}
@@ -1220,7 +1233,7 @@ export default function App() {
           setNavigationOpen(false); navigationToggle.current?.focus();
         }
       }}>
-        <a className="brand" href="#overview">
+        <a className="brand" href="#overview" onClick={() => closeCurrentPage("overview")}>
           <span className="brand-symbol" aria-hidden="true">
             <ResearchHubLogo size={22} />
           </span>
@@ -1229,8 +1242,8 @@ export default function App() {
             <small>{t("workspace")}</small>
           </span>
         </a>
-        {page === "literature" && <button type="button" ref={navigationToggle} className="button secondary reading-navigation-toggle"
-          aria-expanded={navigationOpen} aria-controls="workspace-navigation"
+        {compact && <button type="button" ref={navigationToggle} className="button secondary reading-navigation-toggle"
+          aria-expanded={navigationOpen} aria-controls="workspace-navigation workspace-tools"
           onClick={() => setNavigationOpen(open => !open)}>{t("readingNavigation")}</button>}
         <div className="project-control">
           <div className="project-control-header">
@@ -1238,7 +1251,7 @@ export default function App() {
             <button
               type="button"
               className="new-project icon-btn"
-              onClick={() => setNewProject(true)}
+              onClick={() => { setNavigationOpen(false); setNewProject(true); }}
               aria-label={t("newProject")}
               data-tooltip={t("newProject")}
               data-tooltip-pos="top-end"
@@ -1264,6 +1277,7 @@ export default function App() {
               });
               window.history.replaceState({}, "", "#" + page);
               setExternalPaperRequest(null);
+              setNavigationOpen(false);
               setProjectId(event.target.value);
               setNewProject(false);
               setNotice(null);
@@ -1283,7 +1297,7 @@ export default function App() {
             <p className="selected-project-title">{selectedProjectTitle}</p>
           )}
         </div>
-        <nav id="workspace-navigation" aria-label={t("navigation")} hidden={page === "literature" && compact && !navigationOpen}>
+        <nav id="workspace-navigation" aria-label={t("navigation")} hidden={navigationHidden}>
           <p className="nav-group-label">{t("catalogResearchNav")}</p>
           {navigationLinks(pages.slice(0, 3))}
           <div className={`secondary-navigation${secondaryNavOpen ? " is-open" : ""}`}>
@@ -1299,7 +1313,7 @@ export default function App() {
           </div>
           <div ref={setCategoryHost} hidden={page !== "literature"} />
         </nav>
-        <div className="sidebar-footer">
+        <div id="workspace-tools" className="sidebar-footer" hidden={navigationHidden}>
           <div className="sidebar-footer-tools">
             <IntegrationsSetup
               workspace={workspace}
