@@ -325,7 +325,7 @@ async function request<T>(
     headers["X-CSRF-Token"] = metaToken("research-hub-csrf-token");
     if (
       /^\/(tasks|actions)\/[^/]+\/decision$/.test(path) ||
-      /^\/projects\/[^/]+\/submission-waiver$/.test(path)
+      /^\/projects\/[^/]+\/(submission-waiver|claim-review)$/.test(path)
     ) {
       const token = metaToken("research-hub-human-token");
       if (token) headers["X-Human-Token"] = token;

@@ -24,6 +24,7 @@ import { ErrorMessage, MutationForm } from "./components";
 import { applySourceCurations, latestScreeningMap, type ScopeTone } from "./LiteratureLibrary";
 import { useWebMcpBridge, type WebMcpFilterRequest } from "./webmcp";
 import { ProjectPages, type RecoveredWork } from "./Pages";
+import { artifactReference } from "./sourceStorage";
 import { en, projectWarningLabel, translator, type MessageKey } from "./i18n";
 import type {
   IntegrationLiveState,
@@ -422,7 +423,11 @@ export default function App() {
       cancelHeadingFocus();
     };
   }, [cancelHeadingFocus, focusMain, queuePageFocus]);
+  const [evidenceTarget, setEvidenceTarget] = useState<{ project: string; id: string }>();
   const navigate = (next: Page, focusId?: string) => {
+    if (next === "evidence" && focusId?.startsWith("record-")) {
+      setEvidenceTarget({ project: selectedRef.current, id: focusId.slice(7) });
+    }
     navigationEpoch.current++;
     navigationTarget.current = focusId
       ? { projectId: selectedRef.current, page: next, id: focusId }
@@ -1672,6 +1677,18 @@ export default function App() {
                         (warning) =>
                           !isCalmWorkspace || warning !== en.writingAuthorityUnbound,
                       );
+                      const savedTitles = new Map<string, string>();
+                      if (bannerWarnings.some((w) => w.startsWith("Source changed or unavailable: "))) {
+                        const titles = new Map(activeDetail.records.filter((r) => r.kind === "source")
+                          .map((r) => [r.id, r.data.title]));
+                        for (const file of activeDetail.artifacts) {
+                          const title = file.source_record_id && titles.get(file.source_record_id);
+                          if (file.origin === "hub-text-intake" && file.project_id === activeDetail.project.id &&
+                            !file.current && typeof title === "string" && title.trim()) {
+                            savedTitles.set("Source changed or unavailable: " + artifactReference(file), title);
+                          }
+                        }
+                      }
                       const showWritingDisclosure =
                         (page === "literature" || page === "overview") &&
                         Boolean(
@@ -1685,7 +1702,12 @@ export default function App() {
                               <ul>
                                 {bannerWarnings.map((warning, index) => (
                                   <li key={index}>
-                                    {projectWarningLabel(warning, t)}
+                                    {savedTitles.has(warning) ? (
+                                      <details>
+                                        <summary>{t("warningSourceChangedPrefix")}{savedTitles.get(warning)}</summary>
+                                        <span className="break-word">{projectWarningLabel(warning, t)}</span>
+                                      </details>
+                                    ) : projectWarningLabel(warning, t)}
                                   </li>
                                 ))}
                               </ul>
@@ -1702,6 +1724,7 @@ export default function App() {
                     })()}
                     <ProjectPages
                       key={projectId}
+                      evidenceTarget={evidenceTarget?.project === projectId ? evidenceTarget.id : undefined}
                       discoveryArtifact={
                         discovery.project === projectId
                           ? discovery.artifact

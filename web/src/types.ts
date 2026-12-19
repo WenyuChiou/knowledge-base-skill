@@ -418,7 +418,21 @@ export interface ProjectDependenciesResponse {
   stale_impact: StaleImpactSummary;
 }
 
+export interface ClaimReviewEntry {
+  id: string;
+  claim_id: string;
+  source_id: string;
+  verdict: "supported" | "partial" | "contradicted" | "insufficient";
+  locator: string;
+  rationale: string;
+  recorded_at: string;
+  current: boolean;
+  start?: number;
+  end?: number;
+}
+
 export interface ProjectDetail {
+  claim_reviews?: ClaimReviewEntry[];
   ok: true;
   project: Project;
   artifacts: Artifact[];

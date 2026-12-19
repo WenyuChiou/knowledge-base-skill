@@ -384,8 +384,8 @@ describe("master literature table, category summary, and clean status tooltips",
     expect(stats.groups.at(-1)?.isUnclassified).toBe(true);
 
     const zh = translator("zh-TW");
-    expect(t("sourceIds")).toBe("Supporting sources");
-    expect(zh("sourceIds")).toBe("支持文獻");
+    expect(t("sourceIds")).toBe("Linked sources");
+    expect(zh("sourceIds")).toBe("關聯文獻");
     expect(zh("sourceId")).toBe("對應文獻");
   });
 

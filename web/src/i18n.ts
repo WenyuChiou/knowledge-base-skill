@@ -780,12 +780,12 @@ export const en = {
   addClaim: "Record claim",
   claim: "Claim",
   uncertainty: "Uncertainty or limitation",
-  sourceIds: "Supporting sources",
+  sourceIds: "Linked sources",
   sourceIdsHelp:
-    "Select supporting sources, or leave blank if unlinked.",
+    "Choose related sources, or leave blank.",
   noClaims:
     "No claims yet. Add one, link sources, and note uncertainty.",
-  unsupported: "No supporting sources recorded",
+  unsupported: "No sources linked",
   analysis: "Analysis log",
   addAnalysis: "Record analysis",
   method: "Method",
@@ -1097,7 +1097,7 @@ export const en = {
   evidenceUnsupportedClaims: "Unlinked",
   evidenceJumpToPaper: "Open in Reader",
   evidenceClaimLabel: "Claim",
-  evidenceSelectSourcesHint: "Select sources supporting this claim.",
+  evidenceSelectSourcesHint: "Include relevant sources, even if they disagree.",
   commandPaletteOpen: "Command palette (Ctrl+K)",
   inspectorOpenBtn: "Inspector",
   inspectorAria: "Workstation context inspector",
@@ -1204,6 +1204,7 @@ export const en = {
   warningAuthorityWrongProject: "Manuscript authority needs review: manuscript state belongs to another project.",
   warningAuthorityMalformed: "Manuscript authority needs review: manuscript alignment metadata is malformed.",
   warningAuthorityPaperChanged: "Manuscript authority needs review: .paper/ claims or figures changed; review and rebind manuscript state.",
+  reviewAffectedItems: "Recheck {count} affected items.",
   warningSourceChangedPrefix: "Source changed or unavailable: ",
   warningAmbiguousPaper: "Ambiguous .paper/ authority detected; designate a single project or root authority.",
   errorCodeStaleAlignment: "Manuscript state is out of alignment with current artifacts or questions. Rebind manuscript state to sync.",
@@ -2199,10 +2200,10 @@ export const zhTW: Record<MessageKey, string> = {
   addClaim: "記錄論述",
   claim: "論述",
   uncertainty: "不確定性或限制",
-  sourceIds: "支持文獻",
-  sourceIdsHelp: "選擇支持文獻；缺乏證據時可留白。",
+  sourceIds: "關聯文獻",
+  sourceIdsHelp: "選擇相關文獻，也可留空。",
   noClaims: "尚無主張；新增主張並連結來源與推論邊界。",
-  unsupported: "尚未記錄支持來源",
+  unsupported: "尚未連結來源",
   analysis: "分析紀錄",
   addAnalysis: "記錄分析",
   method: "方法",
@@ -2502,7 +2503,7 @@ export const zhTW: Record<MessageKey, string> = {
   evidenceUnsupportedClaims: "尚未連結來源",
   evidenceJumpToPaper: "於閱讀台檢視",
   evidenceClaimLabel: "主張",
-  evidenceSelectSourcesHint: "勾選支撐此主張的文獻。",
+  evidenceSelectSourcesHint: "勾選相關文獻，也可納入反證。",
   commandPaletteOpen: "快速指令面板 (Ctrl+K)",
   inspectorOpenBtn: "檢視欄",
   inspectorAria: "工作站上下文檢視欄",
@@ -2609,6 +2610,7 @@ export const zhTW: Record<MessageKey, string> = {
   warningAuthorityWrongProject: "論文規範狀態需要檢核：manuscript_state.json 屬於另一個專案。",
   warningAuthorityMalformed: "論文規範狀態需要檢核：論文對齊中繼資料格式不正確。",
   warningAuthorityPaperChanged: "論文規範狀態需要檢核：.paper/ 主張或圖表檔案已變更，請檢視並重新綁定論文狀態。",
+  reviewAffectedItems: "請重新核對受影響的 {count} 個項目。",
   warningSourceChangedPrefix: "來源已變更或無法讀取：",
   warningAmbiguousPaper: "偵測到重複的 .paper/ 權威來源；請指定單一專案或根目錄權威路徑。",
   errorCodeStaleAlignment: "論文狀態與目前的檔案或研究問題不同步，請使用「重新綁定論文狀態」。",
@@ -2875,6 +2877,8 @@ export function projectWarningLabel(warning: string, t: Translate): string {
   if (warning === en.writingAuthorityUnbound) {
     return t("writingAuthorityUnbound");
   }
+  const affected = /^Downstream items need review: (\d+) affected item\(s\) require re-check\.$/.exec(warning);
+  if (affected) return t("reviewAffectedItems").replace("{count}", affected[1]);
   const sourcePrefix = "Source changed or unavailable: ";
   if (warning.startsWith(sourcePrefix)) {
     return `${t("warningSourceChangedPrefix")}${warning.slice(sourcePrefix.length)}`;

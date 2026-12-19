@@ -198,3 +198,22 @@ it("keeps the reason on a concurrent review but requires checking the newer sele
   select(screen.getByLabelText("Saved abstract"), 0, 6);
   expect(save()).toBeEnabled();
 });
+
+it("selects a saved passage by keyboard without splitting an emoji or CRLF", () => {
+  render(<ClaimReview {...props} source={{ ...source, data: {abstract: passage} }} />);
+  expand();
+  const area = screen.getByLabelText("Saved abstract") as HTMLTextAreaElement;
+  area.focus();
+  area.setSelectionRange(0, 0);
+  fireEvent.keyDown(area, { key: "ArrowRight", shiftKey: true });
+  expect(screen.getByLabelText("Location or page")).toHaveValue("Characters 1–1");
+  expect(area.selectionEnd).toBe(2);
+  fireEvent.keyDown(area, { key: "End", ctrlKey: true });
+  fireEvent.keyDown(area, { key: "Home", shiftKey: true });
+  expect(screen.getByLabelText("Location or page")).toHaveValue("Characters 10–10");
+  fireEvent.keyDown(area, { key: "Home", shiftKey: true, ctrlKey: true });
+  expect(screen.getByLabelText("Location or page")).toHaveValue("Characters 1–10");
+  fireEvent.keyDown(area, { key: "ArrowRight" });
+  fireEvent.keyDown(area, { key: "ArrowLeft", shiftKey: true });
+  expect(screen.getByLabelText("Location or page")).toHaveValue("Characters 10–10");
+});

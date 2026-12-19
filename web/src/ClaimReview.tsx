@@ -14,6 +14,7 @@ type Props = {
   artifact?: Artifact;
   review?: ClaimReviewEntry;
   canReview: boolean;
+  excluded?: boolean;
   locale: Locale;
   onSaved: () => Promise<void>;
 };
@@ -26,6 +27,7 @@ const en = {
   partial: "Partly supports",
   contradicted: "Contradicts",
   insufficient: "Insufficient evidence",
+  excluded: "Restore this source or revise its screening before saving a review.",
   unavailable: "To record a decision, reopen this workspace with",
   select: "Select up to 1,500 characters in the saved text with the mouse or Shift + arrows.",
   abstract: "Saved abstract",
@@ -61,6 +63,7 @@ const copy: Record<Locale, typeof en> = {
     partial: "部分支持",
     contradicted: "與主張相反",
     insufficient: "證據不足",
+    excluded: "這筆來源已封存或排除。請先恢復來源或重新篩選。",
     unavailable: "若要記錄判讀，請用下列指令重新開啟這個工作區",
     select: "以滑鼠或 Shift 加方向鍵在已儲存的文字中選取原文，最多 1,500 字。",
     abstract: "已儲存的摘要",
@@ -93,6 +96,7 @@ const copy: Record<Locale, typeof en> = {
     partial: "部分支持",
     contradicted: "与论点相反",
     insufficient: "证据不足",
+    excluded: "此来源已归档或排除。请先恢复来源或重新筛选。",
     unavailable: "如需记录判断，请用以下命令重新打开此工作区",
     select: "用鼠标或 Shift 加方向键在已保存的文字中选择原文，最多 1,500 字。",
     abstract: "已保存的摘要",
@@ -164,11 +168,13 @@ function ReviewSession({
   artifact,
   review,
   canReview,
+  excluded,
   locale,
   onSaved,
 }: Props) {
   const c = pickLocale(locale, copy);
   const id = useId();
+  const toggle = useRef<HTMLButtonElement>(null);
   const path = "/projects/" + segment(projectId);
   const [open, setOpen] = useState(false);
   const version = JSON.stringify([revision, review?.id, review?.current]);
@@ -228,6 +234,13 @@ function ReviewSession({
   // A fresh server entry confirms a save. Keep drafts from competing updates until reviewed.
   useEffect(() => {
     if (!changed || status !== "saved") return;
+    // Keep keyboard users at this source when the saved editor closes.
+    // A delayed reply must not steal focus from another page or field.
+    const button = toggle.current;
+    if (button && !button.closest("[hidden]") &&
+        (document.activeElement === document.body || button.parentElement?.contains(document.activeElement))) {
+      button.focus();
+    }
     setOpen(false);
     setBasis(undefined);
     setPreview(undefined);
@@ -239,12 +252,49 @@ function ReviewSession({
   }, [changed, status]);
   const valid =
     !!revision &&
+    !excluded &&
     canReview &&
     !locked &&
     !!verdict &&
     !!rationale.trim() &&
     whyLength <= 600 &&
     (insufficient || (!!selected.trim() && !!locator.trim() && Array.from(locator).length <= 160));
+
+  function updateSelection(area: HTMLTextAreaElement) {
+    if (!canReview || locked || excluded) return;
+    const r = originalRange(text, area.selectionStart, area.selectionEnd);
+    setRange(r ?? undefined);
+    setLocator(r && r.end - r.start <= 1500 ? c.chars + " " + (r.start + 1) + "–" + r.end : "");
+  }
+
+  // Some browsers scroll a read-only textarea instead of moving its caret.
+  // Work in displayed UTF-16 here. Convert to raw Unicode offsets only once
+  // the selection is known, using the same CRLF mapping as the reading desk.
+  function moveCaret(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    const { key, currentTarget: area, shiftKey, ctrlKey, altKey, metaKey } = event;
+    if (altKey || metaKey || event.nativeEvent.isComposing) return;
+    const { value, selectionStart: left, selectionEnd: right } = area;
+    const backwards = area.selectionDirection === "backward";
+    const anchor = backwards ? right : left;
+    const cursor = backwards ? left : right;
+    let next = cursor;
+    if (key === "Home") {
+      next = ctrlKey || cursor === 0 ? 0 : value.lastIndexOf("\n", cursor - 1) + 1;
+    } else if (key === "End") {
+      const lineEnd = value.indexOf("\n", cursor);
+      next = ctrlKey || lineEnd < 0 ? value.length : lineEnd;
+    } else if (!ctrlKey && key === "ArrowLeft") {
+      const step = (value.codePointAt(cursor - 2) ?? 0) > 0xffff ? 2 : 1;
+      next = !shiftKey && left !== right ? left : Math.max(0, cursor - step);
+    } else if (!ctrlKey && key === "ArrowRight") {
+      const step = (value.codePointAt(cursor) ?? 0) > 0xffff ? 2 : 1;
+      next = !shiftKey && left !== right ? right : Math.min(value.length, cursor + step);
+    } else return;
+    event.preventDefault();
+    const start = shiftKey ? anchor : next;
+    area.setSelectionRange(Math.min(start, next), Math.max(start, next), next < start ? "backward" : "forward");
+    updateSelection(area);
+  }
 
   async function save() {
     if (!valid) return;
@@ -284,6 +334,7 @@ function ReviewSession({
     <div className="claim-review">
       <button
         type="button"
+        ref={toggle}
         className="claim-review-toggle"
         aria-expanded={open}
         aria-controls={id}
@@ -355,19 +406,14 @@ function ReviewSession({
                   rows={5}
                   value={text}
                   aria-describedby={canReview && revision && !insufficient ? id + "-hint" : undefined}
-                  onSelect={(event) => {
-                    if (!canReview || locked) return;
-                    const area = event.currentTarget;
-                    const r = originalRange(text, area.selectionStart, area.selectionEnd);
-                    setRange(r ?? undefined);
-                    setLocator(
-                      r && r.end - r.start <= 1500 ? c.chars + " " + (r.start + 1) + "–" + r.end : "",
-                    );
-                  }}
+                  onSelect={(event) => updateSelection(event.currentTarget)}
+                  onKeyDown={moveCaret}
                 />
               </label>
             )}
-            {!canReview ? (
+            {excluded ? (
+              <span>{c.excluded}</span>
+            ) : !canReview ? (
               <div>
                 {c.unavailable} <code>research-hub open --human-approvals</code>
               </div>

@@ -8,6 +8,7 @@ import {
 } from "./LiteratureLibrary";
 import type {
   Artifact,
+  ClaimReviewEntry,
   DeliveryAction,
   Locale,
   Page,
@@ -76,6 +77,7 @@ export function claimEvidenceProgress(
   sources: ResearchRecord[],
   staleImpact?: StaleImpactSummary | null,
   stageGates?: StageGatesSummary | null,
+  reviews?: ReadonlyMap<string, ClaimReviewEntry>,
 ) {
   const byId = new Map(sources.map((source) => [source.id, source]));
   const invalid = new Set([
@@ -86,6 +88,8 @@ export function claimEvidenceProgress(
   let linked = 0;
   let supported = 0;
   let firstReviewId: string | undefined;
+  let conflictId: string | undefined;
+  let manualSupport = 0;
   for (const claim of claims) {
     const ids = claimSourceIdList(claim);
     const resolved = ids.map((id) => byId.get(id)).filter((s): s is ResearchRecord => !!s);
@@ -94,16 +98,29 @@ export function claimEvidenceProgress(
       const scope = readingScopeTone(source);
       return scope === "abstract" || scope === "full";
     });
-    if (invalid.has(claim.id) || resolved.length !== ids.length || !hasTextScope) {
+    const assessments = ids.map((id) => reviews?.get(claim.id + "/" + id));
+    const contested = assessments.some((a) => a?.current && a.verdict === "contradicted");
+    if (contested) conflictId ??= claim.id;
+    const manual = ids.length > 0 && assessments.every((a) => a?.current && a.verdict === "supported");
+    const blocked = invalid.has(claim.id) || resolved.length !== ids.length;
+    if (!blocked && manual) manualSupport++;
+    if (blocked || assessments.some((a) => a && (!a.current || a.verdict !== "supported"))) {
       firstReviewId ??= claim.id;
+      continue;
+    }
+    if (!hasTextScope) {
+      if (!manual) firstReviewId ??= claim.id;
       continue;
     }
     if (claim.data.verification_status === "supported" &&
         resolved.every((source) => source.data.identity_status === "verified")) {
       supported++;
+    } else if (!manual && (assessments.some(Boolean) || resolved.some((s) =>
+      Boolean(s.data.intake) || (typeof s.data.abstract === "string" && s.data.abstract.trim())))) {
+      firstReviewId ??= claim.id;
     }
   }
-  return { linked, supported, firstReviewId };
+  return { linked, supported, manualSupport, firstReviewId: conflictId ?? firstReviewId };
 }
 
 export interface ResearchBlindSpots {
@@ -535,7 +552,7 @@ export function ResearchStageStepper({
   const decidedCount = includedCount + excludedCount;
 
   const totalClaims = claims.length;
-  const { linked, supported } = progress ?? claimEvidenceProgress(claims, sources, staleImpact, stageGates);
+  const { linked, supported, manualSupport } = progress ?? claimEvidenceProgress(claims, sources, staleImpact, stageGates);
 
   const hasBoundState = Boolean(manuscript && Object.keys(manuscript).length > 0);
   const authorityStale = warnings.some((w) =>
@@ -814,6 +831,12 @@ export function ResearchStageStepper({
               <span>{stage.sub}</span>
               <span className="vr-stage-pct">{stage.detail}</span>
             </div>
+            {stage.key === "evidence" && manualSupport > 0 && (
+              <div className="vr-stage-meta">
+                <span>{pickLocale(locale, { en: "Reader support", "zh-TW": "人工判讀支持", "zh-CN": "人工判断支持" })}</span>
+                <span>{manualSupport}/{totalClaims}</span>
+              </div>
+            )}
           </button>
         );
       })}

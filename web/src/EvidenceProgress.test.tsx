@@ -229,3 +229,68 @@ describe("evidence progress in the offline review demo", () => {
     expect(step).toHaveTextContent(/Supported\s*0\/1/);
   });
 });
+
+describe("local human assessment and large projects", () => {
+  const props = {
+    workspace,
+    locale: "en" as const,
+    t: translator("en"),
+    onSaved: vi.fn(),
+    navigate: vi.fn(),
+  };
+  const reviews = sources.map((s) => ({
+    claim_id: claim.id, source_id: s.id, id: "review-" + s.id, current: true,
+    recorded_at: "2026-01-01", locator: "p. 1", rationale: "local check",
+    verdict: "supported" as const, start: 0, end: 2,
+  }));
+  it("reports unanimous current reader support separately and prioritizes contrary evidence", () => {
+    const detail = { ...demo, claim_reviews: reviews };
+    const { rerender } = render(<ProjectPages {...props} detail={detail} page="overview" />);
+    const step = screen.getByRole("button", { name: /3\. Evidence/ });
+    expect(step).toHaveTextContent(/Supported\s*0\/1/);
+    expect(step).toHaveTextContent(/Reader support\s*1\/1/);
+    expect(step).not.toHaveClass("is-ok");
+    rerender(<ProjectPages {...props} page="overview" detail={{
+      ...detail, claim_reviews: [reviews[0], { ...reviews[1], current: false }],
+    }} />);
+    expect(step).not.toHaveTextContent("Reader support");
+    rerender(<ProjectPages {...props} page="overview" detail={{
+      ...detail, records: [...demo.records, { ...claim, id: "conflict" }],
+      claim_reviews: [{...reviews[0], claim_id: "conflict", verdict: "contradicted"}],
+    }} />);
+    fireEvent.click(screen.getByRole("button", {name: "Inspect evidence"}));
+    expect(props.navigate).toHaveBeenLastCalledWith("evidence", "record-conflict");
+  });
+  it("shows a local title without exposing its internal id or inventing a citation", () => {
+    const local = {...sources[0], data: {title: "風險差", locator: "hub-source:internal", reading_scope: "abstract"}};
+    const {container} = render(<ProjectPages {...props} page="evidence"
+      detail={{...demo, records: [local, claim]}} />);
+    const card = container.querySelector(".evidence-source-card")!;
+    expect(card).toHaveTextContent("風險差");
+    expect(card).not.toHaveTextContent("hub-source:");
+    expect(card.querySelector(".cite-key-chip")).toBeNull();
+    expect(container.querySelector(".evidence-links")).toHaveTextContent("Linked sources");
+  });
+  it("keeps total counts, direct jumps and open readers when mounting in batches", () => {
+    const many = Array.from({length: 50}, (_, i) => ({...claim, id: "c"+i}));
+    const detail = {...demo, records: [...sources, ...screenings, ...many]};
+    const {container, rerender} = render(<ProjectPages {...props} page="overview" detail={detail} />);
+    const cards = () => container.querySelectorAll(".evidence-claim-card");
+    expect(cards()).toHaveLength(0);
+    expect(container.querySelectorAll(".page-content")).toHaveLength(1);
+    rerender(<ProjectPages {...props} detail={detail} page="evidence" evidenceTarget="c44" />);
+    expect(cards()).toHaveLength(21);
+    const focused = container.querySelector<HTMLElement>("#record-c44")!;
+    const toggle = within(focused).getAllByRole("button", { name: /Review passage/ })[0];
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    rerender(<ProjectPages {...props} detail={detail} page="overview" />);
+    rerender(<ProjectPages {...props} detail={detail} page="evidence" evidenceTarget="c48" />);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(container.querySelector("#record-c48")).toBeVisible();
+    fireEvent.click(screen.getByText("Show more claims (28 remaining)"));
+    fireEvent.click(screen.getByText("Show more claims (8 remaining)"));
+    expect(cards()).toHaveLength(50);
+    expect(screen.queryByText(/Show more claims/)).toBeNull();
+  });
+});

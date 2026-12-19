@@ -1,3 +1,4 @@
+import { ClaimReview } from "./ClaimReview";
 import { LibraryCollection } from "./LibraryCollection";
 import {
   inspectQuickPasteInput,
@@ -15,7 +16,7 @@ export {
   type QuickPasteResult,
 };
 import { buildShortCiteKeyMap, formatShortCiteKey } from "./citations";
-import { applySourceCurations, buildLiteratureSummaryStats, categoryName, readingScopeTone, type ScopeTone } from "./LiteratureLibrary";
+import { applySourceCurations, buildLiteratureSummaryStats, categoryName, latestScreeningMap, readingScopeTone, screeningDecisionFor, type ScopeTone } from "./LiteratureLibrary";
 import {
   claimEvidenceProgress,
   EvidenceBlindSpotRadar,
@@ -105,6 +106,7 @@ export interface RecoveredText {
 export type RecoveredWork = RecoveredPreparation | RecoveredText;
 
 export interface PagesProps {
+  evidenceTarget?: string;
   discoveryArtifact?: string | null;
   invalidDiscoveryLink?: boolean;
   composerSessions?: ComposerSessions;
@@ -185,6 +187,7 @@ function WorkspacePage({ active, children }: { active: boolean; children: () => 
 }
 
 export function ProjectPages({
+  evidenceTarget,
   discoveryArtifact = null,
   invalidDiscoveryLink = false,
   composerSessions: providedSessions,
@@ -207,6 +210,13 @@ export function ProjectPages({
   onLiteratureViewModeChange,
   requestedLiteratureView,
 }: PagesProps) {
+  const [claimLimit, setClaimLimit] = useState(20);
+  // A direct jump can land beyond the initial batch. Keep its editor mounted
+  // even after a second jump, without rendering all intervening cards.
+  const [revealed, setRevealed] = useState<Set<string>>(() => new Set(evidenceTarget ? [evidenceTarget] : []));
+  if (evidenceTarget && !revealed.has(evidenceTarget)) {
+    setRevealed(new Set(revealed).add(evidenceTarget));
+  }
   const localEpoch = useRef(0);
   const navigationEpoch = providedEpoch ?? localEpoch;
   const [localSessions] = useState(() => new ComposerSessions());
@@ -498,12 +508,17 @@ export function ProjectPages({
     };
   }, [curatedActiveSources]);
   const next = nextOperation(detail);
+  const reviewByLink = useMemo(() => {
+    const map = new Map<string, NonNullable<ProjectDetail["claim_reviews"]>[number]>();
+    for (const entry of detail.claim_reviews ?? []) map.set(entry.claim_id + "/" + entry.source_id, entry);
+    return map;
+  }, [detail.claim_reviews]);
   const claimProgress = useMemo(
     () => claimEvidenceProgress(
       detail.records.filter((r) => r.kind === "claim"), allCuratedSources,
-      detail.stale_impact, detail.stage_gates,
+      detail.stale_impact, detail.stage_gates, reviewByLink,
     ),
-    [detail.records, allCuratedSources, detail.stale_impact, detail.stage_gates],
+    [detail.records, allCuratedSources, detail.stale_impact, detail.stage_gates, reviewByLink],
   );
   const inspectClaim = next.operation !== "frame" && claimProgress.firstReviewId;
   const pending =
@@ -1424,6 +1439,12 @@ export function ProjectPages({
           const claimRecords = records("claim");
           const curatedById = new Map(allCuratedSources.map((s) => [s.id, s]));
           const linkedCount = claimProgress.linked;
+          const staleNodes = new Map(detail.stale_impact?.stale_nodes?.filter((n) => n.kind === "claim").map((n) => [n.id, n]));
+          const staleIds = new Set(detail.stale_impact?.stale_claim_ids);
+          const violations = new Map(detail.stage_gates?.claim_grounding?.violations?.map((v) => [v.claim_id, v]));
+          const artifactsById = new Map(detail.artifacts.map((a) => [a.id, a]));
+          const screened = latestScreeningMap(detail.records);
+          const remaining = claimRecords.slice(claimLimit).filter((r) => !revealed.has(r.id)).length;
           let cautionCount = 0;
           for (const cl of claimRecords) {
             const ids = Array.isArray(cl.data.source_ids) ? cl.data.source_ids : [];
@@ -1487,23 +1508,13 @@ export function ProjectPages({
                   {claimRecords.length ? (
                     <div className="record-list evidence-claim-list">
                       {claimRecords.map((record, index) => {
+                        if (index >= claimLimit && !revealed.has(record.id)) return null;
                         const linkedIds = Array.isArray(record.data.source_ids)
-                          ? record.data.source_ids
+                          ? [...new Set(record.data.source_ids)]
                           : [];
-                        const staleNode = detail.stale_impact?.stale_nodes?.find(
-                          (n) => n.kind === "claim" && n.id === record.id,
-                        );
-                        const claimViolation =
-                          detail.stage_gates?.claim_grounding?.violations?.find(
-                            (v) => v.claim_id === record.id,
-                          );
-                        const isStaleClaim =
-                          Boolean(staleNode) ||
-                          Boolean(
-                            detail.stale_impact?.stale_claim_ids?.includes(
-                              record.id,
-                            ),
-                          );
+                        const staleNode = staleNodes.get(record.id);
+                        const claimViolation = violations.get(record.id);
+                        const isStaleClaim = Boolean(staleNode) || staleIds.has(record.id);
                         return (
                           <article
                             className="research-record evidence-claim-card"
@@ -1555,24 +1566,34 @@ export function ProjectPages({
                                         </span>
                                       );
                                     }
+                                    const binding = source.data.intake as {artifact_id?: string} | undefined;
+                                    const candidate = binding?.artifact_id && artifactsById.get(binding.artifact_id);
+                                    const file = candidate ? linkedSourceArtifact(source, [candidate], detail.project.id) : undefined;
                                     const tone = readingScopeTone(source);
                                     const year = textValue(source.data.year).trim();
+                                    const showKey = Boolean(year || textValue(source.data.authors).trim());
                                     return (
                                       <div key={String(id)} className="evidence-source-card">
                                         <div className="evidence-source-main">
-                                          <SourceLink
-                                            locator={source.data.locator}
-                                            title={textValue(source.data.title)}
-                                          />
-                                          <div className="evidence-source-badges">
-                                            <button
-                                              type="button"
-                                              className={`cite-key-chip${tone === "full" ? " is-fulltext" : ""}`}
-                                              aria-label={`${t("evidenceJumpToPaper")}: ${textValue(source.data.title)}`}
-                                              onClick={() => openLiteratureSource(source)}
-                                            >
-                                              {formatShortCiteKey(source, shortCiteKeyMap)}
+                                          {safeSourceUrl(source.data.locator) ? (
+                                            <SourceLink locator={source.data.locator} title={textValue(source.data.title)} />
+                                          ) : (
+                                            <button className="button text-button evidence-source-title" type="button"
+                                              onClick={() => openLiteratureSource(source)}>
+                                              {textValue(source.data.title) || t("screeningSourceUnavailable")}
                                             </button>
+                                          )}
+                                          <div className="evidence-source-badges">
+                                            {showKey && (
+                                              <button
+                                                type="button"
+                                                className={`cite-key-chip${tone === "full" ? " is-fulltext" : ""}`}
+                                                aria-label={`${t("evidenceJumpToPaper")}: ${textValue(source.data.title)}`}
+                                                onClick={() => openLiteratureSource(source)}
+                                              >
+                                                {formatShortCiteKey(source, shortCiteKeyMap)}
+                                              </button>
+                                            )}
                                             {year && (
                                               <>
                                                 <span className="evidence-source-sep" aria-hidden="true">
@@ -1583,9 +1604,9 @@ export function ProjectPages({
                                                 </span>
                                               </>
                                             )}
-                                            <span className="evidence-source-sep" aria-hidden="true">
-                                              ·
-                                            </span>
+                                            {showKey && (
+                                              <span className="evidence-source-sep" aria-hidden="true">·</span>
+                                            )}
                                             <span className={`catalog-scope-text is-${tone}`}>
                                               {scopeLabelFor(source)}
                                             </span>
@@ -1598,6 +1619,20 @@ export function ProjectPages({
                                         >
                                           {t("evidenceJumpToPaper")}
                                         </button>
+                                        <ClaimReview
+                                          projectId={detail.project.id}
+                                          revision={detail.revision}
+                                          claimId={record.id}
+                                          source={"intake" in source.data && !file
+                                            ? { ...source, data: { ...source.data, abstract: undefined } }
+                                            : source}
+                                          artifact={file}
+                                          review={reviewByLink.get(record.id + "/" + source.id)}
+                                          excluded={source.data.archived === true || screeningDecisionFor(source, screened) === "exclude"}
+                                          canReview={workspace.capabilities.approval.status === "available"}
+                                          locale={locale ?? "en"}
+                                          onSaved={() => onSaved(t("saved"))}
+                                        />
                                       </div>
                                     );
                                   })}
@@ -1615,6 +1650,15 @@ export function ProjectPages({
                           </article>
                         );
                       })}
+                      {remaining > 0 && (
+                        <button type="button" className="button secondary" onClick={() => setClaimLimit((n) => n + 20)}>
+                          {pickLocale(locale ?? "en", {
+                            en: `Show more claims (${remaining} remaining)`,
+                            "zh-TW": `顯示更多主張（還有 ${remaining} 條）`,
+                            "zh-CN": `显示更多主张（还有 ${remaining} 条）`,
+                          })}
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <EmptyState>{t("noClaims")}</EmptyState>

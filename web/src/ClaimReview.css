@@ -87,3 +87,12 @@
 .claim-review-actions [role="alert"] {
   color: var(--lbl-coral-fg);
 }
+
+.evidence-source-main .button.evidence-source-title {
+  justify-content: flex-start;
+  justify-self: start;
+  padding: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}

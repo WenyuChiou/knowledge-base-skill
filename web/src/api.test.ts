@@ -87,7 +87,7 @@ describe("workspace API boundary", () => {
     controller.abort();
     await expect(pending).rejects.toBe(controller.signal.reason);
   });
-  it("uses CSRF for every POST and sends human proof only to the decision endpoint", async () => {
+  it("uses CSRF for every POST and sends human proof only to explicit human operations", async () => {
     token("research-hub-csrf-token", "test-csrf");
     token("research-hub-human-token", "test-human");
     const fetch = vi
@@ -97,6 +97,8 @@ describe("workspace API boundary", () => {
     await api("/projects/p/records", { kind: "question" });
     await api("/tasks/t/decision", { outcome: "accept" });
     await api("/workspace");
+    await api("/projects/p/claim-review", {});
+    expect(fetch.mock.calls[3][1].headers["X-Human-Token"]).toBe("test-human");
     expect(fetch.mock.calls[0][1].headers).toEqual({
       Accept: "application/json",
       "Content-Type": "application/json",
